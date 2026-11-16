@@ -57,7 +57,7 @@ alias l='ls -aF'
 
 alias aptup='sudo apt update && sudo apt upgrade -y && sudo apt full-upgrade -y && sudo apt autoremove -y && flatpak update -y'
 alias vpn-connect='/opt/cisco/anyconnect/bin/vpnui &'
-alias ovito='/home/andrew/Software/ovito-basic-3.7.12-x86_64/bin/ovito'
+alias ovito="$HOME/Software/ovito-basic-3.7.12-x86_64/bin/ovito"
 alias python='python3'
 alias uconn-login='ssh ans18010@hpc2.storrs.hpc.uconn.edu'
 alias uconn-login6='ssh ans18010@login6.storrs.hpc.uconn.edu'
@@ -103,7 +103,7 @@ export PATH="/bin/pyton3:$PATH"
 # ~/.condarc (base's gcc/gfortran activation scripts cost ~4s).
 conda() {
     unfunction conda
-    eval "$('/home/andrew/miniconda3/bin/conda' 'shell.zsh' 'hook' 2> /dev/null)"
+    eval "$("$HOME/miniconda3/bin/conda" 'shell.zsh' 'hook' 2> /dev/null)"
     conda "$@"
 }
 # base's bin dir holds fzf/fd/bat/eza/rg/nvim; put it on PATH without the
@@ -122,7 +122,7 @@ export BUN_INSTALL="$HOME/.bun"
 export PATH="$BUN_INSTALL/bin:$PATH"
 
 # opencode
-export PATH=/home/andrew/.opencode/bin:$PATH
+export PATH="$HOME/.opencode/bin:$PATH"
 export PATH="$PATH:/opt/nvim-linux-x86_64/bin"
 export PATH="/opt/nvim-linux-x86_64/bin:$PATH"
 export PATH="$HOME/.local/bin:$PATH"

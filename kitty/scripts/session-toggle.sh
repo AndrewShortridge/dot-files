@@ -11,10 +11,10 @@ set -euo pipefail
 
 # Kitty launches this directly (not via an interactive shell), so .bashrc
 # isn't sourced and miniconda/local paths are missing. Add them explicitly.
-export PATH="$PATH:/usr/local/bin:/usr/bin:/home/andrew/miniconda3/bin:/home/andrew/.local/bin"
+export PATH="$PATH:/usr/local/bin:/usr/bin:$HOME/miniconda3/bin:$HOME/.local/bin"
 
 LOG="${HOME}/.cache/kitty-session-picker.log"
-RANKER="/home/andrew/.config/kitty/scripts/lib/mru-rank.jq"
+RANKER="$HOME/.config/kitty/scripts/lib/mru-rank.jq"
 mkdir -p "$(dirname "$LOG")"
 
 if ! command -v jq >/dev/null; then

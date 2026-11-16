@@ -16,7 +16,7 @@ set -euo pipefail
 # PATH to each restored window via `kitten @ launch --env PATH=...`.
 # (A `bash -lc` lookup can't be used here: .bashrc's non-interactive guard skips
 #  the dirs we need, e.g. miniconda's fzf, breaking the jq/fzf check below.)
-export PATH="/opt/nvim-linux-x86_64/bin:$PATH:/usr/local/bin:/usr/bin:/home/andrew/miniconda3/bin:/home/andrew/.local/bin:/home/andrew/.bun/bin"
+export PATH="/opt/nvim-linux-x86_64/bin:$PATH:/usr/local/bin:/usr/bin:$HOME/miniconda3/bin:$HOME/.local/bin:$HOME/.bun/bin"
 
 SESSIONS_DIR="${KITTY_PROJECT_SESSIONS_DIR:-$HOME/.config/kitty/sessions}"
 LOG="${HOME}/.cache/kitty-project-loader.log"

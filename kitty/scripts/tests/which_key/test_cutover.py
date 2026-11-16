@@ -22,6 +22,8 @@ import os
 import sys
 import unittest
 
+_HOME = os.path.expanduser("~")
+
 # repo root on sys.path so `from kittens.* import ...` works, and scripts/ for
 # the Workspace kitten's command names (kitty_workspaces.kitten_command).
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -115,7 +117,7 @@ class ResolveKey(unittest.TestCase):
 # walk from the root (flat migration -> every path is a single key). The
 # scrollback action is the EXPANDED kitten form (NOT the kitty_scrollback_nvim
 # alias) — kitty @ action does not expand action_alias.
-_SCROLLBACK = "kitten /home/andrew/.local/share/nvim/lazy/kitty-scrollback.nvim/python/kitty_scrollback_nvim.py"
+_SCROLLBACK = f"kitten {_HOME}/.local/share/nvim/lazy/kitty-scrollback.nvim/python/kitty_scrollback_nvim.py"
 
 CONF_CHORDS = [
     (["bar"], "launch --location=vsplit --cwd=current"),
@@ -155,16 +157,16 @@ CONF_CHORDS = [
         ["left_bracket"],
         "launch --type=overlay --stdin-source=@screen_scrollback "
         "--stdin-add-formatting --stdin-add-line-wrap-markers "
-        "/home/andrew/.config/kitty/scripts/copy-mode.sh",
+        f"{_HOME}/.config/kitty/scripts/copy-mode.sh",
     ),
     (["shift+slash"], "command_palette"),
     # added post-cutover (Drawer, workspaces-drawer issue 01)
-    (["d"], "launch --type=background --cwd=current /home/andrew/.config/kitty/scripts/drawer.py toggle"),
-    (["s"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/session-picker.sh"),
-    (["shift+s"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/ksession-save-prompt.sh"),
-    (["f"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/tab-picker.sh"),
-    (["v"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/scrollback-viewer.sh"),
-    (["o"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/project-loader.sh"),
+    (["d"], f"launch --type=background --cwd=current {_HOME}/.config/kitty/scripts/drawer.py toggle"),
+    (["s"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/session-picker.sh"),
+    (["shift+s"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/ksession-save-prompt.sh"),
+    (["f"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/tab-picker.sh"),
+    (["v"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/scrollback-viewer.sh"),
+    (["o"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/project-loader.sh"),
 ]
 
 
@@ -175,8 +177,8 @@ def _kitten(*subcommand):
 
 
 WORKSPACE_CHORDS = [
-    (["g", "o"], "goto_session /home/andrew/.config/kitty/workspaces"),
-    (["g", "c"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/workspace_create.py"),
+    (["g", "o"], f"goto_session {_HOME}/.config/kitty/workspaces"),
+    (["g", "c"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/workspace_create.py"),
     (["g", "s"], _kitten(SAVE_RECIPE)),
     (["g", "0"], "goto_session -1"),
     (["g", "x"], "close_session ."),

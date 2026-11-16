@@ -10,7 +10,7 @@ set -euo pipefail
 
 # Kitty launches this directly (not via an interactive shell), so .bashrc
 # isn't sourced and miniconda/local paths are missing. Add them explicitly.
-export PATH="$PATH:/usr/local/bin:/usr/bin:/home/andrew/miniconda3/bin:/home/andrew/.local/bin:/home/andrew/.bun/bin"
+export PATH="$PATH:/usr/local/bin:/usr/bin:$HOME/miniconda3/bin:$HOME/.local/bin:$HOME/.bun/bin"
 
 SESSIONS_DIR="${KITTY_PROJECT_SESSIONS_DIR:-$HOME/.config/kitty/sessions}"
 # Colon-separated roots whose immediate subdirectories are offered as
