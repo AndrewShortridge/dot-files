@@ -34,12 +34,14 @@
   // nvim <leader>a type check group (plugins/type-checker.lua). The commands
   // are in scripts/typecheck.sh. The two Fortran tasks run the same command:
   // nvim's <leader>aF follows its mpif90/mpiifx toggle, and only mpif90 is here.
-  { "label": "Type check (dispatch by filetype)", "command": "/home/andrew/.config/zed/scripts/typecheck.sh", "args": ["auto", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
-  { "label": "Python type check (current file: ruff check)", "command": "/home/andrew/.config/zed/scripts/typecheck.sh", "args": ["ruff", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
-  { "label": "Ty type check (Python current file)", "command": "/home/andrew/.config/zed/scripts/typecheck.sh", "args": ["ty", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
-  { "label": "cargo check (Rust project)", "command": "/home/andrew/.config/zed/scripts/typecheck.sh", "args": ["cargo", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
-  { "label": "lua-language-server --check (Lua project)", "command": "/home/andrew/.config/zed/scripts/typecheck.sh", "args": ["lua", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
-  { "label": "Fortran type check (current compiler)", "command": "/home/andrew/.config/zed/scripts/typecheck.sh", "args": ["fortran", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
-  { "label": "Fortran type check (mpif90/gfortran)", "command": "/home/andrew/.config/zed/scripts/typecheck.sh", "args": ["fortran", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
-  { "label": "C/C++ syntax & warnings", "command": "/home/andrew/.config/zed/scripts/typecheck.sh", "args": ["cpp", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
+  // Through bash -c: Zed quotes "command" when a task has args, so a $HOME
+  // or ~ there reaches the shell as a literal. "typecheck" is bash's $0.
+  { "label": "Type check (dispatch by filetype)", "command": "bash", "args": ["-c", "exec \"$HOME/.config/zed/scripts/typecheck.sh\" \"$@\"", "typecheck", "auto", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
+  { "label": "Python type check (current file: ruff check)", "command": "bash", "args": ["-c", "exec \"$HOME/.config/zed/scripts/typecheck.sh\" \"$@\"", "typecheck", "ruff", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
+  { "label": "Ty type check (Python current file)", "command": "bash", "args": ["-c", "exec \"$HOME/.config/zed/scripts/typecheck.sh\" \"$@\"", "typecheck", "ty", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
+  { "label": "cargo check (Rust project)", "command": "bash", "args": ["-c", "exec \"$HOME/.config/zed/scripts/typecheck.sh\" \"$@\"", "typecheck", "cargo", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
+  { "label": "lua-language-server --check (Lua project)", "command": "bash", "args": ["-c", "exec \"$HOME/.config/zed/scripts/typecheck.sh\" \"$@\"", "typecheck", "lua", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
+  { "label": "Fortran type check (current compiler)", "command": "bash", "args": ["-c", "exec \"$HOME/.config/zed/scripts/typecheck.sh\" \"$@\"", "typecheck", "fortran", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
+  { "label": "Fortran type check (mpif90/gfortran)", "command": "bash", "args": ["-c", "exec \"$HOME/.config/zed/scripts/typecheck.sh\" \"$@\"", "typecheck", "fortran", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
+  { "label": "C/C++ syntax & warnings", "command": "bash", "args": ["-c", "exec \"$HOME/.config/zed/scripts/typecheck.sh\" \"$@\"", "typecheck", "cpp", "$ZED_FILE", "$ZED_WORKTREE_ROOT"], "reveal": "always", "hide": "never" },
 ]

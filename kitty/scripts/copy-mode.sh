@@ -16,7 +16,7 @@ set -euo pipefail
 
 # Kitty launches this directly (not via an interactive shell), so .bashrc
 # isn't sourced and local paths (nvim, the clipboard tool) may be missing.
-export PATH="$PATH:/usr/local/bin:/usr/bin:/home/andrew/.local/bin"
+export PATH="$PATH:/usr/local/bin:/usr/bin:$HOME/.local/bin"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

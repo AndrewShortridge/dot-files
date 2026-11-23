@@ -193,12 +193,13 @@
       "language_servers": ["fortls"],
       // nvim's conform.nvim formatter for Fortran, same arguments
       // (plugins/formatting/conform.lua). fortls has no formatter. A full
-      // path because Zed's PATH lacks conda's bin, as for fortls below.
+      // path because Zed's PATH lacks conda's bin, as for fortls below; run
+      // through sh because Zed expands neither ~ nor $HOME in "command".
       // Runs on save through "format_on_save" above, as nvim does.
       "formatter": {
         "external": {
-          "command": "/home/andrew/miniconda3/bin/fprettify",
-          "arguments": ["--indent=2", "--whitespace=2", "-"],
+          "command": "sh",
+          "arguments": ["-c", "exec \"$HOME/miniconda3/bin/fprettify\" --indent=2 --whitespace=2 -"],
         },
       },
     },
@@ -214,8 +215,10 @@
       // fortls takes no settings from the editor: it reads these flags and a
       // .fortls / .fortlsrc / .fortls.json file in the project root. Without
       // --source_dirs it scans every directory under the root.
+      //
+      // Zed expands a leading ~/ here (not $HOME).
       "binary": {
-        "path": "/home/andrew/miniconda3/bin/fortls",
+        "path": "~/miniconda3/bin/fortls",
         "arguments": [
           // First, and keep: without it fortls asks pypi.org for a newer
           // version before answering `initialize`, and hangs if that stalls.
