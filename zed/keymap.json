@@ -18,15 +18,22 @@
       // "alt-j": "workspace::ActivatePaneDown",
       // "alt-k": "workspace::ActivatePaneUp",
       // "alt-l": "workspace::ActivatePaneRight",
+      // Maximize / restore the focused pane or panel (incl. the terminal).
+      "ctrl-shift-m": "workspace::ToggleZoom",
+    },
+  },
+  {
+    // Leader chords that also work outside editors (project panel, ...), but
+    // not in the terminal or the agent panel: `!X` holds only when no node of
+    // the focused context stack is X.
+    "context": "Workspace && !menu && !Terminal && !AgentPanel",
+    "bindings": {
       "space s h": "workspace::ActivatePaneLeft",
       "space s j": "workspace::ActivatePaneDown",
       "space s k": "workspace::ActivatePaneUp",
       "space s l": "workspace::ActivatePaneRight",
       "space s n": "workspace::ActivateNextPane",
       "space s p": "workspace::ActivatePreviousPane",
-      // Maximize / restore the focused pane or panel (incl. the terminal).
-      "ctrl-shift-m": "workspace::ToggleZoom",
-      "g e": "vim::PreviousSubwordEnd",
 
       // ---- nvim <leader>d: debug (plugins/dap) ----
       "space d c": "debugger::Start", // dap.continue() starts a session when none is running
@@ -42,7 +49,7 @@
   },
   {
     // Declared after the block above so it wins while a session is paused.
-    "context": "Workspace && debugger_stopped",
+    "context": "Workspace && debugger_stopped && !Terminal && !AgentPanel",
     "bindings": {
       "space d c": "debugger::Continue",
     },
@@ -390,16 +397,6 @@
   {
     "context": "Terminal",
     "bindings": {
-      // Bind plain `space` here so it sends a literal space immediately.
-      // The Workspace/VimControl `space …` chords (space s h, space f, etc.)
-      // otherwise arm while the terminal is focused, making Zed wait for the
-      // next key instead of typing a space. A Terminal-context single-key
-      // binding is more specific and wins over those chords.
-      "space": ["terminal::SendText", " "],
-      // Same fix for `g`: the Workspace `g e` chord (and VimControl `g r`/`g o`)
-      // otherwise arms while the terminal is focused, making Zed wait for the
-      // next key instead of typing `g`.
-      "g": ["terminal::SendText", "g"],
       // Cycle between terminal tabs while the terminal is focused.
       "ctrl-j": "pane::ActivateNextItem",
       "ctrl-k": "pane::ActivatePreviousItem",
@@ -409,6 +406,31 @@
       // while the terminal is focused instead of typing a space.
       // "space t t": "terminal_panel::Toggle",
       // "space s m": "workspace::ToggleZoom",
+    },
+  },
+  {
+    // No leader in the agent panel either. The Workspace chords skip it by
+    // context; this covers its editors in normal/visual mode, where the
+    // VimControl chords would arm: `space` is Zed's default again, and a
+    // single-key binding declared after the `space …` chords stops them arming.
+    "context": "AgentPanel > VimControl && !menu",
+    "bindings": {
+      "space": "vim::WrappingRight",
+    },
+  },
+  {
+    // ...and the chords Zed's own vim keymap binds under `!Editor && !Terminal`,
+    // which arm when the panel is focused outside an editor.
+    "context": "AgentPanel",
+    "bindings": {
+      "space f": null,
+      "space /": null,
+      "space shift-s": null,
+      "space w h": null,
+      "space w j": null,
+      "space w k": null,
+      "space w l": null,
+      "space w q": null,
     },
   },
   {
