@@ -397,9 +397,6 @@
   {
     "context": "Terminal",
     "bindings": {
-      // Cycle between terminal tabs while the terminal is focused.
-      "ctrl-j": "pane::ActivateNextItem",
-      "ctrl-k": "pane::ActivatePreviousItem",
       // nvim <C-/> toggles the floating terminal from inside it too.
       "ctrl-/": "terminal_panel::Toggle",
       // Disabled: these space-prefixed chords swallow the space key
@@ -467,7 +464,15 @@
       "alt-=": "vim::ResetPaneSizes",
       "shift-alt-c": "pane::CloseActiveItem",
       "shift-alt-q": "pane::CloseAllItems",
-      // vim-tmux-navigator: <C-h/j/k/l> move between panes (editor and panels)
+    },
+  },
+  {
+    // vim-tmux-navigator: <C-h/j/k/l> move between panes and docks. Everywhere,
+    // the terminal and other panels included, except an editor in insert mode,
+    // where the keys keep their editing meaning. The agent panel's editors take
+    // them in every mode, unless a picker or completion menu is open.
+    "context": "VimControl && !menu || !Editor || (AgentPanel > Editor && !menu && !Picker)",
+    "bindings": {
       "ctrl-h": "workspace::ActivatePaneLeft",
       "ctrl-j": "workspace::ActivatePaneDown",
       "ctrl-k": "workspace::ActivatePaneUp",
