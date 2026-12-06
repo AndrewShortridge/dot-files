@@ -15,8 +15,8 @@ import unittest
 from collections.abc import Callable
 from typing import Final
 
-from kitty_remote.live_testing import poll, settled, type_text, wait_until
-from kitty_remote.tree import dock_window_ids, windows
+from kitty_remote.live_testing import QUIET_S, KittyInstance, poll, settled, type_text, wait_until
+from kitty_remote.tree import dock_window_ids
 from kitty_workspaces.domain import WorkspaceRow
 from kitty_workspaces.kitten_command import NEXT, SIDEBAR_FOCUS, SIDEBAR_TOGGLE
 from kitty_workspaces.sidebar_view import render
@@ -24,15 +24,10 @@ from live_support import (
     ALPHA,
     BETA,
     GAMMA,
-    QUIET_S,
-    KittyInstance,
     LiveWorkspaceTestCase,
     active_tab,
-    columns,
-    dock_text,
     private_drawer,
     private_kitty,
-    screen_lines,
     skip_unless_live_workspaces,
 )
 
@@ -52,14 +47,9 @@ def rows(active: str | None, *workspaces: tuple[str, int]) -> tuple[WorkspaceRow
     )
 
 
-def quiet_log(kitty: KittyInstance) -> str:
-    """kitty's log once nothing has been added to it for a while."""
-    return settled(kitty.log.read_text, QUIET_S)
-
-
 def screen(kitty: KittyInstance, window_id: int) -> list[str]:
     """The window's screen lines, trailing empty lines left out."""
-    lines = dock_text(kitty, window_id).split("\n")
+    lines = kitty.screen_text(window_id).split("\n")
     while lines and not lines[-1]:
         lines.pop()
     return lines
@@ -69,7 +59,7 @@ def selected_lines(kitty: KittyInstance, window_id: int) -> list[str]:
     """The window's screen lines in reverse video, as the Sidebar draws its keyboard selection; styling left out."""
     return [
         _SGR.sub("", line)
-        for line in dock_text(kitty, window_id, ansi=True).split("\n")
+        for line in kitty.screen_text(window_id, ansi=True).split("\n")
         if any(_REVERSE_VIDEO in params.split(";") for params in _SGR.findall(line))
     ]
 
@@ -85,8 +75,8 @@ class LiveSidebarTestCase(LiveWorkspaceTestCase):
 
     def rendered(self, expected: tuple[WorkspaceRow, ...]) -> list[str]:
         """The Sidebar's screen showing `expected`, at the dock's current size."""
-        window = next(window for window in windows(self.kitty.ls()) if window["id"] == self.sidebar)
-        return [line.text for line in render(expected, columns(window), screen_lines(window), None).lines]
+        columns, lines = self.kitty.size(self.sidebar)
+        return [line.text for line in render(expected, columns, lines, None).lines]
 
     def assertShows(self, expected: list[str], since: float | None = None) -> float:
         """Seconds from `since` (default: now) until the Sidebar's screen is `expected`; fails if it never is."""
@@ -108,19 +98,16 @@ class LiveSidebarTestCase(LiveWorkspaceTestCase):
         latency = self.assertShows(wanted, since=started)
         self.assertLessEqual(latency, REFRESH_BOUND_S, f"the Sidebar took {latency * 1000:.0f} ms")
 
-    def active_window(self) -> int:
-        return next(window["id"] for window in self.active_tab()["windows"] if window["is_active"])
-
     def sidebar_focusable(self) -> bool:
         return next(group["dock"]["focusable"] for group in self.active_tab()["groups"] if "dock" in group)
 
     def assertSidebarFocused(self) -> None:
-        self.assertEqual(self.active_window(), self.sidebar)
+        self.assertEqual(self.kitty.active_window(), self.sidebar)
         self.assertTrue(self.sidebar_focusable())
 
-    def assertFocusReturnedTo(self, window_id: int) -> None:
-        returned = wait_until(lambda: self.active_window() == window_id)
-        self.assertTrue(returned, f"focus is on window {self.active_window()}, not {window_id}")
+    def assertFocusReturnedTo(self, window_id: int | None) -> None:
+        returned = wait_until(lambda: self.kitty.active_window() == window_id)
+        self.assertTrue(returned, f"focus is on window {self.kitty.active_window()}, not {window_id}")
         self.assertFalse(self.sidebar_focusable())
 
 
@@ -154,14 +141,14 @@ class SidebarLiveRefreshTest(LiveSidebarTestCase):
         self.show_sidebar()
         self.kitty.kitten(SIDEBAR_TOGGLE)
         self.assertSidebarGone()
-        log = quiet_log(self.kitty)
+        log = self.kitty.quiet_log()
 
         self.open(ALPHA, BETA, ALPHA)
         self.kitty.action("goto_session", "-1")
         self.kitty.action("new_tab_with_cwd")
         self.kitty.action("close_tab")
 
-        self.assertEqual(quiet_log(self.kitty), log)
+        self.assertEqual(self.kitty.quiet_log(), log)
         self.show_sidebar(rows(BETA, (ALPHA, 2), (BETA, 2)))
         self.assertRefreshed(lambda: self.open(GAMMA), rows(GAMMA, (ALPHA, 2), (BETA, 2), (GAMMA, 1)))
 
@@ -191,7 +178,7 @@ class SidebarKeyboardTest(LiveSidebarTestCase):
         self.assertShows(self.rendered(rows(BETA, (ALPHA, 2), (BETA, 2))))
 
     def test_escape_hands_focus_back_to_the_window_focused_before(self) -> None:
-        previous = self.active_window()
+        previous = self.kitty.active_window()
         self.focus_sidebar()
 
         self.kitty.press("escape")
@@ -200,7 +187,8 @@ class SidebarKeyboardTest(LiveSidebarTestCase):
         self.assertEqual(self.active_sessions(), {ALPHA})
 
     def test_focus_leaving_the_sidebar_without_its_keys_leaves_it_unfocusable(self) -> None:
-        shell = self.active_window()
+        shell = self.kitty.active_window()
+        assert shell is not None, "no window has focus"
         steps: dict[str, Callable[[], None]] = {
             "focus another window": lambda: self.kitty.focus_window(shell),
             "next_tab": lambda: self.kitty.action("next_tab"),
@@ -213,7 +201,7 @@ class SidebarKeyboardTest(LiveSidebarTestCase):
                 step()
 
                 self.assertTrue(wait_until(lambda: not self.sidebar_focusable()), "the Sidebar stayed focusable")
-                self.assertNotEqual(self.active_window(), self.sidebar)
+                self.assertNotEqual(self.kitty.active_window(), self.sidebar)
 
     def test_sidebar_focus_on_a_hidden_sidebar_starts_the_selection_on_the_active_workspace(self) -> None:
         self.open(GAMMA, BETA)
@@ -234,15 +222,16 @@ class SidebarKeyboardTest(LiveSidebarTestCase):
         self.assertFocusReturnedTo(self.window_of(GAMMA))
 
     def test_text_typed_while_the_sidebar_is_unfocused_goes_to_the_shell(self) -> None:
-        shell = self.active_window()
+        shell = self.kitty.active_window()
+        assert shell is not None, "no window has focus"
         sidebar_screen = screen(self.kitty, self.sidebar)
 
         type_text(self.kitty.address, "echo ws-live-typed")
 
-        typed = wait_until(lambda: "echo ws-live-typed" in dock_text(self.kitty, shell))
+        typed = wait_until(lambda: "echo ws-live-typed" in self.kitty.screen_text(shell))
         self.assertTrue(typed, "the shell never got the text")
         self.assertEqual(screen(self.kitty, self.sidebar), sidebar_screen)
-        self.assertEqual(self.active_window(), shell)
+        self.assertEqual(self.kitty.active_window(), shell)
 
 
 class SidebarMoveTest(LiveSidebarTestCase):
@@ -263,7 +252,7 @@ class SidebarMoveTest(LiveSidebarTestCase):
         self.assertRefreshed(lambda: self.open(ALPHA), rows(ALPHA, (ALPHA, 2)))
 
     def test_sidebar_focus_moves_the_sidebar_and_focuses_it_until_escape(self) -> None:
-        shell = self.active_window()
+        shell = self.kitty.active_window()
 
         self.kitty.kitten(SIDEBAR_FOCUS)
 
@@ -289,10 +278,10 @@ class SidebarAutostartTest(unittest.TestCase):
         # The Drawer answering remote control proves it loaded the private kitty.conf (allow_remote_control).
         with private_drawer(kitty) as drawer:
             self.assertEqual(settled(drawer.workspaces.sidebar_window_ids, QUIET_S), ())
-            log = quiet_log(drawer)
+            log = drawer.quiet_log()
             drawer.action("new_tab")
             drawer.action("close_tab")
-            self.assertEqual(quiet_log(drawer), log)
+            self.assertEqual(drawer.quiet_log(), log)
 
 
 if __name__ == "__main__":

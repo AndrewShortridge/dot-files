@@ -14,13 +14,19 @@ include = [
     "scripts/sidebar.py",
     "scripts/workspace_kitten.py",
     "scripts/workspace_create.py",
+    "scripts/which_key_float.py",
+    "kittens/which_key_box.py",
+    "scripts/kitten_loading.py",
+    "scripts/text_cells.py",
     "scripts/kitty_workspaces_watcher.py",
     "scripts/kitty_sidebar_autostart.py",
     "scripts/kitty_remote/*.py",
     "scripts/kitty_drawer/*.py",
+    "scripts/kitty_float/*.py",
     "scripts/kitty_workspaces/*.py",
     "scripts/tests/remote/*.py",
     "scripts/tests/drawer/*.py",
+    "scripts/tests/float/*.py",
     "scripts/tests/workspaces/*.py",
 ]
 
@@ -48,20 +54,26 @@ include = [
     "scripts/sidebar.py",
     "scripts/workspace_kitten.py",
     "scripts/workspace_create.py",
+    "scripts/which_key_float.py",
+    "kittens/which_key_box.py",
+    "scripts/kitten_loading.py",
+    "scripts/text_cells.py",
     "scripts/kitty_workspaces_watcher.py",
     "scripts/kitty_sidebar_autostart.py",
     "scripts/kitty_remote",
     "scripts/kitty_drawer",
+    "scripts/kitty_float",
     "scripts/kitty_workspaces",
     "scripts/tests/remote",
     "scripts/tests/drawer",
+    "scripts/tests/float",
     "scripts/tests/workspaces",
 ]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"
 # The test dirs mirror unittest discover's `-s <dir>` on sys.path, so each
 # suite's sibling support module (drawer_support, live_support) resolves.
-extraPaths = ["scripts", "scripts/tests/drawer", "scripts/tests/workspaces"]
+extraPaths = ["scripts", "scripts/tests/drawer", "scripts/tests/workspaces", "scripts/tests/float"]
 
 [tool.pytest.ini_options]
 pythonpath = ["scripts"]

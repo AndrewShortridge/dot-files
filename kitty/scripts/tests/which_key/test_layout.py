@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 # Fixture-table unit tests for the pure popup layout core (issue 06).
-# Covers which_key_layout: the wcwidth-equivalent display width (char_width /
-# str_width — asserted WITHOUT importing the wcwidth package, since the kitten
-# runs under kitty's bundled python which has no wcwidth), width-aware
-# truncation with an ellipsis, the groups-after-plain stable partition, and the
+# Covers which_key_layout: the groups-after-plain stable partition and the
 # public layout(entries, term_width) grid: column-first multi-column packing &
-# thresholds, wcwidth alignment of the separator column, group-sort-last,
+# thresholds, display-width alignment of the separator column (widths come
+# from scripts/text_cells, tested in test_text_cells.py), group-sort-last,
 # declared-order preservation, and narrow-terminal truncation (no line wider
 # than the terminal).
 #
@@ -17,29 +15,41 @@ import os
 import sys
 import unittest
 
-# repo root on sys.path so `from kittens.* import ...` works.
-sys.path.insert(
-    0, os.path.join(os.path.dirname(__file__), "..", "..", "..")
-)
+# repo root on sys.path so `from kittens.* import ...` works, and scripts/ for
+# text_cells (which which_key_layout imports).
+_REPO = os.path.join(os.path.dirname(__file__), "..", "..", "..")
+sys.path.insert(0, _REPO)
+sys.path.insert(1, os.path.join(_REPO, "scripts"))
+
+from text_cells import cell_width  # noqa: E402
 
 from kittens.chord_trie import build, entries  # noqa: E402
 from kittens.which_key_layout import (  # noqa: E402
-    layout, layout_sections, str_width, char_width, truncate, sort_entries,
-    format_cells, SEP, COL_SEP, SPACING,
+    layout,
+    layout_sections,
+    sort_entries,
+    format_cells,
+    SEP,
+    COL_SEP,
+    SPACING,
 )
 
 # Same fixture shape as test_nav.py: plain leaves c / | / - in a deliberately
 # non-alphabetical order, plus one nested group `w` (declared last here so the
 # group already trails — interleaved order is exercised separately below).
 FIXTURE_SPEC = [
-    {"key": "c",     "action": "close_window", "desc": "close window"},
-    {"key": "bar",   "action": "split v", "desc": "split vertical"},
+    {"key": "c", "action": "close_window", "desc": "close window"},
+    {"key": "bar", "action": "split v", "desc": "split vertical"},
     {"key": "minus", "action": "split h", "desc": "split horizontal"},
-    {"key": "w", "group": "window", "children": [
-        {"key": "h", "action": "neighboring_window left", "desc": "focus left"},
-        {"key": "j", "action": "neighboring_window down", "desc": "focus down"},
-        {"key": "k", "action": "neighboring_window up",   "desc": "focus up"},
-    ]},
+    {
+        "key": "w",
+        "group": "window",
+        "children": [
+            {"key": "h", "action": "neighboring_window left", "desc": "focus left"},
+            {"key": "j", "action": "neighboring_window down", "desc": "focus down"},
+            {"key": "k", "action": "neighboring_window up", "desc": "focus up"},
+        ],
+    },
 ]
 
 # A wide-character entry list (East-Asian key + description) to prove the
@@ -52,63 +62,6 @@ WIDE_ENTRIES = [
 
 def _fixture_entries():
     return entries(build(FIXTURE_SPEC))
-
-
-class CharWidth(unittest.TestCase):
-    def test_char_width(self):
-        cases = [
-            ("a", 1), ("你", 2), ("→", 1), ("Ａ", 2),
-            ("\x00", 0), ("\x07", 0),
-        ]
-        for ch, expected in cases:
-            with self.subTest(ch=repr(ch)):
-                self.assertEqual(char_width(ch), expected)
-
-    def test_combining_is_zero(self):
-        # Combining acute accent occupies 0 columns; the base 'e' + accent
-        # together read as one column.
-        self.assertEqual(char_width("́"), 0)
-        self.assertEqual(str_width("é"), 1)
-
-
-class StrWidth(unittest.TestCase):
-    def test_str_width(self):
-        # wcwidth-equivalence asserted by literal expected columns (no wcwidth
-        # import): ascii=len, CJK=2 each, fullwidth=2 each, combining=0.
-        cases = [
-            ("abc", 3),
-            ("你好", 4),
-            ("café", 4),         # precomposed é, width 1
-            ("ＡＢ", 4),         # fullwidth letters
-            ("é", 1),      # decomposed é -> base + combining
-            ("→", 1),
-            ("", 0),
-        ]
-        for s, expected in cases:
-            with self.subTest(s=s):
-                self.assertEqual(str_width(s), expected)
-
-
-class Truncate(unittest.TestCase):
-    def test_no_truncation_when_it_fits(self):
-        self.assertEqual(truncate("hello", 10), "hello")
-        self.assertEqual(truncate("hello", 5), "hello")
-
-    def test_truncates_with_ellipsis(self):
-        out = truncate("hello", 3)
-        self.assertTrue(out.endswith("…"))
-        self.assertLessEqual(str_width(out), 3)
-
-    def test_wide_char_truncation_no_half_glyph(self):
-        # 你好世界 is 8 columns; into 3 it must end with … and stay <= 3 columns
-        # (i.e. never emit a half / overrunning wide glyph).
-        out = truncate("你好世界", 3)
-        self.assertTrue(out.endswith("…"))
-        self.assertLessEqual(str_width(out), 3)
-
-    def test_zero_and_negative(self):
-        self.assertEqual(truncate("x", 0), "")
-        self.assertEqual(truncate("x", -5), "")
 
 
 class SortEntries(unittest.TestCase):
@@ -132,7 +85,7 @@ class SortEntries(unittest.TestCase):
 
 def _sep_column(line):
     """Display-column index of the SEP glyph on a line (first occurrence)."""
-    return str_width(line[: line.index(SEP)])
+    return cell_width(line[: line.index(SEP)])
 
 
 class LayoutAlignment(unittest.TestCase):
@@ -164,10 +117,10 @@ class LayoutPacking(unittest.TestCase):
         # one-column render by giving exactly enough width for one box but not
         # two, via a binary search on the smallest width yielding n lines.
         cells = format_cells(sort_entries(ents))
-        key_w = max(str_width(kc) for kc, _, _ in cells)
-        desc_w = max(str_width(d) for _, d, _ in cells)
-        # fixed = key_w + 2 + str_width(SEP) + 2  (mirrors layout()).
-        return key_w + 2 + str_width(SEP) + 2 + desc_w
+        key_w = max(cell_width(kc) for kc, _, _ in cells)
+        desc_w = max(cell_width(d) for _, d, _ in cells)
+        # fixed = key_w + 2 + cell_width(SEP) + 2  (mirrors layout()).
+        return key_w + 2 + cell_width(SEP) + 2 + desc_w
 
     def test_single_column_when_only_one_fits(self):
         ents = self._many(5)
@@ -245,10 +198,8 @@ class LayoutOrderPreserved(unittest.TestCase):
         # via the module's own sort, which IS the column-first cell order.
         ordered = sort_entries(_fixture_entries())
         from kittens.which_key_nav import display_key
-        keys = [
-            ("+" + display_key(k)) if g else display_key(k)
-            for k, _, g in ordered
-        ]
+
+        keys = [("+" + display_key(k)) if g else display_key(k) for k, _, g in ordered]
         self.assertEqual(keys, ["c", "|", "-", "+w"])
         # And every declared key cell appears in the rendered output.
         lines = layout(_fixture_entries(), 80)
@@ -264,7 +215,7 @@ class LayoutNarrowTruncation(unittest.TestCase):
         # No line exceeds the terminal width (no chaotic wrap).
         for ln in lines:
             with self.subTest(line=ln):
-                self.assertLessEqual(str_width(ln), width)
+                self.assertLessEqual(cell_width(ln), width)
         # Single column under narrowness: one entry per line == 6 rows.
         self.assertEqual(len(lines), len(_fixture_entries()))
         # At least one description is truncated with an ellipsis.
@@ -278,10 +229,10 @@ class LayoutNarrowTruncation(unittest.TestCase):
         lines = layout(ents, 1)
         self.assertEqual(len(lines), len(ents))
         for ln in lines:
-            self.assertNotIn(SEP, ln)         # separator dropped
-            self.assertNotIn("…", ln)         # no truncated descriptions left
+            self.assertNotIn(SEP, ln)  # separator dropped
+            self.assertNotIn("…", ln)  # no truncated descriptions left
         # Floor width == widest key cell ('+w' == 2 columns); never wider.
-        self.assertTrue(all(str_width(ln) <= 2 for ln in lines))
+        self.assertTrue(all(cell_width(ln) <= 2 for ln in lines))
 
 
 class LayoutEmpty(unittest.TestCase):
@@ -321,8 +272,8 @@ class LayoutKeySgr(unittest.TestCase):
         # must be identical with and without the escapes (padding is computed
         # on plain text, not on the styled string).
         ents = [("k%d" % i, "desc", False) for i in range(6)]
-        key_w = max(str_width(k) for k, _, _ in ents)
-        bw = key_w + 2 + str_width(SEP) + 2 + 4
+        key_w = max(cell_width(k) for k, _, _ in ents)
+        bw = key_w + 2 + cell_width(SEP) + 2 + 4
         width = bw * 2 + SPACING
         plain = layout(ents, width)
         styled = layout(ents, width, key_sgr=(self.ON, self.OFF))
@@ -330,17 +281,19 @@ class LayoutKeySgr(unittest.TestCase):
         self.assertEqual([self._strip(ln) for ln in styled], plain)
         self.assertEqual(styled[0].count(self.ON), 2)
         for ln in styled:
-            self.assertLessEqual(str_width(self._strip(ln)), width)
+            self.assertLessEqual(cell_width(self._strip(ln)), width)
 
 
 class FormatCells(unittest.TestCase):
     def test_group_prefix_and_display_key(self):
-        cells = format_cells([
-            ("bar", "split vertical", False),
-            ("w", "window", True),
-        ])
-        self.assertEqual(cells[0][0], "|")     # display_key(bar) -> |
-        self.assertEqual(cells[1][0], "+w")    # group gets '+' prefix
+        cells = format_cells(
+            [
+                ("bar", "split vertical", False),
+                ("w", "window", True),
+            ]
+        )
+        self.assertEqual(cells[0][0], "|")  # display_key(bar) -> |
+        self.assertEqual(cells[1][0], "+w")  # group gets '+' prefix
 
 
 def _rows(prefix, n, desc="d"):
@@ -351,7 +304,7 @@ class LayoutSections(unittest.TestCase):
     # Three labeled sections of unequal height. Every key cell is 2 columns
     # ("a0"), every desc 1, so one box is 2 + 2 + SEP + 2 + 1 = 8 columns.
     SECS = [("A", _rows("a", 3)), ("B", _rows("b", 2)), ("C", _rows("c", 4))]
-    BW = 2 + 2 + str_width(SEP) + 2 + 1
+    BW = 2 + 2 + cell_width(SEP) + 2 + 1
 
     def _cols(self, line):
         return [c.strip() for c in line.split(COL_SEP)]
@@ -361,7 +314,8 @@ class LayoutSections(unittest.TestCase):
         for width in (5, 12, 20, 33, 40, 80, 200):
             with self.subTest(width=width):
                 self.assertEqual(
-                    layout(ents, width), layout_sections([(None, ents)], width),
+                    layout(ents, width),
+                    layout_sections([(None, ents)], width),
                 )
 
     def test_each_section_gets_its_own_column_when_room(self):
@@ -389,10 +343,9 @@ class LayoutSections(unittest.TestCase):
         self.assertEqual(self._cols(lines[5])[0], "B")
         # Every header is immediately followed by its own rows.
         col1 = [self._cols(ln)[0] for ln in lines]
-        self.assertEqual([c.split()[0] if c else "" for c in col1],
-                         ["A", "a0", "a1", "a2", "", "B", "b0", "b1"])
+        self.assertEqual([c.split()[0] if c else "" for c in col1], ["A", "a0", "a1", "a2", "", "B", "b0", "b1"])
         for ln in lines:
-            self.assertLessEqual(str_width(ln), width)
+            self.assertLessEqual(cell_width(ln), width)
 
     def test_unlabeled_rows_flow_column_first_beside_sections(self):
         # Filler rows (label None) may split; a labeled section may not.
@@ -402,20 +355,17 @@ class LayoutSections(unittest.TestCase):
         # 9 lines over 2 columns -> height 5: column 1 = f0..f4, column 2 =
         # A header + a0..a2 (no blank: A opens a fresh column).
         self.assertEqual(len(lines), 5)
-        self.assertEqual([self._cols(ln)[0].split()[0] for ln in lines],
-                         ["f0", "f1", "f2", "f3", "f4"])
+        self.assertEqual([self._cols(ln)[0].split()[0] for ln in lines], ["f0", "f1", "f2", "f3", "f4"])
         self.assertEqual(self._cols(lines[0])[1], "A")
         self.assertTrue(self._cols(lines[1])[1].startswith("a0"))
 
     def test_columns_are_only_as_wide_as_their_own_rows(self):
-        secs = [("A", _rows("a", 2, "a much longer description")),
-                ("B", _rows("b", 2))]
+        secs = [("A", _rows("a", 2, "a much longer description")), ("B", _rows("b", 2))]
         lines = layout_sections(secs, 200)
         # Column 2 starts right after column 1's widest box, not after a
         # global box width that would include B's own (short) rows.
-        a_box = str_width("a0") + 2 + str_width(SEP) + 2 + str_width(
-            "a much longer description")
-        self.assertEqual(str_width(lines[1].split(COL_SEP)[0]), a_box)
+        a_box = cell_width("a0") + 2 + cell_width(SEP) + 2 + cell_width("a much longer description")
+        self.assertEqual(cell_width(lines[1].split(COL_SEP)[0]), a_box)
         # B's rows are packed tight: the line ends right after "d".
         self.assertTrue(lines[1].endswith("b0  %s  d" % SEP))
 
@@ -425,11 +375,10 @@ class LayoutSections(unittest.TestCase):
         self.assertTrue(wide[0].startswith("A header longer than any row"))
         # The gutter follows the header width, so the key column of B lines up
         # under the B header.
-        self.assertEqual(str_width(wide[0].split(COL_SEP)[0]),
-                         str_width(wide[1].split(COL_SEP)[0]))
+        self.assertEqual(cell_width(wide[0].split(COL_SEP)[0]), cell_width(wide[1].split(COL_SEP)[0]))
         narrow = layout_sections(secs, 14)
         for ln in narrow:
-            self.assertLessEqual(str_width(ln), 14)
+            self.assertLessEqual(cell_width(ln), 14)
         self.assertTrue(narrow[0].endswith("…"))
 
     def test_header_sgr_wraps_labels_only_and_is_width_neutral(self):
@@ -437,7 +386,8 @@ class LayoutSections(unittest.TestCase):
         plain = layout_sections(self.SECS, 200)
         styled = layout_sections(self.SECS, 200, header_sgr=(on, off))
         self.assertEqual(
-            [ln.replace(on, "").replace(off, "") for ln in styled], plain,
+            [ln.replace(on, "").replace(off, "") for ln in styled],
+            plain,
         )
         self.assertEqual(styled[0].count(on), 3)
         for ln in styled[1:]:

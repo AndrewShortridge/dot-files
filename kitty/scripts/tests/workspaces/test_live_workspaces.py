@@ -13,14 +13,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Final, cast
 
-from kitty_remote.live_testing import poll, settled, type_text, wait_until
+from kitty_remote.live_testing import REPO, columns, settled, type_text, wait_until
 from kitty_remote.tree import Window, dock_window_ids
 from kitty_workspaces.adapter import RECIPE_SUFFIX, SESSION_SKIP_VAR
 from kitty_workspaces.create import NAME_QUESTION
 from kitty_workspaces.kitten_command import NEXT, PREVIOUS, SAVE_RECIPE, SELECT, SIDEBAR_TOGGLE
 from kitty_workspaces.kitty_snapshot import SIDEBAR_VAR
 from kitty_workspaces.ports import rows_in
-from live_support import ALPHA, BETA, GAMMA, REPO, LiveWorkspaceTestCase, columns, dock_text, tab_sessions
+from live_support import ALPHA, BETA, GAMMA, LiveWorkspaceTestCase, tab_sessions
 
 CREATE_PROGRAM: Final = REPO / "scripts" / "workspace_create.py"
 FRESH: Final = "fresh"
@@ -96,9 +96,6 @@ def window_cwd(window: Window) -> str:
 
 
 class WorkspaceCreateTest(LiveWorkspaceTestCase):
-    def window_ids(self) -> set[int]:
-        return {window["id"] for tab in self.os_window()["tabs"] for window in tab["windows"]}
-
     def workspace_names(self) -> list[str]:
         """The Workspaces the Sidebar lists."""
         return [row.name for row in rows_in(self.kitty.workspaces, None)]
@@ -111,19 +108,17 @@ class WorkspaceCreateTest(LiveWorkspaceTestCase):
 
     def open_create_overlay(self) -> int:
         """Launch the create overlay as `g c` does; its window id once it asks for a name."""
-        before = self.window_ids()
+        before = self.kitty.window_ids()
         self.kitty.action("launch", "--type=overlay", "--cwd=current", str(CREATE_PROGRAM))
-        overlay = poll(lambda: next(iter(self.window_ids() - before), None))
+        overlay = self.kitty.opened_since(before)
         assert overlay is not None, "no overlay opened"
-        asked = wait_until(lambda: NAME_QUESTION.rstrip() in self.screen(overlay))
-        self.assertTrue(asked, f"the overlay never asked for a name: {self.screen(overlay)!r}")
+        asked = wait_until(lambda: NAME_QUESTION.rstrip() in self.kitty.screen_text(overlay))
+        self.assertTrue(asked, f"the overlay never asked for a name: {self.kitty.screen_text(overlay)!r}")
         return overlay
 
-    def screen(self, window_id: int) -> str:
-        return dock_text(self.kitty, window_id)
-
     def assertClosed(self, window_id: int) -> None:
-        self.assertTrue(wait_until(lambda: window_id not in self.window_ids()), f"window {window_id} stayed open")
+        closed = wait_until(lambda: window_id not in self.kitty.window_ids())
+        self.assertTrue(closed, f"window {window_id} stayed open")
 
     def test_create_through_the_port_opens_one_tab_in_the_directory_as_the_active_workspace(self) -> None:
         self.open(ALPHA)
@@ -141,7 +136,7 @@ class WorkspaceCreateTest(LiveWorkspaceTestCase):
         overlay = self.open_create_overlay()
 
         type_text(self.kitty.address, "bad name\r")
-        self.assertTrue(wait_until(lambda: "'bad name' is not a Workspace name" in self.screen(overlay)))
+        self.assertTrue(wait_until(lambda: "'bad name' is not a Workspace name" in self.kitty.screen_text(overlay)))
         type_text(self.kitty.address, f"{FRESH}\r")
 
         self.assertClosed(overlay)
@@ -165,7 +160,7 @@ class WorkspaceCreateTest(LiveWorkspaceTestCase):
         overlay = self.open_create_overlay()
 
         type_text(self.kitty.address, f"{ALPHA}\r")
-        self.assertTrue(wait_until(lambda: "Switch to it?" in self.screen(overlay)))
+        self.assertTrue(wait_until(lambda: "Switch to it?" in self.kitty.screen_text(overlay)))
         type_text(self.kitty.address, "y\r")
 
         self.assertClosed(overlay)
@@ -201,19 +196,14 @@ class WorkspaceRecipeSaveTest(LiveWorkspaceTestCase):
         self.assertEqual(len(self.tabs_of(BETA)), 3)
 
     def test_the_kitten_on_a_tab_of_no_workspace_shows_why_it_saves_nothing(self) -> None:
-        (plain,) = self.os_window()["tabs"]
-        before = {window["id"] for window in plain["windows"]}
+        before = self.kitty.window_ids()
         recipes = sorted(self.kitty.recipes_dir.iterdir())
 
         self.kitty.kitten(SAVE_RECIPE)
 
-        def error_window() -> int | None:
-            (tab,) = self.os_window()["tabs"]
-            return next((window["id"] for window in tab["windows"] if window["id"] not in before), None)
-
-        window_id = poll(error_window)
+        window_id = self.kitty.opened_since(before)
         assert window_id is not None, "no error window opened"
-        self.assertTrue(wait_until(lambda: "No active Workspace" in dock_text(self.kitty, window_id)))
+        self.assertTrue(wait_until(lambda: "No active Workspace" in self.kitty.screen_text(window_id)))
         self.assertEqual(sorted(self.kitty.recipes_dir.iterdir()), recipes)
 
 

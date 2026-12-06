@@ -7,10 +7,10 @@ import unittest
 from pathlib import Path
 from typing import Final
 
-from kitty_remote.live_testing import wait_until
+from kitty_remote.live_testing import REPO, wait_until
 from kitty_workspaces.adapter import RECIPE_SUFFIX
 from kitty_workspaces.kitten_command import SAVE_RECIPE
-from live_support import ALPHA, REPO, private_kitty, skip_unless_live_workspaces
+from live_support import ALPHA, private_kitty, skip_unless_live_workspaces
 
 STALE_MARK: Final = "kitten_command made stale"
 STALE_WATCHER: Final = f"""\

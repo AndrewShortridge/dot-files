@@ -1,58 +1,48 @@
-"""Live-test support: private kitty instances for the Workspace live tests.
+"""Live-test support for the Workspace live tests: private kitty instances set up for Workspaces.
 
-Each instance is a real kitty (an OS window that shows on screen for a moment)
-with its own config dir: a kitty.conf carrying this repo's `tab_bar_filter`
-and Workspace watcher, plus the test's Workspace recipes in its recipes dir,
-so `goto_session` resolves into it. It listens on an abstract socket only the test knows and
-gets none of the caller's KITTY_* variables, so the user's kitty is never
-touched. Leaving the context always ends the instance and removes its dir.
+Each instance is a private kitty (kitty_remote.live_testing) whose kitty.conf
+carries this repo's `tab_bar_filter` and Workspace watcher, with the test's
+Workspace recipes in its recipes dir, so `goto_session` resolves into it.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
-import subprocess
-import tempfile
-import unittest
-from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Generator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, cast
+from typing import Final
 
-from kitty_remote.fake_kitty import unused_address
-from kitty_remote.live_testing import RC, poll, settled, skip_unless_live, wait_until
-from kitty_remote.tree import OSWindow, Tab, Window, dock_window_ids, focused_os_window, windows
+from kitty_remote.live_testing import (
+    QUIET_S,
+    REPO,
+    KittyInstance,
+    LiveKittyTestCase,
+    binary,
+    real_conf_line,
+    settled,
+    skip_unless_live,
+    wait_until,
+)
+from kitty_remote.tree import OSWindow, Tab, dock_window_ids, focused_os_window
 from kitty_workspaces.adapter import RECIPE_SUFFIX, RECIPES_DIR, KittyWorkspaces
 from kitty_workspaces.kitten_command import kitten_action
 from kitty_workspaces.kitty_snapshot import sidebar_window_ids
-from kitty_workspaces.transports import SocketTransport
 
 skip_unless_live_workspaces: Final = skip_unless_live("WORKSPACES_LIVE")
 
-REPO: Final = Path(__file__).resolve().parents[3]
 WATCHER: Final = REPO / "scripts" / "kitty_workspaces_watcher.py"
 AUTOSTART_WATCHER: Final = REPO / "scripts" / "kitty_sidebar_autostart.py"
-WHICH_KEY: Final = REPO / "kittens" / "which_key.py"
 
 ALPHA: Final = "alpha"
 BETA: Final = "beta proj"
 GAMMA: Final = "gamma"
 
-QUIET_S: Final = 0.5
-"""How long kitty must stay unchanged (log, Sidebars) before a check that something did not happen."""
-_START_TIMEOUT_S: Final = 10.0
-_STOP_TIMEOUT_S: Final = 5.0
-
 
 @dataclass(frozen=True, slots=True)
-class KittyInstance(SocketTransport):
-    """A private kitty: its remote-control transport plus the files the test owns."""
-
-    config_dir: Path
-    log: Path
-    """kitty's stdout and stderr, watcher tracebacks included."""
+class WorkspaceKitty(KittyInstance):
+    """A private kitty with this repo's Workspace watcher: the Workspaces port and recipes on top of remote control."""
 
     @property
     def workspaces(self) -> KittyWorkspaces:
@@ -62,15 +52,6 @@ class KittyInstance(SocketTransport):
     def kitten(self, *subcommand: str) -> None:
         """Run the Workspace kitten as a key binding would (kitten_command)."""
         self.action(*kitten_action(*subcommand))
-
-    def press(self, key: str) -> None:
-        """Press `key` (kitty key name, e.g. `j`, `enter`, `escape`) in the window with keyboard focus."""
-        # kitty never answers send-key (it could be typing into the asking window).
-        self.client.call(self.address, "send-key", {"keys": [key]}, no_response=True)
-
-    def focus_window(self, window_id: int) -> None:
-        """Give window `window_id` keyboard focus, as a click into it would."""
-        self.client.call(self.address, "focus-window", {"match": f"id:{window_id}"})
 
     @property
     def recipes_dir(self) -> Path:
@@ -84,29 +65,26 @@ class KittyInstance(SocketTransport):
         (self.recipes_dir / f"{name}{RECIPE_SUFFIX}").write_text("".join(tabs))
 
 
-@contextmanager
-def private_kitty(*, autostart_sidebar: bool = False, extra_watchers: Sequence[Path] = ()) -> Generator[KittyInstance]:
-    """A running private kitty with one plain tab; ended and removed on exit, whatever happens.
+def private_kitty(
+    *, autostart_sidebar: bool = False, extra_watchers: Sequence[Path] = ()
+) -> AbstractContextManager[WorkspaceKitty]:
+    """A running private kitty with one plain tab and the Workspace watcher; ended and removed on exit, whatever happens.
 
     `autostart_sidebar` adds the Sidebar auto-start watcher to its kitty.conf, as the user's has;
     `extra_watchers` come after this repo's watchers.
     """
-    with tempfile.TemporaryDirectory(prefix="ws-live-") as scratch:
-        config_dir = Path(scratch)
-        conf = _kitty_conf(autostart_sidebar=autostart_sidebar, extra_watchers=extra_watchers)
-        (config_dir / "kitty.conf").write_text(conf)
-        address = unused_address()
-        with _running([_binary("kitty"), "--listen-on", address], address, config_dir, "kitty.log") as instance:
-            yield instance
+    watchers = ((WATCHER, AUTOSTART_WATCHER) if autostart_sidebar else (WATCHER,)) + tuple(extra_watchers)
+    conf = (real_conf_line("tab_bar_filter"), *(f"watcher {watcher}" for watcher in watchers))
+    return WorkspaceKitty.private(conf, prefix="ws-live-")
 
 
 @contextmanager
-def private_drawer(host: KittyInstance) -> Generator[KittyInstance]:
+def private_drawer(host: WorkspaceKitty) -> Generator[WorkspaceKitty]:
     """A Drawer (`kitten quick-access-terminal`) drawn with `host`'s kitty.conf; ended on exit, whatever happens."""
     name = f"ws-live-drawer-{os.getpid()}"
     address = f"unix:@{name}"
     argv = [
-        _binary("kitten"),
+        binary("kitten"),
         "quick-access-terminal",
         "--override",
         f"kitty_conf={host.config_dir / 'kitty.conf'}",
@@ -115,56 +93,8 @@ def private_drawer(host: KittyInstance) -> Generator[KittyInstance]:
         "--listen-on",
         address,
     ]
-    with _running(argv, address, host.config_dir, "drawer.log") as drawer:
+    with WorkspaceKitty.running(argv, address, host.config_dir, "drawer.log") as drawer:
         yield drawer
-
-
-def dock_text(instance: KittyInstance, window_id: int, *, ansi: bool = False) -> str:
-    """The text on screen in window `window_id` (e.g. the Sidebar dock), one line per screen row.
-
-    `ansi` keeps the styling as SGR escape codes.
-    """
-    payload = {"match": f"id:{window_id}", "extent": "screen", "ansi": ansi}
-    return cast("str", RC.call(instance.address, "get-text", payload))
-
-
-def open_which_key(instance: KittyInstance, kitten: Path = WHICH_KEY) -> int:
-    """Open the which-key popup `kitten` over the active window as this repo's ctrl+space map does; its window id, once it is drawn and reading keys.
-
-    The map runs through `action`: `send-key` reaches the program in a window, never kitty's key maps.
-    """
-    name, *args = _real_conf_line("map ctrl+space").split()[2:]
-    before = {window["id"] for window in windows(instance.ls())}
-    instance.action(name, *(str(kitten) if arg == str(WHICH_KEY) else arg for arg in args))
-    popup = poll(lambda: next((window["id"] for window in windows(instance.ls()) if window["id"] not in before), None))
-    if popup is None:
-        raise RuntimeError("the which-key popup never opened")
-    if not wait_until(lambda: bool(dock_text(instance, popup).strip())):
-        raise RuntimeError("the which-key popup never drew")
-    return popup
-
-
-def which_key_with_chord(instance: KittyInstance, key: str, action: str) -> Path:
-    """A copy of the which-key kitten in the instance's config dir, its spec ending in one more top-level chord; its which_key.py."""
-    root = instance.config_dir / "which-key"
-    kittens = root / "kittens"
-    shutil.copytree(WHICH_KEY.parent, kittens, ignore=shutil.ignore_patterns("__pycache__"))
-    # The kitten imports the Workspace model from <its dir>/../scripts.
-    (root / "scripts").symlink_to(REPO / "scripts")
-    chord = {"key": key, "action": action, "desc": action}
-    with (kittens / "which_key_spec.py").open("a") as spec:
-        spec.write(f"\nSPEC.append({chord!r})\n")
-    return kittens / WHICH_KEY.name
-
-
-def columns(window: Window) -> int:
-    """The window's width in cells; `ls` sends it, the tree's Window type leaves it out."""
-    return cast("int", cast("Mapping[str, object]", window)["columns"])
-
-
-def screen_lines(window: Window) -> int:
-    """The window's height in cells; `ls` sends it, the tree's Window type leaves it out."""
-    return cast("int", cast("Mapping[str, object]", window)["lines"])
 
 
 def active_tab(os_window: OSWindow) -> Tab:
@@ -189,10 +119,10 @@ def sidebar_placements(tree: Sequence[OSWindow]) -> list[tuple[int, int]]:
 
 
 @skip_unless_live_workspaces
-class LiveWorkspaceTestCase(unittest.TestCase):
+class LiveWorkspaceTestCase(LiveKittyTestCase):
     """A private kitty holding one plain tab, with the recipes alpha (2 tabs), `beta proj` (2 tabs) and gamma (1 tab)."""
 
-    kitty: KittyInstance
+    kitty: WorkspaceKitty
 
     def setUp(self) -> None:
         self.kitty = self.enterContext(private_kitty())
@@ -255,71 +185,3 @@ class LiveWorkspaceTestCase(unittest.TestCase):
 
     def assertSidebarGone(self) -> None:
         self.assertTrue(wait_until(lambda: not self.kitty.workspaces.sidebar_window_ids()), "the Sidebar stayed")
-
-
-def _kitty_conf(*, autostart_sidebar: bool, extra_watchers: Sequence[Path]) -> str:
-    watchers = ((WATCHER, AUTOSTART_WATCHER) if autostart_sidebar else (WATCHER,)) + tuple(extra_watchers)
-    return "\n".join(
-        (
-            "# Private kitty for the Workspace live tests (scripts/tests/workspaces/live_support.py).",
-            "shell /bin/sh",
-            "confirm_os_window_close 0",
-            "allow_remote_control socket-only",
-            "update_check_interval 0",
-            _real_conf_line("tab_bar_filter"),
-            *(f"watcher {watcher}" for watcher in watchers),
-            "",
-        )
-    )
-
-
-def _real_conf_line(option: str) -> str:
-    """The line setting `option` in this repo's kitty.conf, so the tests run the user's setting."""
-    lines = (REPO / "kitty.conf").read_text().splitlines()
-    return next(line for line in lines if line.startswith(f"{option} "))
-
-
-@contextmanager
-def _running(argv: Sequence[str], address: str, config_dir: Path, log_name: str) -> Generator[KittyInstance]:
-    """kitty started by `argv`, once it answers on `address`; stopped on exit, whatever happens."""
-    log = config_dir / log_name
-    with log.open("wb") as log_file:
-        process = subprocess.Popen(
-            argv,
-            env=_isolated_env(config_dir),
-            stdin=subprocess.DEVNULL,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    try:
-        if not wait_until(lambda: RC.is_listening(address) and bool(RC.ls(address)), _START_TIMEOUT_S):
-            raise RuntimeError(f"private kitty never listened on {address}; its log:\n{log.read_text()}")
-        yield KittyInstance(address, RC, config_dir, log)
-    finally:
-        _stop(process)
-
-
-def _isolated_env(config_dir: Path) -> dict[str, str]:
-    """The caller's environment without its kitty's variables; config and caches (kitty's, XDG's) in `config_dir`."""
-    env = {key: value for key, value in os.environ.items() if not key.startswith("KITTY_")}
-    env["KITTY_CONFIG_DIRECTORY"] = str(config_dir)
-    env["KITTY_CACHE_DIRECTORY"] = str(config_dir / "cache")
-    env["XDG_CACHE_HOME"] = str(config_dir / "cache")
-    return env
-
-
-def _binary(name: str) -> str:
-    binary = shutil.which(name)
-    if binary is None:
-        raise RuntimeError(f"{name} is not on PATH")
-    return binary
-
-
-def _stop(process: subprocess.Popen[bytes]) -> None:
-    process.terminate()
-    try:
-        process.wait(_STOP_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
