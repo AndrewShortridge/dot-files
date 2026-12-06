@@ -363,15 +363,21 @@ function M.server(dispatchers)
   local next_id = 0
   --- Push one document's diagnostics. Scheduled for the same reason replies
   --- are: nothing may arrive inside the notification that triggered it.
+  --- `version` is that of the text the diagnostics were computed from, when
+  --- the notification that asked for them said (didOpen; didSave over stdio).
   ---@param uri string
   ---@param diagnostics table[]
-  local function publish(uri, diagnostics)
+  ---@param version integer|nil
+  local function publish(uri, diagnostics, version)
     if closing or not (dispatchers and dispatchers.notification) then
       return
     end
     vim.schedule(function()
       if not closing then
-        dispatchers.notification("textDocument/publishDiagnostics", { uri = uri, diagnostics = diagnostics or {} })
+        dispatchers.notification(
+          "textDocument/publishDiagnostics",
+          { uri = uri, version = version, diagnostics = diagnostics or {} }
+        )
       end
     end)
   end
@@ -442,7 +448,9 @@ function M.attach(bufnr)
   if not M.FILETYPES[vim.bo[bufnr].filetype] then
     return nil
   end
-  local root = require("andrew.fortran.scan").project_root(vim.fn.fnamemodify(vim.api.nvim_buf_get_name(bufnr), ":h"))
+  local root = require("andrew.fortran.scan").project_root(
+    vim.fn.fnamemodify(vim.api.nvim_buf_get_name(bufnr), ":h")
+  )
   return vim.lsp.start({
     name = NAME,
     cmd = M.server,

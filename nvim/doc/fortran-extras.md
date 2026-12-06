@@ -3,7 +3,7 @@
 The in-process Fortran language server (`lua/andrew/fortran/lsp.lua`) publishes
 diagnostics of its own. Each reports something **no compiler or linter on this machine
 reports** (gfortran, fortitude) — that is the entire rule for admitting one. Anything
-gfortran can already see arrives through `andrew.fortran.diag` and the linter, and a
+gfortran can already see arrives through the `fortran_compiler` server, and a
 second opinion on it would be noise. The first two catch silent bugs; the rest are the
 style-guide rules nothing else checks (see `~/fortran-style-research/README.md`).
 

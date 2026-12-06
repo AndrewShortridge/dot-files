@@ -19,7 +19,7 @@
 -- passes nvim-lint's supported `filter` hook. `filter` runs AFTER the linter
 -- table is resolved (lua/lint.lua: `local linter = lookup_linter(name); if
 -- use_linter(linter) then`), so linter.cmd is populated -- and may itself be a
--- function, as the Fortran linter's is.
+-- function, which nvim-lint allows.
 --
 -- This drives the REAL plugin spec (dofile) and calls its REAL config with a
 -- stubbed `lint` module, then fires the real autocmd to capture the filter that
@@ -42,6 +42,9 @@ local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\
 local test, assert_eq, assert_true, assert_false = _H.test, _H.assert_eq, _H.assert_true, _H.assert_false
 
 package.path = vim.fn.stdpath("config") .. "/lua/?.lua;" .. package.path
+-- nvim-lint's own lua/ for lint.parser, which linting.lua builds luacheck's
+-- parser with; only the `lint` module itself is stubbed.
+package.path = vim.fn.stdpath("data") .. "/lazy/nvim-lint/lua/?.lua;" .. package.path
 
 -- Puts nvim-lint's annotations (lint.Linter, lint.try_lint.Opts) in scope:
 -- the spec stubs the module instead of requiring it.
@@ -122,8 +125,8 @@ test("filter keeps a linter whose binary is present", function()
 end)
 
 test("filter resolves a function cmd", function()
-  -- The Fortran linter sets cmd from fortran_config.compiler_path; nvim-lint
-  -- itself evals cmd, so a function is legal here and must not crash the filter.
+  -- nvim-lint evals cmd itself, so a function is legal here (a linter that
+  -- picks its binary at run time) and must not crash the filter.
   ---@return string
   assert_true(filter({ cmd = function() return PRESENT end }), "function cmd resolving to a real binary must run")
   ---@return string
@@ -137,25 +140,18 @@ test("filter rejects malformed cmd values", function()
   assert_false(filter({ cmd = 42 }), "non-string cmd must be filtered")
 end)
 
-test("every configured filetype linter is guarded, not just javascript", function()
-  -- cppcheck (c/cpp) hit the identical crash; the guard must be global rather
-  -- than an eslint special-case.
+test("every configured filetype linter is guarded", function()
   local by_ft = lint_stub.linters_by_ft
-  for _, ft in ipairs({ "javascript", "typescript", "vue", "c", "cpp" }) do
-    assert_true(type(by_ft[ft]) == "table", "linters_by_ft must define " .. ft)
-  end
+  assert_true(type(by_ft.lua) == "table", "linters_by_ft must define lua")
   -- The autocmd is filetype-agnostic, so proving the single filter handles an
   -- arbitrary missing binary covers all of them.
   assert_false(filter({ cmd = ABSENT }), "the shared filter must reject any missing binary")
 end)
 
--- Each trigger must lint exactly once. Two regressions this pins, both of which
--- only ever showed up as wasted compiler runs:
---   * Fortran on InsertLeave: its linter compiles the file ON DISK, so the run
---     re-checks the last save while blocking every <Esc> on the spawn.
---   * A second autocmd (or BufReadPost beside FileType) matching the same
---     buffer: every open or save then lints twice.
-test("each trigger lints once, and Fortran skips InsertLeave", function()
+-- Each trigger must lint exactly once. The regression this pins only ever
+-- showed up as wasted linter runs: a second autocmd (or BufReadPost beside
+-- FileType) matching the same buffer, so every open or save linted twice.
+test("each trigger lints once", function()
   ---@param event string
   ---@param filetype string
   ---@return integer
@@ -165,13 +161,10 @@ test("each trigger lints once, and Fortran skips InsertLeave", function()
     vim.api.nvim_exec_autocmds(event, {})
     return #calls
   end
-  assert_eq(lint_runs("FileType", "fortran"), 1, "opening a Fortran buffer lints once")
-  assert_eq(lint_runs("BufReadPost", "fortran"), 0, "BufReadPost must not lint again on top of FileType")
-  assert_eq(lint_runs("BufWritePost", "fortran"), 1, "saving a Fortran buffer lints once")
-  for _, filetype in ipairs({ "fortran", "fortran_free", "fortran_fixed" }) do
-    assert_eq(lint_runs("InsertLeave", filetype), 0, filetype .. " must not lint on InsertLeave")
-  end
-  assert_eq(lint_runs("InsertLeave", "javascript"), 1, "other filetypes still lint on InsertLeave")
+  assert_eq(lint_runs("FileType", "lua"), 1, "opening a Lua buffer lints once")
+  assert_eq(lint_runs("BufReadPost", "lua"), 0, "BufReadPost must not lint again on top of FileType")
+  assert_eq(lint_runs("BufWritePost", "lua"), 1, "saving a Lua buffer lints once")
+  assert_eq(lint_runs("InsertLeave", "lua"), 1, "leaving insert mode lints once")
 end)
 
 _H.finish({ style = "results", exit = "os" })

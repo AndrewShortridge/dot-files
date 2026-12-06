@@ -1,0 +1,23 @@
+# clangd user configuration: applies to every C/C++ file and outranks any
+# project .clangd, so it holds only facts no project would change: one about
+# this machine, one about file names. Every default a project may change
+# (warnings, include cleaner, clang-tidy filter) is in ~/.clangd, which a
+# project's own .clangd overrides; the clang-tidy check set is in ~/.clang-tidy,
+# which a project's own .clang-tidy replaces.
+#
+# Run: clangd --clang-tidy   (Helix and Neovim start it; check one file with
+#   clangd --clang-tidy --check=FILE)
+CompileFlags:
+  Add:
+    # Machine fix: /usr/lib/gcc/x86_64-linux-gnu/14 exists without
+    # libstdc++-14-dev, so clang picks GCC 14 and finds no <iostream>. Also in
+    # ~/.clang-tidy (ExtraArgsBefore). Remove both once libstdc++-14-dev is installed.
+    - --gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13
+---
+# Template and inline implementation headers: clang's driver does not know these
+# extensions, so without a language it builds no compile job and clangd shows
+# only "expected exactly one compiler job". They are C++ headers in every project.
+If:
+  PathMatch: .*\.(tpp|ipp|txx|inl|h\+\+)
+CompileFlags:
+  Add: [-xc++-header]

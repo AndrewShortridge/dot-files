@@ -54,26 +54,19 @@ return {
     -- Load conform module
     local conform = require("conform")
 
-    -- Prefer the conda-env copy of a formatter, fall back to a bare name that
-    -- conform resolves on PATH.
-    --
-    -- The absolute $CONDA_PREFIX path is right on the workstation, where these
-    -- come from the active env. It is WRONG anywhere CONDA_PREFIX is unset --
-    -- notably the Apptainer image, where `expand()` yields "/bin/fprettify" and
-    -- conform then fails silently, so Fortran files just never got formatted.
-    local function conda_bin(name)
-      local prefix = vim.env.CONDA_PREFIX
-      if prefix and prefix ~= "" then
-        local path = prefix .. "/bin/" .. name
-        if vim.fn.executable(path) == 1 then
-          return path
-        end
-      end
-      return name
+    -- Each formatter is the command Helix pins in ~/.config/helix/languages.toml
+    -- (conda's stylua; mason's ruff and clang-format; the wrappers in
+    -- ~/.config/helix/servers for prettier, fprettify, rustfmt and shfmt),
+    -- falling back to the bare name where that path does not exist (the
+    -- Apptainer image). The bare name alone is not the same tool: $PATH puts
+    -- mason first, and mason has a prettier of its own. $FILENAME is the
+    -- buffer's absolute path, Helix's %{file_path_absolute}.
+    ---@param path string
+    ---@return string
+    local function pinned(path)
+      path = vim.fn.expand(path)
+      return vim.fn.executable(path) == 1 and path or vim.fs.basename(path)
     end
-
-    local conda_prettier = conda_bin("prettier")
-    local conda_fprettify = conda_bin("fprettify")
 
     -- Configure conform with formatters and options
     conform.setup({
@@ -83,8 +76,15 @@ return {
       -- Gated on the autoformat toggle (<leader>uf global / <leader>uF buffer).
       -- Returning nil skips formatting for this write; returning the opts table
       -- is what the old static table did unconditionally.
+      --
+      -- Fortran is NOT formatted on save, as in Helix (its fortran [[language]]
+      -- sets no `auto-format`; tests/lsp_server_config_spec.lua checks the two
+      -- agree). fprettify still runs on <leader>cf, Helix's :format.
       format_on_save = function(bufnr)
-        if not require("andrew.utils.autoformat").enabled(bufnr) then
+        if
+          vim.bo[bufnr].filetype == "fortran"
+          or not require("andrew.utils.autoformat").enabled(bufnr)
+        then
           return
         end
         return {
@@ -102,42 +102,70 @@ return {
       -- Each formatter specifies the command and arguments for formatting
 
       formatters = {
-        -- stylua: Lua formatter (from conda)
+        -- stylua: Lua formatter (from conda); .styluaignore applies
         stylua = {
-          command = "stylua",
+          command = pinned("$HOME/miniconda3/bin/stylua"),
           args = {
-            "--search-parent-directories",  -- Look for stylua.toml config
-            "--stdin-filepath",             -- Read file path from stdin
-            "$FILENAME",                    -- Pass filename as argument
-            "-",                             -- Read from stdin
+            "--search-parent-directories",
+            "--respect-ignores",
+            "--stdin-filepath",
+            "$FILENAME",
+            "-",
           },
-          stdin = true,  -- Accept input via stdin
+          stdin = true,
         },
 
-        -- ruff format: Python formatter (from conda)
+        -- ruff format: Python formatter (mason's, as Helix's); the project's
+        -- exclude applies to the buffer too (--force-exclude)
         ruff_format = {
-          command = "ruff",
-          args = {
-            "format",              -- Run formatter
-            "--stdin-filename", "$FILENAME",
-            "-",                   -- Read from stdin
-          },
+          command = pinned(vim.fn.stdpath("data") .. "/mason/bin/ruff"),
+          args = { "format", "--force-exclude", "--stdin-filename", "$FILENAME", "-" },
           stdin = true,
         },
 
-        -- prettier: JavaScript/TypeScript/JSON/YAML/etc formatter
+        -- prettier: JavaScript/TypeScript/JSON/YAML/etc formatter, run from
+        -- the project root so .prettierignore applies (the wrapper)
         prettier = {
-          command = conda_prettier,
-          args = { "--stdin-filepath", "$FILENAME" },
+          command = pinned("$HOME/.config/helix/servers/prettier-stdin.sh"),
+          args = { "$FILENAME" },
           stdin = true,
         },
 
-        -- fprettify: Fortran formatter (from conda). `--case 1 1 1 1` writes
-        -- keywords, intrinsic procedures, operators and constants in
-        -- lowercase, the house style (as Helix's languages.toml formatter).
+        -- fprettify: Fortran formatter, Helix's wrapper and arguments exactly
+        -- (tests/lsp_server_config_spec.lua): the .fprettify.rc files for the
+        -- file's path (indent 2 from ~/.fprettify.rc), `--case 1 1 1 1` for
+        -- lowercase keywords, intrinsics, operators and constants; code whose
+        -- scopes do not close is refused, not re-indented.
+        -- Free form only: Helix's fortran-fixed language (.f .for .ftn .f77)
+        -- has no formatter, and fprettify does not handle fixed form.
         fprettify = {
-          command = conda_fprettify,
-          args = { "--indent=2", "--whitespace=2", "--case", "1", "1", "1", "1", "-" },
+          command = pinned("$HOME/.config/helix/servers/fprettify-stdin.py"),
+          args = { "$FILENAME", "--case", "1", "1", "1", "1" },
+          stdin = true,
+          condition = function(_, ctx)
+            return not require("andrew.fortran.scan").is_fixed(ctx.buf)
+          end,
+        },
+
+        -- rustfmt with the crate's edition and rustfmt.toml (the wrapper),
+        -- instead of rust-analyzer's LSP formatting
+        rustfmt = {
+          command = pinned("$HOME/.config/helix/servers/rustfmt-stdin.py"),
+          args = { "$FILENAME" },
+          stdin = true,
+        },
+
+        -- clang-format (mason's): the project's .clang-format, else LLVM style
+        ["clang-format"] = {
+          command = pinned(vim.fn.stdpath("data") .. "/mason/bin/clang-format"),
+          args = { "--assume-filename", "$FILENAME" },
+          stdin = true,
+        },
+
+        -- shfmt -i 2 -ci -bn, or a project's .editorconfig (the wrapper)
+        shfmt = {
+          command = pinned("$HOME/.config/helix/servers/shfmt-stdin.sh"),
+          args = { "$FILENAME" },
           stdin = true,
         },
 
@@ -155,7 +183,11 @@ return {
         -- Lua files use stylua
         lua = { "stylua" },
 
-        -- Note: Rust formatting is handled by rustaceanvim/rust-analyzer
+        -- Rust, C/C++ and shell, as in Helix
+        rust = { "rustfmt" },
+        c = { "clang-format" },
+        cpp = { "clang-format" },
+        sh = { "shfmt" },
 
         -- Python files use ruff format
         python = { "ruff_format" },

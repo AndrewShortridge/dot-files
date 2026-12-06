@@ -104,17 +104,25 @@ kind = ["^[sdq]p$", "^i[1248]$"]
 # -----------------------------------------------------------------------------
 # fortran-compiler (~/.config/helix/servers/fortran-compiler.py)
 # -----------------------------------------------------------------------------
-# The first of `compilers` that runs is used: Intel MPI's mpiifx, then gfortran
-# through the MPI wrapper (mpifort supplies mpif.h and a matching mpi.mod), then
-# bare gfortran. `flags` are the strictness flags of each family; the server
-# adds -fsyntax-only / -syntax-only and a module cache outside the project.
+# The first of `compilers` that runs is used: Intel MPI's mpiifx (oneAPI's
+# default install path), then conda's gfortran through conda's OpenMPI wrapper
+# (mpifort supplies mpif.h and a matching mpi.mod), then conda's bare gfortran.
+# Pinned paths: /usr/bin/mpifort (gfortran 13, another mpi.mod) is also
+# installed. A wrapper runs the compiler installed beside it. `flags` are the
+# strictness flags of each family; the server adds -fsyntax-only / -syntax-only
+# and a module cache outside the project. The project is found from each file:
+# the nearest directory with .fortls, code, fpm.toml or .git.
 # Which compiler it picked: the server's log line in ~/.cache/helix/helix.log.
 [language-server.fortran-compiler]
 command = "/home/andrew/miniconda3/bin/python3"
 args = ["/home/andrew/.config/helix/servers/fortran-compiler.py"]
 
 [language-server.fortran-compiler.config]
-compilers = ["mpiifx", "mpifort", "gfortran"]
+compilers = [
+    "/opt/intel/oneapi/mpi/latest/bin/mpiifx",
+    "/home/andrew/miniconda3/bin/mpifort",
+    "/home/andrew/miniconda3/bin/gfortran",
+]
 
 [language-server.fortran-compiler.config.flags]
 gnu = [
@@ -123,6 +131,8 @@ gnu = [
     "-Wconversion",             # implicit narrowing (REAL -> INTEGER, REAL(8) -> REAL(4))
     # Widening and mixed-mode too: a kindless `1.0` (or 3.14159265358979) in a
     # real(dp) expression, and real(dp) * integer without an explicit real(n, dp).
+    # It owns kindless literals: fortitude's C021 flags a subset of the same
+    # lines (70 of 70 in ~/Desktop/QCGD-Code), so C021 is off below.
     "-Wconversion-extra",
     # An allocatable assigned without bounds (`a = b`) that the compiler must be
     # ready to reallocate (CP2K forbids it; ECMWF rule L8).
@@ -177,7 +187,8 @@ extendSelect = [
     "S082",                     # one statement per line
     "S263",                     # arrays as `a(:)`, never `dimension(:) :: a` (below)
 ]
-ignore = ["E001"]
+# E001 syntax errors and C021 kindless real literals are the compiler's.
+ignore = ["E001", "C021"]
 
 # Rule options fortitude only reads from a fortitude.toml-shaped table.
 [language-server.fortitude.config.settings.configuration.check.complexity]
@@ -194,7 +205,7 @@ prefer-attribute = "never"      # stdlib: "Don't use dimension attribute to decl
 name = "fortran"
 scope = "source.fortran"
 injection-regex = "fortran"
-file-types = ["f", "for", "f90", "f95", "f03", "f08", "f18", "F", "F90", "F95", "F03", "F08", "F18"]
+file-types = ["f90", "f95", "f03", "f08", "f18", "F90", "F95", "F03", "F08", "F18"]
 
 # Same project-root markers as nvim (.git is implicit in Helix). None is
 # required: without one the server starts in the workspace directory.
@@ -216,7 +227,29 @@ diagnostic-severity = "hint"
 # left as written.
 # Matches fortitude's S233, which requires lowercase keywords; fprettify does
 # not touch intent values, so `intent(IN)` is left to S233's quick fix.
-formatter = { command = "fprettify", args = ["-", "-i", "2", "--case", "1", "1", "1", "1"] }
+# The wrapper reads the .fprettify.rc files for the file's own path (indent 2
+# comes from ~/.fprettify.rc, so a project's rc wins), honours their
+# `exclude`, and refuses code whose scopes do not close instead of re-indenting it.
+formatter = { command = "/home/andrew/.config/helix/servers/fprettify-stdin.py", args = ["%{file_path_absolute}", "--case", "1", "1", "1", "1"] }
+
+# Fixed-form source (column-6 continuations, `C` comments) is its own
+# language: fprettify has no fixed-form mode and would rewrite `PROGRAM FOO`
+# in column 7 as free form, and fortitude parses every file as free form. So
+# it gets no formatter, and only the servers that read fixed form: the
+# compiler (by suffix), fortls, and fortran-extras (told by `language-id`,
+# its nvim filetype for fixed form). Highlighting reuses the Fortran queries
+# (query-overrides/fortran-fixed/, `; inherits: fortran`).
+[[language]]
+name = "fortran-fixed"
+scope = "source.fortran.fixed"
+grammar = "fortran"
+language-id = "fortran_fixed"
+file-types = ["f", "for", "ftn", "f77", "F", "FOR", "FTN", "F77"]
+roots = [".fortls", "code"]
+comment-token = "!"
+indent = { tab-width = 2, unit = "  " }
+language-servers = ["fortls", "fortran-extras", "fortran-compiler"]
+diagnostic-severity = "hint"
 
 # -----------------------------------------------------------------------------
 # Tasks
@@ -249,16 +282,50 @@ args = ["fortran-all"]
 # TypeScript / JavaScript configuration
 # =============================================================================
 # Install tools:
-#   npm install -g typescript typescript-language-server
-# Server: typescript-language-server (wraps tsserver from the `typescript` pkg)
+#   npm install -g typescript typescript-language-server prettier   (conda's node)
+#   :MasonInstall eslint-lsp          (vscode-eslint-language-server)
+#   npm install --prefix ~/.config/eslint   (ESLint and the user-level config's packages)
 # =============================================================================
+
+# -----------------------------------------------------------------------------
+# Strict checking: tsc is ty, ESLint is ruff, Prettier is ruff format
+# -----------------------------------------------------------------------------
+# One job per tool, no check reported twice:
+#   typescript-language-server -> type errors (tsc), syntax errors, deprecated
+#                                 APIs, unreachable code, every editor feature
+#   eslint                     -> lint, as you type: a project's eslint.config.*
+#                                 (or .eslintrc*), else ~/.config/eslint/eslint.config.mjs
+#                                 (eslint:recommended + typescript-eslint strict,
+#                                 strict-type-checked in a TypeScript file its
+#                                 tsconfig.json includes)
+#   prettier                   -> formatting (2 spaces unless the project's
+#                                 .prettierrc / .editorconfig says otherwise)
+# Overlaps switched off: core ESLint rules tsc reports (typescript-eslint's
+# eslint-recommended override, also in checkJs files), no-unreachable in
+# JavaScript, @typescript-eslint/no-deprecated, ESLint's "Parsing error"
+# (the proxy), every layout rule (eslint-config-prettier), and tsc's unused
+# and await hints (ignoredCodes below), which ESLint reports.
+# Measured, user-level config: Outread-Clone (39 files, typed) 92 findings;
+# ML-Finance-Observability-Dashboard (69 files) 141.
 
 # -----------------------------------------------------------------------------
 # Language Server: typescript-language-server
 # -----------------------------------------------------------------------------
 [language-server.typescript-language-server]
-command = "typescript-language-server"
+command = "/home/andrew/miniconda3/bin/typescript-language-server"
 args = ["--stdio"]
+
+# tsserver suggestions ESLint also reports: 6133 declared but its value is never
+# read, 6192 all imports unused, 6196 declared but never used, 6198 all
+# destructured elements unused, 6199 all variables unused, 6205 all type
+# parameters unused (each @typescript-eslint/no-unused-vars), 6138 unused
+# private parameter property (@typescript-eslint/no-unused-private-class-members,
+# which also covers a private field, 6133), 80007 'await' has no effect
+# (@typescript-eslint/await-thenable, typed files only), 2570 "Could not find
+# name. Did you mean ...?" (a suggestion only in JS tsc does not check, where
+# ESLint's no-undef is on).
+[language-server.typescript-language-server.config.diagnostics]
+ignoredCodes = [2570, 6133, 6138, 6192, 6196, 6198, 6199, 6205, 80007]
 
 # Inlay hints (shown when `editor.inlay-hints = true` is set in config.toml)
 [language-server.typescript-language-server.config.typescript.inlayHints]
@@ -280,23 +347,74 @@ includeInlayFunctionLikeReturnTypeHints = true
 includeInlayEnumMemberValueHints = true
 
 # -----------------------------------------------------------------------------
-# Language definitions — attach the server to all TS/JS file types
+# Language Server: vscode-eslint-language-server
 # -----------------------------------------------------------------------------
+# Behind servers/eslint-fallback-config.py: for a file with no ESLint config
+# above it, the proxy hands the server ~/.config/eslint/eslint.config.mjs and
+# that directory's ESLint; a project's own config and ESLint are left alone.
+# A file ESLint cannot lint (a broken project config, a legacy .eslintrc*
+# without the project's own ESLint 8) gets one "ESLint did not lint this file"
+# error saying why, instead of a silent clean result.
+# The settings below are Helix's built-in defaults for this server, written out
+# so Neovim can send the same table (tests/lsp_server_config_spec.lua checks).
+[language-server.vscode-eslint-language-server]
+command = "/home/andrew/miniconda3/bin/python3"
+args = [
+    "/home/andrew/.config/helix/servers/eslint-fallback-config.py",
+    "--config", "/home/andrew/.config/eslint/eslint.config.mjs",
+    "--",
+    "/home/andrew/.local/share/nvim/mason/bin/vscode-eslint-language-server",
+    "--stdio",
+]
+
+[language-server.vscode-eslint-language-server.config]
+validate = "on"
+experimental = { useFlatConfig = false }  # ignored by ESLint 10 (flat config only)
+rulesCustomizations = []
+run = "onType"
+problems = { shortenToSingleLine = false }
+nodePath = ""  # the proxy sets it per file when the fallback ESLint is needed
+
+[language-server.vscode-eslint-language-server.config.codeAction.disableRuleComment]
+enable = true
+location = "separateLine"
+
+[language-server.vscode-eslint-language-server.config.codeAction.showDocumentation]
+enable = true
+
+[language-server.vscode-eslint-language-server.config.workingDirectory]
+mode = "location"
+
+# -----------------------------------------------------------------------------
+# Language definitions — attach the servers to all TS/JS file types
+# -----------------------------------------------------------------------------
+# typescript-language-server first: it answers hover, goto and completion;
+# ESLint adds diagnostics and their quick fixes. Formatted on save, as nvim's
+# conform does (prettier from conda, run from the project root so
+# .prettierignore applies: servers/prettier-stdin.sh).
 [[language]]
 name = "typescript"
-language-servers = ["typescript-language-server"]
+language-servers = ["typescript-language-server", "vscode-eslint-language-server"]
+formatter = { command = "/home/andrew/.config/helix/servers/prettier-stdin.sh", args = ["%{file_path_absolute}"] }
+auto-format = true
 
 [[language]]
 name = "tsx"
-language-servers = ["typescript-language-server"]
+language-servers = ["typescript-language-server", "vscode-eslint-language-server"]
+formatter = { command = "/home/andrew/.config/helix/servers/prettier-stdin.sh", args = ["%{file_path_absolute}"] }
+auto-format = true
 
 [[language]]
 name = "javascript"
-language-servers = ["typescript-language-server"]
+language-servers = ["typescript-language-server", "vscode-eslint-language-server"]
+formatter = { command = "/home/andrew/.config/helix/servers/prettier-stdin.sh", args = ["%{file_path_absolute}"] }
+auto-format = true
 
 [[language]]
 name = "jsx"
-language-servers = ["typescript-language-server"]
+language-servers = ["typescript-language-server", "vscode-eslint-language-server"]
+formatter = { command = "/home/andrew/.config/helix/servers/prettier-stdin.sh", args = ["%{file_path_absolute}"] }
+auto-format = true
 
 # =============================================================================
 # Rust configuration
@@ -311,12 +429,67 @@ language-servers = ["typescript-language-server"]
 # rustup default — stable — elsewhere) and shells out to the matching cargo/rustc.
 # Conda's bundled stable Rust was removed, so PATH no longer shadows rustup; the
 # rust-analyzer component is installed on both the stable and nightly toolchains.
+#
+# One report per finding: rust-analyzer's own diagnostics show errors live,
+# while typing; the check-on-save below reports the same errors again from
+# rustc/clippy, in the same list. The proxy runs behind
+# servers/lsp-diagnostic-filter.py, which drops a rust-analyzer diagnostic when
+# rustc or clippy reports one with the same code on its line (columns differ:
+# rust-analyzer marks a type's name, rustc the whole `impl`), and the pairs
+# whose codes differ: rust-analyzer's E0107 for every call with the wrong
+# argument count (rustc E0061 / E0057 closure / E0060 variadic), its own names
+# for rustc's E0426, E0463, E0199/E0200, and the code-less rustc errors for a
+# syntax error, `_` in an expression and a macro's compile_error!. Before a
+# save, or where rustc stops early, rust-analyzer's report stays.
+# Measured, 7 crates in /tmp/fixrust/corpus (5 probes with every pair above but
+# E0060, regex-syntax, anyhow), opened and checked: rust-analyzer 83 -> 59 (24
+# repeats dropped, 0 left; the rest: 54 inactive-code, 3 unlinked-file, and
+# E0133 / E0005 rustc had not reached yet), rustc 72 and clippy 3611 unchanged.
+# The filter also stops rust-analyzer from offering pull diagnostics (it does
+# to every client), so a client gets its diagnostics only through the filter.
+# The command is servers/filtered/rust-analyzer, a symlink to the filter: omp
+# switches on its rust-analyzer handling (wait for the workspace to load,
+# rust-analyzer/reloadWorkspace) only for a command named rust-analyzer.
 [language-server.rust-analyzer]
-command = "/home/andrew/.cargo/bin/rust-analyzer"
+command = "/home/andrew/.config/helix/servers/filtered/rust-analyzer"
+args = [
+  "--drop-duplicate-on-line", "*@rust-analyzer=*@rustc",
+  "--drop-duplicate-on-line", "*@rust-analyzer=*@clippy",
+  "--drop-duplicate-on-line", "E0107@rust-analyzer=E0061@rustc",
+  "--drop-duplicate-on-line", "E0107@rust-analyzer=E0057@rustc",
+  "--drop-duplicate-on-line", "E0107@rust-analyzer=E0060@rustc",
+  "--drop-duplicate-on-line", "undeclared-label@rust-analyzer=E0426@rustc",
+  "--drop-duplicate-on-line", "unresolved-extern-crate@rust-analyzer=E0463@rustc",
+  "--drop-duplicate-on-line", "trait-impl-incorrect-safety@rust-analyzer=E0199@rustc",
+  "--drop-duplicate-on-line", "trait-impl-incorrect-safety@rust-analyzer=E0200@rustc",
+  "--drop-duplicate-on-line", "syntax-error@rust-analyzer=@rustc",
+  "--drop-duplicate-on-line", "typed-hole@rust-analyzer=@rustc",
+  "--drop-duplicate-on-line", "macro-error@rust-analyzer=@rustc",
+  "--",
+  "/home/andrew/.cargo/bin/rust-analyzer",
+]
 
-# Use clippy instead of `cargo check` for richer lints on save
+# Check on save with clippy, clippy::pedantic included for every workspace
+# member whose [lints] (own or `lints.workspace = true`) sets no clippy level
+# (servers/cargo-clippy-check.sh decides per package from Cargo's own rustc
+# arguments). Not `command = "clippy"` + `extraArgs = ["--", "-W",
+# "clippy::pedantic"]`: that puts the group after the flags Cargo makes from
+# the project's [lints] table, so it overrode the project's own `allow`s
+# (measured). The script passes what rust-analyzer's own check command would
+# with the settings below (cargo.allTargets = false, default features).
+# Measured, `cargo clippy -- -W clippy::pedantic` (clippy 0.1.99) in the helix
+# fork: helix-parsec 0 -> 8 warnings, helix-stdx 0 -> 27 (doc backticks,
+# `# Errors` / `# Panics` sections, #[must_use], LazyLock over once_cell).
+#
+# check.workspace stays true (the default): the check runs when a workspace
+# loads or reloads (Cargo.toml edit, new Cargo.lock), so a file is checked
+# before its first save. The price: every workspace the server has loaded is
+# checked on each (re)load, and all of them on a save of a file in no loaded
+# crate. One server per editor / omp session (omp lsp.shared = false) loads the
+# root folder, its parents' or direct children's Cargo.toml, and the git
+# checkouts omp adds as workspace folders for files outside the cwd's repo.
 [language-server.rust-analyzer.config.check]
-command = "clippy"
+overrideCommand = ["/home/andrew/.config/helix/servers/cargo-clippy-check.sh"]
 
 # --- Indexing scope (tuned for fast symbol picker on this large crate) ---
 # This crate is big: ~780 deps, ~369k LOC, 324 tests + 23 examples + 8 benches.
@@ -353,6 +526,9 @@ name = "rust"
 auto-format = true
 # rustfmt indents by ~/.config/rustfmt/rustfmt.toml (tab_spaces = 2) unless
 # the project has its own rustfmt.toml -- the helix fork does, and keeps 4.
+# The wrapper runs rustfmt as rust-analyzer would: from the file's directory,
+# with the crate's edition from Cargo.toml.
+formatter = { command = "/home/andrew/.config/helix/servers/rustfmt-stdin.py", args = ["%{file_path_absolute}"] }
 indent = { tab-width = 2, unit = "  " }
 language-servers = ["rust-analyzer"]
 
@@ -379,11 +555,15 @@ language-servers = ["rust-analyzer"]
 # it warns have many false positives (division-by-zero,
 # possibly-missing-attribute, possibly-missing-import). These inline settings
 # override a project's own [tool.ty] / ty.toml.
+# `config` goes out as initializationOptions, where ty takes `configuration`
+# directly; nested under `ty` it was rejected ("unknown options during
+# initialization"). Its workspace/configuration request for section `ty` then
+# gets null, and ty keeps these.
 [language-server.ty]
 command = "/home/andrew/.local/share/nvim/mason/bin/ty"
 args = ["server"]
 
-[language-server.ty.config.ty.configuration.rules]
+[language-server.ty.config.configuration.rules]
 blanket-ignore-comment = "error"
 dynamic-function-decorator-return = "error"
 missing-type-argument = "error"
@@ -397,7 +577,7 @@ unsupported-dynamic-base = "warn"
 missing-override-decorator = "warn"
 disjoint-cast = "error"
 
-[language-server.ty.config.ty.configuration.analysis]
+[language-server.ty.config.configuration.analysis]
 strict-equality-semantics = true
 strict-generic-narrowing = true
 # Infer return types of unannotated functions. Off, every call to one is
@@ -407,22 +587,24 @@ return-type-inference = "always"
 # -----------------------------------------------------------------------------
 # ruff
 # -----------------------------------------------------------------------------
-# Added to ruff's default rules: I (import sorting), ANN (missing annotations,
-# ANN401 explicit Any), PYI (typing hygiene), PGH003 (blanket `type: ignore`);
-# the ty docs' strict pairing. A project's own ruff config wins
-# (filesystemFirst); these apply where it has none.
+# The rule set (preview, plus I, ANN, PYI, PGH003) is ~/.config/ruff/ruff.toml,
+# which ruff uses only where the project has no ruff config of its own; a
+# project's config replaces it entirely. Here only the split with ty, which
+# holds in every project: editorFirst applies these after the project's rules.
 [language-server.ruff]
 command = "/home/andrew/.local/share/nvim/mason/bin/ruff"
 args = ["server"]
 
 [language-server.ruff.config.settings]
-configurationPreference = "filesystemFirst"
-# ty reports syntax errors already.
+configurationPreference = "editorFirst"
+# ty reports syntax errors.
 showSyntaxErrors = false
 
 [language-server.ruff.config.settings.lint]
-preview = true
-extendSelect = ["I", "ANN", "PYI", "PGH003"]
+# ty owns both: F821 undefined-name is its unresolved-reference; F841
+# unused-variable is its "`x` is unused" hint, which cannot be switched off and
+# also covers dead stores, parameters and loop variables.
+ignore = ["F821", "F841"]
 
 # -----------------------------------------------------------------------------
 # basedpyright
@@ -430,13 +612,22 @@ extendSelect = ["I", "ANN", "PYI", "PGH003"]
 # Every rule is off (typeCheckingMode = "off") except the ones with no ty or ruff
 # equivalent. A project with its own pyrightconfig.json or [tool.basedpyright]
 # replaces these settings.
+# Its parse errors cannot be switched off and repeat ty's invalid-syntax, so it
+# runs behind servers/lsp-diagnostic-filter.py, which keeps only diagnostics
+# with a rule code (`report…`); parse errors carry none.
 [language-server.basedpyright]
-command = "/home/andrew/miniconda3/bin/basedpyright-langserver"
-args = ["--stdio"]
+command = "/home/andrew/miniconda3/bin/python3"
+args = [
+    "/home/andrew/.config/helix/servers/lsp-diagnostic-filter.py",
+    "--keep-code", "^report",
+    "--",
+    "/home/andrew/miniconda3/bin/basedpyright-langserver",
+    "--stdio",
+]
 
 [language-server.basedpyright.config.basedpyright]
-# Its greyed-out unused/deprecated hints repeat ruff F401/F841 and ty's
-# `deprecated`; ruff organizes imports.
+# Its greyed-out unused/deprecated hints repeat ruff F401 and ty's unused and
+# `deprecated` hints; ruff organizes imports.
 disableTaggedHints = true
 disableOrganizeImports = true
 
@@ -480,27 +671,258 @@ language-servers = [
 # conform's ruff_format: same command, run on save.
 # Indent width from ~/.config/ruff/ruff.toml (indent-width = 2) unless the
 # project has its own ruff config.
-formatter = { command = "/home/andrew/.local/share/nvim/mason/bin/ruff", args = ["format", "--stdin-filename", "%{buffer_name}", "-"] }
+formatter = { command = "/home/andrew/.local/share/nvim/mason/bin/ruff", args = ["format", "--force-exclude", "--stdin-filename", "%{file_path_absolute}", "-"] }
 auto-format = true
 indent = { tab-width = 2, unit = "  " }
 
 # =============================================================================
+# C / C++ configuration
+# =============================================================================
+# Install tools:
+#   :MasonInstall clangd
+#   python3 -m venv ~/.local/share/clang-tidy && ~/.local/share/clang-tidy/bin/pip install clang-tidy==23.1.6
+#   (the CLI, same LLVM major as clangd; conda-forge's build targets conda's
+#   sysroot and finds none of the system headers)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Strict checking: the compiler is ty, clang-tidy is ruff
+# -----------------------------------------------------------------------------
+# One job per tool, the checks inside clangd:
+#   compiler warnings -> -Wall -Wextra (~/.clangd adds them to every compile
+#                        command under ~; a project's .clangd overrides it)
+#   clang-tidy        -> the check set in ~/.clang-tidy, the ONE definition the
+#                        clang-tidy CLI reads too; a project's .clang-tidy wins
+#   include cleaner   -> clangd's own (~/.clangd: UnusedIncludes/MissingIncludes
+#                        Strict); clangd never runs misc-include-cleaner, the
+#                        CLI's reporter of the same thing
+#   clang-format      -> formatting, the c/cpp `formatter` below (LLVM style,
+#                        2 spaces, unless the project has a .clang-format)
+# Overlaps switched off: on the clang-tidy side the checks that repeat a
+# -Wall/-Wextra warning and the alias names of checks already enabled (list and
+# measured volumes in ~/.clang-tidy). clang-analyzer-* runs in the CLI only.
+# Where a compiler warning and a clang-tidy check find the same thing but each
+# also finds cases the other misses, neither can be switched off; clangd runs
+# behind servers/lsp-diagnostic-filter.py, whose `--drop-duplicate DROPPED=KEPT`
+# drops DROPPED only when KEPT starts at the same position (memset's two point at
+# the call and at its size argument, so that pair matches on the line:
+# `--drop-duplicate-on-line`). Measured on 9 probe files with every case of these
+# pairs: 215 diagnostics -> 162 (38 second reports and the 15 notes of those, 0
+# left; each case only one side finds stays). The 35-file corpus of
+# ~/.clang-tidy has none, so nothing changes there.
+[language-server.clangd]
+command = "/home/andrew/miniconda3/bin/python3"
+args = [
+    "/home/andrew/.config/helix/servers/lsp-diagnostic-filter.py",
+    "--drop-duplicate", "bugprone-assignment-in-selection-statement=-Wparentheses",
+    "--drop-duplicate", "misc-redundant-expression=-Wtautological-compare",
+    "--drop-duplicate", "bugprone-unused-return-value=-Wunused-result",
+    "--drop-duplicate", "bugprone-standalone-empty=-Wunused-result",
+    "--drop-duplicate", "bugprone-unused-return-value=bugprone-standalone-empty",
+    "--drop-duplicate", "-Wsizeof-pointer-div=bugprone-sizeof-expression",
+    "--drop-duplicate-on-line", "bugprone-suspicious-memset-usage=-Wmemset-transposed-args",
+    "--drop-duplicate", "-Winconsistent-missing-override=modernize-use-override",
+    "--",
+    "/home/andrew/.local/share/nvim/mason/bin/clangd",
+    "--clang-tidy",
+]
+
+# Formatted on save by clang-format, as in nvim (conform): the project's
+# .clang-format and .clang-format-ignore apply, else LLVM style (2 spaces).
+[[language]]
+name = "c"
+language-servers = ["clangd"]
+formatter = { command = "/home/andrew/.local/share/nvim/mason/bin/clang-format", args = ["--assume-filename", "%{file_path_absolute}"] }
+auto-format = true
+
+[[language]]
+name = "cpp"
+language-servers = ["clangd"]
+formatter = { command = "/home/andrew/.local/share/nvim/mason/bin/clang-format", args = ["--assume-filename", "%{file_path_absolute}"] }
+auto-format = true
+
+# =============================================================================
+# Shell configuration
+# =============================================================================
+# Install tools: :MasonInstall bash-language-server shellcheck shfmt
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Strict checking: ShellCheck is ruff, shfmt is ruff format
+# -----------------------------------------------------------------------------
+# One server, one job per tool:
+#   bash-language-server -> editor features (goto, references, rename, hover)
+#   shellcheck           -> every diagnostic, with ~/.config/shellcheckrc
+#                           (enable=all but SC2250); a project's .shellcheckrc wins
+#   shfmt                -> formatting (the `formatter` below)
+# The server pipes each buffer to ShellCheck from its own working directory, where
+# ShellCheck would look for .shellcheckrc; servers/shellcheck-in-script-dir.sh
+# runs it from the script's directory instead, so the nearest .shellcheckrc above
+# the script applies, as with `shellcheck FILE`.
+# ShellCheck reads sh, bash, dash, ksh (and busybox ash) only, so `bash` holds
+# just those scripts; zsh and the shell-like config files Helix files under bash
+# get the bash grammar without the server (`zsh` and `shell-config` below):
+# ShellCheck stopped every zsh file at SC1071 and read .tmux.conf as a script.
+[language-server.bash-language-server]
+command = "/home/andrew/.local/share/nvim/mason/bin/bash-language-server"
+args = ["start"]
+
+[language-server.bash-language-server.config.bashIde]
+shellcheckPath = "/home/andrew/.config/helix/servers/shellcheck-in-script-dir.sh"
+
+# Formatted on save by shfmt -i 2 -ci -bn, as in nvim (conform); a project's
+# .editorconfig with shfmt keys replaces those flags (servers/shfmt-stdin.sh).
+[[language]]
+name = "bash"
+language-servers = ["bash-language-server"]
+file-types = [
+  "sh", "bash", "ash", "dash", "ksh", "mksh", "eclass", "ebuild", "bashrc_Apple_Terminal",
+  { glob = ".bash_login" }, { glob = ".bash_logout" }, { glob = ".bash_profile" },
+  { glob = ".bashrc" }, { glob = ".bash_aliases" }, { glob = ".profile" },
+  { glob = "APKBUILD" }, { glob = "bash_completion" },
+  { glob = "bash-completion/completions/*" }, { glob = "bash_completion.d/*" },
+  { glob = ".xprofile" }, { glob = ".xsession" }, { glob = ".xsessionrc" },
+  { glob = ".xinitrc" }, { glob = "xinitrc" }, { glob = ".xserverrc" }, { glob = "xserverrc" },
+]
+shebangs = ["sh", "bash", "dash", "ksh", "mksh", "ash"]
+formatter = { command = "/home/andrew/.config/helix/servers/shfmt-stdin.sh", args = ["%{file_path_absolute}"] }
+auto-format = true
+
+# zsh: highlighted with the bash grammar (query-overrides/zsh), no linter
+# (ShellCheck has no zsh support; nvim's bashls skips zsh buffers as well).
+[[language]]
+name = "zsh"
+scope = "source.zsh"
+grammar = "bash"
+file-types = [
+  "zsh", "zshenv", "zlogin", "zlogout", "zprofile", "zshrc", "zsh-theme",
+  "zshrc_Apple_Terminal",
+  { glob = ".zshenv" }, { glob = ".zlogin" }, { glob = ".zlogout" },
+  { glob = ".zprofile" }, { glob = ".zshrc" }, { glob = ".zimrc" },
+]
+shebangs = ["zsh"]
+comment-token = "#"
+indent = { tab-width = 2, unit = "  " }
+
+# Not shell scripts, though Helix's bash language claims them: tmux, i3, sway,
+# Bazel and R settings, shell histories, csh/tcsh and yash startup files.
+# Highlighted with the bash grammar (query-overrides/shell-config), no linter.
+[[language]]
+name = "shell-config"
+scope = "source.shell-config"
+grammar = "bash"
+file-types = [
+  "bazelrc", "Renviron", "cshrc", "tcshrc",
+  { glob = ".Renviron" }, { glob = "i3/config" }, { glob = "sway/config" },
+  { glob = ".tmux.conf" }, { glob = "tmux.conf" }, { glob = ".sh_history" },
+  { glob = ".bash_history" }, { glob = ".yashrc" }, { glob = ".yash_profile" },
+  { glob = ".hushlogin" },
+]
+comment-token = "#"
+indent = { tab-width = 2, unit = "  " }
+
+# =============================================================================
+# Lua configuration
+# =============================================================================
+# Install tools:
+#   :MasonInstall lua-language-server; conda install -c conda-forge stylua
+#   luacheck: the release binary, https://github.com/lunarmodules/luacheck/releases
+#   (v1.2.0) -> ~/.local/bin/luacheck
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Strict checking: lua-language-server is ty, luacheck is ruff, stylua formats
+# -----------------------------------------------------------------------------
+# One job per tool, no check reported twice:
+#   lua-language-server -> types, undefined globals and fields, unused locals,
+#                          shadowing, syntax errors, and every editor feature
+#   luacheck            -> ONLY what lua-language-server lacks: dead stores,
+#                          loops that run at most once, cyclomatic complexity
+#                          over 10, error-prone negations. Its other checks are
+#                          ignored in ~/.config/luacheck/.luacheckrc (a project's
+#                          .luacheckrc wins); its syntax errors are dropped here
+#   stylua              -> formatting (~/.config/stylua/stylua.toml, 2 spaces,
+#                          unless the project has its own stylua.toml)
+# luacheck, not selene: selene 0.33 could not parse 32 of the 335 files of the
+# nvim config (`goto`, "\u{...}" escapes: 413 parse errors) and needs a
+# hand-written `vim` standard library; luacheck parses LuaJIT and takes `vim`
+# as a global. Measured on ~/.config/nvim/lua: 374 findings (365 complex
+# functions, 6 dead stores, 3 single-pass loops), against 1139 with luacheck's
+# defaults.
+# lua-language-server publishes only when its findings change, so a clean file
+# (or an edit that keeps the findings) gets no report, and omp waits out its
+# timeout for one. servers/luals-diagnostics-done.py asks the server (its
+# `--preview` textDocument/diagnostic, which answers once the analysis is done)
+# and then publishes the findings, or [], with the analysed version.
+[language-server.lua-language-server]
+command = "/home/andrew/miniconda3/bin/python3"
+args = [
+    "/home/andrew/.config/helix/servers/luals-diagnostics-done.py",
+    "--",
+    "/home/andrew/.local/share/nvim/mason/bin/lua-language-server",
+    "--preview",
+]
+
+# Neovim's settings (lspconfig.lua); a project's .luarc.json overrides them.
+# `vim` is a global in every Lua file (most Lua here is Neovim's), so its types
+# come from Neovim's runtime ($VIMRUNTIME/lua, 186 files; lazydev adds the same
+# directory in nvim; tests/lsp_server_config_spec.lua fails when it moves).
+# Measured on ~/.config/nvim/lua: 346 -> 144 findings; 120 redundant-parameter,
+# 38 undefined-field and 39 undefined-doc-name false positives on vim.* gone,
+# 3 deprecated and 2 param-type-mismatch on vim.* calls new.
+[language-server.lua-language-server.config.Lua]
+runtime = { version = "LuaJIT" }
+# Assignment counts are luacheck's (W221 "never set", W531/W532): its W221 also
+# finds a `local x` read but never assigned, which lua-language-server lacks.
+diagnostics = { globals = ["vim"], disable = ["unbalanced-assignments", "redundant-value"] }
+workspace = { library = ["/home/andrew/.local/opt/nvim-0.13-dev/share/nvim/runtime/lua"], checkThirdParty = false }
+
+# luacheck has no language server: servers/cli-lint-server.py feeds it the
+# buffer on stdin on open, change and save (the published version is the text's
+# own, never a disk copy's), from the file's directory so it finds the project's
+# .luacheckrc; `--filename` keeps that file's `files` sections applying.
+[language-server.luacheck]
+command = "/home/andrew/miniconda3/bin/python3"
+args = [
+    "/home/andrew/.config/helix/servers/cli-lint-server.py",
+    "--source", "luacheck",
+    "--pattern", '^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+)-(?P<end_col>\d+): \((?P<code>[EW]\d+)\) (?P<message>.*)$',
+    "--error-code", "^E",
+    # Syntax errors: lua-language-server reports them (luacheck cannot ignore E011).
+    "--skip-code", "^E011$",
+    # luacheck 1.2 counts columns in code points: `y` in `"日本語é"; local y` is 25.
+    "--columns", "chars",
+    "--",
+    "/home/andrew/.local/bin/luacheck",
+    "--formatter", "plain", "--codes", "--ranges", "--no-color", "--filename", "{file}", "-",
+]
+
+# Formatted on save by stylua, as in nvim (conform): lua-language-server's own
+# formatter would indent by 4.
+[[language]]
+name = "lua"
+language-servers = ["lua-language-server", "luacheck"]
+formatter = { command = "/home/andrew/miniconda3/bin/stylua", args = ["--search-parent-directories", "--respect-ignores", "--stdin-filepath", "%{file_path_absolute}", "-"] }
+auto-format = true
+
+# =============================================================================
 # Glimmer (gjs, gts)
 # =============================================================================
-# typescript-language-server ignores a document whose language id is not one of
-# javascript / javascriptreact / typescript / typescriptreact (it only corrects
-# the id from a .js/.ts-family extension), and Helix sends the language name,
-# "gjs" / "gts", by default. The file was never opened in the server, so every
-# request for it came back empty. With these ids the server serves the
-# JavaScript / TypeScript of the file; it does not understand what is inside
-# <template>, which needs Glint.
+# No server: none installed understands <template>. typescript-language-server
+# parses it as JavaScript / TypeScript and reports false syntax errors (1068,
+# 1136, 1381, 1128 on a valid component); Glint, which would fix that, runs
+# from the project's own @glint packages. ESLint needs ember-eslint-parser,
+# which only a project's own config brings: the user-level config skips the
+# file. Helix's third default, ember-language-server, is not installed (npm
+# @ember-tooling/ember-language-server; list it here with its absolute path).
+# Neovim's lspconfig attaches none of them to glimmer either.
 [[language]]
 name = "gjs"
-language-id = "javascript"
+language-servers = []
 
 [[language]]
 name = "gts"
-language-id = "typescript"
+language-servers = []
 
 # =============================================================================
 # Indentation: 2 spaces
@@ -512,12 +934,6 @@ language-id = "typescript"
 # (ada 3, nasm 8) are left alone. Formatters read their own defaults:
 # ~/.config/ruff/ruff.toml, ~/.config/rustfmt/rustfmt.toml and
 # ~/.config/stylua/stylua.toml, each overridden by a project's own config.
-#
-# Lua is formatted by stylua, as in nvim (conform): lua-language-server's own
-# formatter would indent by 4.
-[[language]]
-name = "lua"
-formatter = { command = "stylua", args = ["--search-parent-directories", "--stdin-filepath", "%{buffer_name}", "-"] }
 
 [[language]]
 name = "sway"

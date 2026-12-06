@@ -21,8 +21,8 @@
 -- logical operators, so those are this rule's.
 --
 -- Reported as diagnostics in a namespace of its own, so the rule coexists with
--- the compiler diagnostics from nvim-lint instead of competing for the same
--- namespace (:FortranCaseClear wipes only these).
+-- the compiler diagnostics from the fortran_compiler server instead of
+-- competing for the same namespace (:FortranCaseClear wipes only these).
 --
 -- WHAT IS CHECKED
 --   name(              invocation position, name an intrinsic or a defined

@@ -144,19 +144,71 @@ return {
           end, opts)
         end,
 
-        -- Default rust-analyzer settings
+        -- rust-analyzer: the rustup proxy Helix pins (it picks each
+        -- directory's toolchain from rust-toolchain.toml), not mason's copy
+        -- that comes first on $PATH, behind Helix's
+        -- servers/lsp-diagnostic-filter.py (servers/filtered/rust-analyzer is a
+        -- symlink to it): its live diagnostics stay until rustc/clippy report
+        -- the same finding on save, then the filter drops rust-analyzer's copy.
+        -- The pairs and measurements are in Helix's languages.toml.
+        cmd = {
+          vim.fn.expand("$HOME/.config/helix/servers/filtered/rust-analyzer"),
+          "--drop-duplicate-on-line",
+          "*@rust-analyzer=*@rustc",
+          "--drop-duplicate-on-line",
+          "*@rust-analyzer=*@clippy",
+          "--drop-duplicate-on-line",
+          "E0107@rust-analyzer=E0061@rustc",
+          "--drop-duplicate-on-line",
+          "E0107@rust-analyzer=E0057@rustc",
+          "--drop-duplicate-on-line",
+          "E0107@rust-analyzer=E0060@rustc",
+          "--drop-duplicate-on-line",
+          "undeclared-label@rust-analyzer=E0426@rustc",
+          "--drop-duplicate-on-line",
+          "unresolved-extern-crate@rust-analyzer=E0463@rustc",
+          "--drop-duplicate-on-line",
+          "trait-impl-incorrect-safety@rust-analyzer=E0199@rustc",
+          "--drop-duplicate-on-line",
+          "trait-impl-incorrect-safety@rust-analyzer=E0200@rustc",
+          "--drop-duplicate-on-line",
+          "syntax-error@rust-analyzer=@rustc",
+          "--drop-duplicate-on-line",
+          "typed-hole@rust-analyzer=@rustc",
+          "--drop-duplicate-on-line",
+          "macro-error@rust-analyzer=@rustc",
+          "--",
+          vim.fn.expand("$HOME/.cargo/bin/rust-analyzer"),
+        },
+
+        -- Helix's [language-server.rust-analyzer] config, key for key
+        -- (tests/lsp_server_config_spec.lua fails when they drift), plus the
+        -- display-only inlay hints below.
         default_settings = {
           ["rust-analyzer"] = {
-            -- Enable all cargo features
-            cargo = {
-              allFeatures = true,
+            -- clippy on save, clippy::pedantic for every workspace member
+            -- whose [lints] set no clippy level: Helix's script. Not
+            -- `extraArgs = { "--", "-W", "clippy::pedantic" }`, which overrode
+            -- a project's own [lints] allows (measured in Helix's notes).
+            check = {
+              overrideCommand = {
+                vim.fn.expand("$HOME/.config/helix/servers/cargo-clippy-check.sh"),
+              },
             },
 
-            -- Run clippy on save for additional linting
-            checkOnSave = true,
-            check = {
-              command = "clippy",
+            -- Default features and no examples/tests/benches indexed, as in
+            -- Helix: `allFeatures = true` (this config's old setting) pulled in
+            -- jemalloc/wasmtime/clipboard and slowed indexing on large crates,
+            -- and the script checks with default features, so diagnostics
+            -- would come from a different build than the one analysed.
+            cargo = {
+              allTargets = false,
+              features = {},
+              buildScripts = { enable = true },
             },
+
+            cachePriming = { enable = true, numThreads = "physical" },
+            workspace = { symbol = { search = { scope = "workspace", kind = "all_symbols" } } },
 
             -- Inlay hints configuration
             inlayHints = {
@@ -166,11 +218,6 @@ return {
               closureReturnTypeHints = { enable = "always" },
               -- Show lifetime elision hints
               lifetimeElisionHints = { enable = "always" },
-            },
-
-            -- Proc macro support
-            procMacro = {
-              enable = true,
             },
           },
         },

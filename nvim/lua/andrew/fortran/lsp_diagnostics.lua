@@ -1,6 +1,6 @@
 -- Pushed diagnostics for the Fortran mistakes nothing else on this machine
--- reports: neither gfortran (andrew.fortran.diag, and the fortran-compiler
--- server in Helix) nor fortitude.
+-- reports: neither the compiler (the fortran_compiler server, as in Helix)
+-- nor fortitude.
 --
 -- WHY THESE RULES AND NOTHING ELSE
 --
@@ -37,11 +37,12 @@
 --     that was never passed and the program corrupts a stack slot or crashes
 --     somewhere unrelated. `-fallow-argument-mismatch` -- which this config
 --     sets deliberately, because the typeless MPI buffers need it (see
---     linting.lua) -- demotes even the accidental cross-call check to a
---     warning. The interface data to catch it properly is already in the
---     registry, generated from the installed `mpi.mod`. The rule is gated on
---     the binding in SCOPE at the call (M.mpi_scopes): it reports only under
---     the F77 binding. `use mpi` gives every call an explicit interface, so
+--     fortran_compiler in lsp/lspconfig.lua) -- demotes even the accidental
+--     cross-call check to a warning. The interface data to catch it properly
+--     is already in the registry, generated from the installed `mpi.mod`.
+--     The rule is gated on the binding in SCOPE at the call (M.mpi_scopes):
+--     it reports only under the F77 binding. `use mpi` gives every call an
+--     explicit interface, so
 --     gfortran reports a short call itself and a second report would be the
 --     duplicate this module exists to avoid; `use mpi_f08` makes `ierror`
 --     optional, so the same call is correct there (design §A1's binding_note).
@@ -203,7 +204,8 @@ end
 --- Build files read to answer it. A handful of small files at the project
 --- root, read with readfile -- NOT a ripgrep pass, which would run on every
 --- save of every .f90 to answer a question whose inputs change once a year.
-M.BUILD_FILES = { "Makefile", "GNUmakefile", "makefile", "makefile.in", "CMakeLists.txt", "fpm.toml" }
+M.BUILD_FILES =
+  { "Makefile", "GNUmakefile", "makefile", "makefile.in", "CMakeLists.txt", "fpm.toml" }
 
 --- Globs of further build fragments at the root.
 M.BUILD_GLOBS = { "*.mk" }
@@ -457,7 +459,10 @@ local function mpi_message(entry, given, missing, binding)
     for i, name in ipairs(missing) do
       quoted[i] = "`" .. name .. "`"
     end
-    msg = msg .. " — " .. table.concat(quoted, ", ") .. (#missing == 1 and " is mandatory" or " are mandatory")
+    msg = msg
+      .. " — "
+      .. table.concat(quoted, ", ")
+      .. (#missing == 1 and " is mandatory" or " are mandatory")
   end
   return msg
 end
@@ -582,8 +587,18 @@ end
 --- Words that make up a directive NAME (`target teams distribute parallel do
 --- simd`), as opposed to the clauses after it.
 local DIRECTIVE_WORDS = {
-  target = true, teams = true, distribute = true, parallel = true, ["do"] = true, simd = true,
-  sections = true, workshare = true, loop = true, masked = true, master = true, taskloop = true,
+  target = true,
+  teams = true,
+  distribute = true,
+  parallel = true,
+  ["do"] = true,
+  simd = true,
+  sections = true,
+  workshare = true,
+  loop = true,
+  masked = true,
+  master = true,
+  taskloop = true,
 }
 
 --- The directive name's words, in order: `parallel do` for
@@ -621,13 +636,17 @@ local function openmp_scoping(lines, fixed, out)
   for _, d in ipairs(M.directives(lines, fixed)) do
     local words = directive_words(d.text)
     if words[1] ~= "end" then
-      if vim.tbl_contains(words, "parallel") and not d.text:find("%f[%w_]default%s*%(%s*none%s*%)") then
+      if
+        vim.tbl_contains(words, "parallel") and not d.text:find("%f[%w_]default%s*%(%s*none%s*%)")
+      then
         out[#out + 1] = diagnostic(
           "ompDefaultNone",
           d.lnum,
           d.col,
           d.len,
-          "`!$omp " .. table.concat(words, " ") .. "` without `default(none)`: "
+          "`!$omp "
+            .. table.concat(words, " ")
+            .. "` without `default(none)`: "
             .. "every variable it does not list is shared between the threads"
         )
       end
@@ -706,7 +725,10 @@ local configured_naming = nil
 --- initializationOptions.
 ---@param options table|nil
 function M.configure(options)
-  configured_naming = type(options) == "table" and type(options.naming) == "table" and options.naming or nil
+  configured_naming = type(options) == "table"
+      and type(options.naming) == "table"
+      and options.naming
+    or nil
 end
 
 --- The naming convention in force: the editor's, else `vim.g.fortran_naming`,
@@ -785,7 +807,8 @@ local function kind_parameters(buf_scan, lines)
           break
         end
         if is_kind_value(target) then
-          found[#found + 1] = { lnum = lnum, col = s, lname = lname, name = lines[lnum]:sub(s, s + #lname - 1) }
+          found[#found + 1] =
+            { lnum = lnum, col = s, lname = lname, name = lines[lnum]:sub(s, s + #lname - 1) }
         end
         from = e + 1
       end
@@ -855,7 +878,9 @@ local function interface_lines(masked_lines)
     local masked = raw:lower()
     if masked:match("^%s*end%s*interface%f[^%w_]") then
       depth = math.max(depth - 1, 0)
-    elseif masked:match("^%s*interface%f[^%w_]") or masked:match("^%s*abstract%s+interface%f[^%w_]") then
+    elseif
+      masked:match("^%s*interface%f[^%w_]") or masked:match("^%s*abstract%s+interface%f[^%w_]")
+    then
       depth = depth + 1
     elseif depth > 0 then
       inside[lnum] = true
@@ -876,7 +901,9 @@ local function mpi_reserved_names(buf_scan, out)
         entry.lnum,
         entry.col,
         #entry.lname,
-        ("`%s`: names beginning `MPI_` or `PMPI_` are reserved for the MPI library"):format(entry.name)
+        ("`%s`: names beginning `MPI_` or `PMPI_` are reserved for the MPI library"):format(
+          entry.name
+        )
       )
     end
   end
@@ -1063,9 +1090,12 @@ function M.compute(bufnr, cb)
   end)
 end
 
---- textDocument/didOpen and textDocument/didSave.
+--- textDocument/didOpen and textDocument/didSave. The publish carries the
+--- notification's document version: compute reads the buffer before it
+--- returns, so that is the version of the text diagnosed, even when a newer
+--- change arrives while the project index is built.
 ---@param params table
----@param publish fun(uri: string, diagnostics: table[])
+---@param publish fun(uri: string, diagnostics: table[], version: integer|nil)
 function M.on_change(params, publish)
   local uri = params and params.textDocument and params.textDocument.uri
   if not uri or type(publish) ~= "function" then
@@ -1081,8 +1111,9 @@ function M.on_change(params, publish)
   if ok and not lsp.FILETYPES[vim.bo[bufnr].filetype] then
     return
   end
+  local version = params.textDocument.version
   M.compute(bufnr, function(diagnostics)
-    publish(uri, diagnostics)
+    publish(uri, diagnostics, version)
   end)
 end
 
@@ -1105,7 +1136,15 @@ function M.setup_invalidation()
   local group = vim.api.nvim_create_augroup("FortranExtrasOpenmpFlag", { clear = true })
   vim.api.nvim_create_autocmd("BufWritePost", {
     group = group,
-    pattern = { "Makefile", "makefile", "GNUmakefile", "makefile.in", "*.mk", "CMakeLists.txt", "fpm.toml" },
+    pattern = {
+      "Makefile",
+      "makefile",
+      "GNUmakefile",
+      "makefile.in",
+      "*.mk",
+      "CMakeLists.txt",
+      "fpm.toml",
+    },
     callback = function()
       M.invalidate_openmp()
     end,

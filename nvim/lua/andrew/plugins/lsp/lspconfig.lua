@@ -278,10 +278,10 @@ return {
     -- Define icons displayed in sign column for diagnostic severities
 
     local diagnostic_icons = {
-      Error = "",   -- Red X for errors
-      Warn = "",   -- Yellow triangle for warnings
-      Hint = "",   -- Lightbulb for hints
-      Info = "",   -- Blue circle for information
+      Error = "", -- Red X for errors
+      Warn = "", -- Yellow triangle for warnings
+      Hint = "", -- Lightbulb for hints
+      Info = "", -- Blue circle for information
     }
 
     -- Configure diagnostic display
@@ -391,22 +391,27 @@ return {
           -- Use LuaJIT runtime (Neovim's Lua runtime)
           runtime = { version = "LuaJIT" },
 
-          -- Recognize 'vim' as a global variable
+          -- Recognize 'vim' as a global variable. Assignment counts are
+          -- luacheck's (W221, W531/W532), as in Helix's languages.toml.
           diagnostics = {
             globals = { "vim" },
+            disable = { "unbalanced-assignments", "redundant-value" },
           },
 
           -- Configure workspace library paths.
           --
-          -- `library` is deliberately NOT set here. It used to be
-          -- vim.api.nvim_get_runtime_file("", true), which handed lua_ls every
-          -- runtime directory to index (~4586 files) -- hover returned
+          -- Only Neovim's own runtime Lua ($VIMRUNTIME/lua, 186 files), as
+          -- Helix's languages.toml sets it (tests/lsp_server_config_spec.lua
+          -- fails when they differ); lazydev adds the same directory. It used
+          -- to be vim.api.nvim_get_runtime_file("", true), which handed lua_ls
+          -- every runtime directory to index (~4586 files) -- hover returned
           -- "Workspace loading" for roughly 30 seconds after opening any Lua
           -- buffer. lazydev.nvim (a dependency of this spec, configured with
-          -- `opts` above so its setup actually runs) supplies the same
+          -- `opts` above so its setup actually runs) supplies plugin
           -- libraries lazily, only for the modules a file really references.
           workspace = {
-            checkThirdParty = false,  -- Don't prompt about third party libraries
+            library = { vim.env.VIMRUNTIME .. "/lua" },
+            checkThirdParty = false, -- Don't prompt about third party libraries
           },
 
           -- Inlay hints. lua_ls emits none unless this is set, which made
@@ -460,15 +465,18 @@ return {
       -- and the client sits in (pending) forever -- no completions, no hover,
       -- no diagnostics. It also stops fortls installing new versions of itself.
       "--disable_autoupdate",
-      "--hover_signature",              -- Show function signatures in hover
-      "--autocomplete_no_prefix",       -- Don't filter completions by prefix
-      "--use_signature_help",           -- Signature help for subroutines/functions
-      "--enable_code_actions",          -- Advertise codeActionProvider (experimental upstream)
-      "--incremental_sync",             -- Incremental document sync
-      "--notify_init",                  -- Notify when the workspace scan completes
-      "--max_line_length", "132",       -- Standard Fortran free-form line length
-      "--max_comment_line_length", "132",
-      "--pp_suffixes", ".h",            -- Treat .h as preprocessor includes
+      "--hover_signature", -- Show function signatures in hover
+      "--autocomplete_no_prefix", -- Don't filter completions by prefix
+      "--use_signature_help", -- Signature help for subroutines/functions
+      "--enable_code_actions", -- Advertise codeActionProvider (experimental upstream)
+      "--incremental_sync", -- Incremental document sync
+      "--notify_init", -- Notify when the workspace scan completes
+      "--max_line_length",
+      "132", -- Standard Fortran free-form line length
+      "--max_comment_line_length",
+      "132",
+      "--pp_suffixes",
+      ".h", -- Treat .h as preprocessor includes
       -- Not cosmetic: it is completion-list dedupe. With
       -- --autocomplete_no_prefix above, fortls returns ALL 49 intrinsics on
       -- every completion request regardless of what has been typed, and it
@@ -510,7 +518,7 @@ return {
     -- rest. Kept: `Variable "x" masks variable in parent scope` (a local
     -- hiding a host-associated variable; no gfortran or fortitude equivalent).
     -- Dropped: scope/END errors, declared twice, missing declarations, module
-    -- not found (gfortran, nvim-lint) and line too long (fortitude S001).
+    -- not found (fortran_compiler) and line too long (fortitude S001).
     local FORTLS_KEPT_DIAGNOSTICS = { "masks variable in parent scope" }
 
     ---@param err lsp.ResponseError?
@@ -547,8 +555,8 @@ return {
     -- =============================================================================
     -- Fortran linter: fortitude
     -- =============================================================================
-    -- The ruff of the Fortran split (gfortran through nvim-lint is ty, fortls
-    -- is basedpyright, andrew.fortran.lsp adds the checks none of them has).
+    -- The ruff of the Fortran split (fortran_compiler below is ty, fortls is
+    -- basedpyright, andrew.fortran.lsp adds the checks none of them has).
     -- conda's binary, the one Helix runs; it reads initializationOptions.settings
     -- as ruff does. Helix's settings exactly (tests/lsp_server_config_spec.lua
     -- fails when they drift). Its S233 (preview) owns keyword case, lowercase:
@@ -561,6 +569,13 @@ return {
       cmd = fortitude_bin and { fortitude_bin, "server" } or nil,
       capabilities = capabilities,
       filetypes = { "fortran", "fortran_fixed", "fortran_free", "f90", "f95" },
+      -- Free form only, as in Helix, whose fortran-fixed language (.f .for
+      -- .ftn .f77) runs no fortitude: fortitude parses free-form source.
+      root_dir = function(bufnr, on_dir)
+        if not require("andrew.fortran.scan").is_fixed(bufnr) then
+          on_dir(vim.fs.root(bufnr, { "fpm.toml", "fortitude.toml", ".fortitude.toml", ".git" }))
+        end
+      end,
       init_options = {
         settings = {
           configurationPreference = "filesystemFirst",
@@ -568,15 +583,26 @@ return {
           check = {
             preview = true,
             extendSelect = {
-              "C", "OB", "MOD", "PORT", "FORT",
-              "S211", "S212", -- one module per file; no program beside a module
+              "C",
+              "OB",
+              "MOD",
+              "PORT",
+              "FORT",
+              "S211",
+              "S212", -- one module per file; no program beside a module
               "S221", -- functions declare a `result` variable
-              "S901", "S902", -- too complex / too many arguments (thresholds below)
-              "S251", "S252", "S253", "S254", "S255", -- useless `return`; `else` after return/cycle/exit/stop
+              "S901",
+              "S902", -- too complex / too many arguments (thresholds below)
+              "S251",
+              "S252",
+              "S253",
+              "S254",
+              "S255", -- useless `return`; `else` after return/cycle/exit/stop
               "S082", -- one statement per line
               "S263", -- arrays as `a(:)`, never `dimension(:) :: a`
             },
-            ignore = { "E001" }, -- syntax errors are gfortran's
+            -- syntax errors and kindless real literals (-Wconversion-extra) are gfortran's
+            ignore = { "E001", "C021" },
           },
           configuration = {
             check = {
@@ -585,6 +611,86 @@ return {
             },
           },
         },
+      },
+    })
+
+    -- =============================================================================
+    -- Fortran compiler diagnostics: fortran_compiler
+    -- =============================================================================
+    -- The ty of the Fortran split: Helix's own server
+    -- (~/.config/helix/servers/fortran-compiler.py), started with Helix's
+    -- command and initializationOptions, so both editors get the same compiler
+    -- warnings from the same flags. tests/lsp_server_config_spec.lua fails when
+    -- the command or the settings drift from [language-server.fortran-compiler].
+    --
+    -- It replaced nvim-lint's gfortran, which could not be made equal by
+    -- copying flags alone. With Helix's -Wimplicit-procedure, every MPI call
+    -- in a file that INCLUDEs mpif.h is a warning that fortitude's OB201
+    -- already reports once; the server drops those. A `use` of a project
+    -- module was a fatal "cannot open module file" until that module had been
+    -- compiled; the server compiles the modules a file uses first, into a
+    -- cache under ~/.cache/helix/fortran-compiler/, where nvim-lint's
+    -- -fsyntax-only run left .mod files in the project. It also picks the
+    -- compiler (`compilers`: Intel MPI, then OpenMPI's mpifort, then gfortran)
+    -- and tags unused names "unnecessary" itself.
+    --
+    -- It compiles the file ON DISK, on open and on save: an unsaved edit is
+    -- not checked until it is written (as with nvim-lint before it).
+    -- <leader>Ll and <leader>Lw (linting.lua) re-run it.
+    local fortran_compiler_cmd = {
+      vim.fn.expand("$HOME/miniconda3/bin/python3"),
+      vim.fn.expand("$HOME/.config/helix/servers/fortran-compiler.py"),
+    }
+
+    vim.lsp.config("fortran_compiler", {
+      cmd = fortran_compiler_cmd,
+      capabilities = capabilities,
+      filetypes = { "fortran", "fortran_fixed", "fortran_free", "f90", "f95" },
+      -- Helix's `roots` for Fortran, plus its implicit .git. Only the
+      -- fallback: the server finds each file's project itself (the nearest
+      -- .fortls, code, fpm.toml or .git), adds -I<root> and keys its module
+      -- cache by it.
+      root_markers = { ".git", ".fortls", "code" },
+      init_options = {
+        -- Pinned, as in Helix: /usr/bin/mpifort is installed too.
+        compilers = {
+          "/opt/intel/oneapi/mpi/latest/bin/mpiifx",
+          vim.fn.expand("$HOME/miniconda3/bin/mpifort"),
+          vim.fn.expand("$HOME/miniconda3/bin/gfortran"),
+        },
+        flags = {
+          gnu = {
+            "-Wall",
+            "-Wextra", -- unused parameters and dummies, compare-reals
+            "-Wconversion", -- implicit narrowing (REAL -> INTEGER, REAL(8) -> REAL(4))
+            "-Wconversion-extra", -- kindless literals and mixed-mode arithmetic
+            "-Wrealloc-lhs", -- allocatable assigned without bounds (CP2K, ECMWF rule L8)
+            "-Wimplicit-procedure", -- call to a procedure with no interface (a typo'd name)
+            "-Wcharacter-truncation",
+            "-Wsurprising",
+            "-Wintrinsic-shadow",
+            "-Wno-tabs", -- fortitude PORT031
+            "-Wno-do-subscript", -- ignores the IF guards inside the loop: false positives only
+            "-fopenmp", -- check !$omp directives instead of skipping them as comments
+            "-fallow-argument-mismatch", -- F77 MPI calls are typeless
+          },
+          intel = {
+            "-warn",
+            "all,nodeclarations", -- declarations: fortitude C001
+            "-qopenmp",
+          },
+        },
+      },
+      -- <leader>Lw waits for this to know when a file it opened was checked.
+      handlers = {
+        ["textDocument/publishDiagnostics"] = function(err, result, ctx)
+          vim.lsp.handlers["textDocument/publishDiagnostics"](err, result, ctx)
+          vim.api.nvim_exec_autocmds("User", {
+            pattern = "FortranCompilerChecked",
+            data = { uri = result and result.uri },
+            modeline = false,
+          })
+        end,
       },
     })
 
@@ -609,49 +715,52 @@ return {
     -- ty: the "even stricter" configuration from the page above, minus the
     -- three rules it warns have many false positives (division-by-zero,
     -- possibly-missing-attribute, possibly-missing-import). Inline settings
-    -- override a project's own [tool.ty] / ty.toml.
+    -- override a project's own [tool.ty] / ty.toml. Sent as
+    -- initializationOptions, as Helix sends them; there ty takes
+    -- `configuration` directly (nested under `ty` it rejects them as unknown).
     vim.lsp.config("ty", {
-      settings = {
-        ty = {
-          configuration = {
-            rules = {
-              ["blanket-ignore-comment"] = "error",
-              ["dynamic-function-decorator-return"] = "error",
-              ["missing-type-argument"] = "error",
-              ["possibly-unresolved-reference"] = "warn",
-              ["unsound-assignment"] = "error",
-              ["unsound-return"] = "error",
-              ["unsound-yield"] = "error",
-              ["unsupported-dynamic-base"] = "warn",
-              -- Off by default; these two cover basedpyright's
-              -- reportImplicitOverride and reportInvalidCast.
-              ["missing-override-decorator"] = "warn",
-              ["disjoint-cast"] = "error",
-            },
-            analysis = {
-              ["strict-equality-semantics"] = true,
-              ["strict-generic-narrowing"] = true,
-              -- Infer return types of unannotated functions. Off, every call
-              -- to one is Unknown and nothing downstream of it is checked.
-              ["return-type-inference"] = "always",
-            },
+      init_options = {
+        configuration = {
+          rules = {
+            ["blanket-ignore-comment"] = "error",
+            ["dynamic-function-decorator-return"] = "error",
+            ["missing-type-argument"] = "error",
+            ["possibly-unresolved-reference"] = "warn",
+            ["unsound-assignment"] = "error",
+            ["unsound-return"] = "error",
+            ["unsound-yield"] = "error",
+            ["unsupported-dynamic-base"] = "warn",
+            -- Off by default; these two cover basedpyright's
+            -- reportImplicitOverride and reportInvalidCast.
+            ["missing-override-decorator"] = "warn",
+            ["disjoint-cast"] = "error",
+          },
+          analysis = {
+            ["strict-equality-semantics"] = true,
+            ["strict-generic-narrowing"] = true,
+            -- Infer return types of unannotated functions. Off, every call
+            -- to one is Unknown and nothing downstream of it is checked.
+            ["return-type-inference"] = "always",
           },
         },
       },
     })
 
     -- ruff reads initializationOptions.settings, not workspace/configuration.
-    -- Added to its default rules: I (import sorting), ANN (missing annotations,
-    -- ANN401 explicit Any), PYI, PGH003 (blanket `type: ignore`). A project's
-    -- own ruff config wins (filesystemFirst).
+    -- The rule set (preview, plus I, ANN, PYI, PGH003) is ~/.config/ruff/ruff.toml,
+    -- which ruff uses only where the project has no ruff config of its own; a
+    -- project's config replaces it entirely. Here only the split with ty, which
+    -- holds in every project: editorFirst applies these after the project's rules.
     vim.lsp.config("ruff", {
       init_options = {
         settings = {
-          configurationPreference = "filesystemFirst",
+          configurationPreference = "editorFirst",
           showSyntaxErrors = false, -- ty reports them
           lint = {
-            preview = true,
-            extendSelect = { "I", "ANN", "PYI", "PGH003" },
+            -- ty owns both: F821 undefined-name is its unresolved-reference;
+            -- F841 unused-variable is its "`x` is unused" hint, which cannot
+            -- be switched off and also covers dead stores and parameters.
+            ignore = { "F821", "F841" },
           },
         },
       },
@@ -676,8 +785,27 @@ return {
       "workspace",
     }
 
+    -- Its parse errors cannot be switched off and repeat ty's invalid-syntax.
+    -- Every rule diagnostic carries a `report…` code and parse errors none, so
+    -- only coded ones pass -- the filter Helix runs it behind
+    -- (servers/lsp-diagnostic-filter.py --keep-code '^report').
+    local BASEDPYRIGHT_KEPT_CODE = "^report"
+
+    ---@param err lsp.ResponseError?
+    ---@param result lsp.PublishDiagnosticsParams
+    ---@param ctx lsp.HandlerContext
+    local function basedpyright_publish_diagnostics(err, result, ctx)
+      if result and result.diagnostics then
+        result.diagnostics = vim.tbl_filter(function(d)
+          return type(d.code) == "string" and d.code:find(BASEDPYRIGHT_KEPT_CODE) ~= nil
+        end, result.diagnostics)
+      end
+      return vim.lsp.handlers["textDocument/publishDiagnostics"](err, result, ctx)
+    end
+
     vim.lsp.config("basedpyright", {
       cmd = basedpyright_bin and { basedpyright_bin, "--stdio" } or nil,
+      handlers = { ["textDocument/publishDiagnostics"] = basedpyright_publish_diagnostics },
       on_init = function(client)
         local kept = {}
         for _, key in ipairs(BASEDPYRIGHT_KEPT_CAPABILITIES) do
@@ -687,8 +815,8 @@ return {
       end,
       settings = {
         basedpyright = {
-          -- Its greyed-out unused/deprecated hints repeat ruff F401/F841 and
-          -- ty's `deprecated`; ruff organizes imports.
+          -- Its greyed-out unused/deprecated hints repeat ruff F401 and ty's
+          -- unused and `deprecated` hints; ruff organizes imports.
           disableTaggedHints = true,
           disableOrganizeImports = true,
           analysis = {
@@ -732,15 +860,12 @@ return {
 
     local ctags_bin = resolve_bin("ctags")
 
-
     vim.lsp.config("ctags_lsp", {
       -- Resolved rather than hardcoded: mason installs it to
       -- ~/.local/share/nvim/mason/bin/ctags-lsp, which is where it is on this
       -- machine, but the guard below still leaves the server disabled rather
       -- than spawning a missing binary on every C/C++ buffer elsewhere.
-      cmd = ctags_lsp_bin
-          and { ctags_lsp_bin, "--ctags-bin", ctags_bin or "ctags" }
-          or nil,
+      cmd = ctags_lsp_bin and { ctags_lsp_bin, "--ctags-bin", ctags_bin or "ctags" } or nil,
       capabilities = capabilities,
       -- C/C++ ONLY. Do not add Fortran here.
       --
@@ -769,6 +894,134 @@ return {
     })
 
     -- =============================================================================
+    -- Shell, C/C++, TypeScript/JavaScript: Helix's servers, Helix's settings
+    -- =============================================================================
+    -- Each block carries its [language-server.*] table from
+    -- ~/.config/helix/languages.toml (command and settings);
+    -- tests/lsp_server_config_spec.lua fails when one drifts. The binaries are
+    -- the ones Helix pins, not whatever comes first on $PATH.
+
+    -- bash-language-server: every shell diagnostic is ShellCheck's, run by the
+    -- server with ~/.config/shellcheckrc (enable=all but SC2250; a project's
+    -- .shellcheckrc wins) through Helix's servers/shellcheck-in-script-dir.sh,
+    -- which runs it from the script's directory so the nearest .shellcheckrc
+    -- above the script applies (the server pipes the buffer from nvim's cwd).
+    -- conform formats with shfmt. The stock filetypes (sh, bash) leave zsh out,
+    -- as Helix's `zsh` language does. The stock config's globPattern (no
+    -- recursive scan of $HOME) is kept.
+    local bashls_cmd = { mason_bin .. "bash-language-server", "start" }
+    vim.lsp.config("bashls", {
+      cmd = bashls_cmd,
+      settings = {
+        bashIde = {
+          shellcheckPath = vim.fn.expand("$HOME/.config/helix/servers/shellcheck-in-script-dir.sh"),
+        },
+      },
+    })
+
+    -- clangd: compiler warnings (-Wall -Wextra from ~/.clangd, which a project's
+    -- .clangd overrides) and clang-tidy with ~/.clang-tidy (a project's
+    -- .clang-tidy wins), both inside clangd; conform formats with clang-format.
+    -- Behind Helix's servers/lsp-diagnostic-filter.py: where a compiler warning
+    -- and a clang-tidy check report the same finding at one position (memset's
+    -- pair: on one line), the `--drop-duplicate DROPPED=KEPT` pairs drop the
+    -- second report (neither check can be switched off: each finds cases the
+    -- other misses).
+    local clangd_cmd = {
+      vim.fn.expand("$HOME/miniconda3/bin/python3"),
+      vim.fn.expand("$HOME/.config/helix/servers/lsp-diagnostic-filter.py"),
+      "--drop-duplicate",
+      "bugprone-assignment-in-selection-statement=-Wparentheses",
+      "--drop-duplicate",
+      "misc-redundant-expression=-Wtautological-compare",
+      "--drop-duplicate",
+      "bugprone-unused-return-value=-Wunused-result",
+      "--drop-duplicate",
+      "bugprone-standalone-empty=-Wunused-result",
+      "--drop-duplicate",
+      "bugprone-unused-return-value=bugprone-standalone-empty",
+      "--drop-duplicate",
+      "-Wsizeof-pointer-div=bugprone-sizeof-expression",
+      "--drop-duplicate-on-line",
+      "bugprone-suspicious-memset-usage=-Wmemset-transposed-args",
+      "--drop-duplicate",
+      "-Winconsistent-missing-override=modernize-use-override",
+      "--",
+      mason_bin .. "clangd",
+      "--clang-tidy",
+    }
+    vim.lsp.config("clangd", { cmd = clangd_cmd })
+
+    -- typescript-language-server: type errors (tsc) and the editor features.
+    -- ignoredCodes drops tsc's unused, "await has no effect" and unchecked-JS
+    -- "did you mean" hints, which ESLint reports (languages.toml lists each
+    -- code and its rule).
+    local ts_ls_cmd =
+      { vim.fn.expand("$HOME/miniconda3/bin/typescript-language-server"), "--stdio" }
+    ---@type table<string, boolean|string>
+    local ts_inlay_hints = {
+      includeInlayParameterNameHints = "all",
+      includeInlayParameterNameHintsWhenArgumentMatchesName = true,
+      includeInlayFunctionParameterTypeHints = true,
+      includeInlayVariableTypeHints = true,
+      includeInlayPropertyDeclarationTypeHints = true,
+      includeInlayFunctionLikeReturnTypeHints = true,
+      includeInlayEnumMemberValueHints = true,
+    }
+    vim.lsp.config("ts_ls", {
+      cmd = ts_ls_cmd,
+      settings = {
+        diagnostics = { ignoredCodes = { 2570, 6133, 6138, 6192, 6196, 6198, 6199, 6205, 80007 } },
+        typescript = { inlayHints = ts_inlay_hints },
+        javascript = { inlayHints = vim.deepcopy(ts_inlay_hints) },
+      },
+    })
+
+    -- ESLint, behind Helix's proxy (servers/eslint-fallback-config.py): a file
+    -- with no ESLint config above it is linted with
+    -- ~/.config/eslint/eslint.config.mjs and that directory's ESLint; a
+    -- project's own config and ESLint are left alone. The proxy rewrites
+    -- nvim's workspace/configuration answers, built from `settings`. The
+    -- server only answers pull diagnostics (textDocument/diagnostic), which nvim
+    -- sends. Every file attaches, so the stock root_dir (which skips a file
+    -- with no ESLint config of its own) is replaced. `format = false`: Prettier
+    -- formats, as in Helix, where the setting is absent.
+    local eslint_cmd = {
+      vim.fn.expand("$HOME/miniconda3/bin/python3"),
+      vim.fn.expand("$HOME/.config/helix/servers/eslint-fallback-config.py"),
+      "--config",
+      vim.fn.expand("$HOME/.config/eslint/eslint.config.mjs"),
+      "--",
+      mason_bin .. "vscode-eslint-language-server",
+      "--stdio",
+    }
+    vim.lsp.config("eslint", {
+      cmd = eslint_cmd,
+      root_dir = function(bufnr, on_dir)
+        local lockfiles =
+          { "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock" }
+        on_dir(
+          vim.fs.root(bufnr, { lockfiles, { ".git" } })
+            or vim.fs.dirname(vim.api.nvim_buf_get_name(bufnr))
+        )
+      end,
+      settings = {
+        validate = "on",
+        experimental = { useFlatConfig = false },
+        rulesCustomizations = {},
+        run = "onType",
+        problems = { shortenToSingleLine = false },
+        nodePath = "",
+        codeAction = {
+          disableRuleComment = { enable = true, location = "separateLine" },
+          showDocumentation = { enable = true },
+        },
+        workingDirectory = { mode = "location" },
+        format = false,
+      },
+    })
+
+    -- =============================================================================
     -- Enable LSP Servers
     -- =============================================================================
     -- Activate the configured LSP servers for appropriate file types
@@ -790,6 +1043,22 @@ return {
       end
     end
 
+    --- `cmd[1]` when it runs and every absolute path among its arguments
+    --- exists, else nil.
+    ---@param cmd string[]
+    ---@return string?
+    local function runnable(cmd)
+      if vim.fn.executable(cmd[1]) ~= 1 then
+        return nil
+      end
+      for i = 2, #cmd do
+        if cmd[i]:sub(1, 1) == "/" and vim.fn.filereadable(cmd[i]) ~= 1 then
+          return nil
+        end
+      end
+      return cmd[1]
+    end
+
     enable_if("lua_ls", lua_ls_bin, "lua-language-server (:MasonInstall lua-language-server)")
     -- fortls has an explicit cmd (the flag list above), so it belongs under the
     -- same guard as lua_ls/ctags_lsp. It used to be enabled unconditionally,
@@ -798,8 +1067,33 @@ return {
     -- Fortran buffer opened with no diagnostics and no explanation.
     enable_if("fortls", fortls_bin, "fortls (conda install -c conda-forge fortls)")
     enable_if("fortitude", fortitude_bin, "fortitude (conda install -c conda-forge fortitude)")
+    enable_if(
+      "fortran_compiler",
+      runnable(fortran_compiler_cmd),
+      "fortran_compiler (~/.config/helix/servers/fortran-compiler.py, conda python3)"
+    )
     enable_if("basedpyright", basedpyright_bin, "basedpyright (pip install -U basedpyright)")
-    enable_if("ctags_lsp", ctags_lsp_bin, "ctags-lsp (go install github.com/netmute/ctags-lsp@latest)")
+    enable_if(
+      "ctags_lsp",
+      ctags_lsp_bin,
+      "ctags-lsp (go install github.com/netmute/ctags-lsp@latest)"
+    )
+    enable_if(
+      "bashls",
+      runnable(bashls_cmd),
+      "bash-language-server (:MasonInstall bash-language-server shellcheck shfmt)"
+    )
+    enable_if("clangd", runnable(clangd_cmd), "clangd (:MasonInstall clangd)")
+    enable_if(
+      "ts_ls",
+      runnable(ts_ls_cmd),
+      "typescript-language-server (npm install -g typescript typescript-language-server)"
+    )
+    enable_if(
+      "eslint",
+      runnable(eslint_cmd),
+      "eslint (:MasonInstall eslint-lsp; ~/.config/helix/servers/eslint-fallback-config.py)"
+    )
     -- Note: rust_analyzer is handled by rustaceanvim plugin
 
     -- Servers with no settings of their own, started with lspconfig's stock
@@ -810,9 +1104,7 @@ return {
     -- a `ruff`, and finding that one would start a ruff client on machines
     -- that never had it. A server installed mid-session needs a restart.
     local MASON_MANAGED_SERVERS = {
-      clangd = "clangd",
       emmet_ls = "emmet-ls",
-      eslint = "vscode-eslint-language-server",
       prismals = "prisma-language-server",
       ruff = "ruff",
       ty = "ty",
@@ -840,7 +1132,7 @@ return {
         client:stop()
       end
       vim.defer_fn(function()
-        vim.cmd("edit")  -- Reopen buffer to trigger LSP attach
+        vim.cmd("edit") -- Reopen buffer to trigger LSP attach
         vim.notify("Ctags LSP restarted", vim.log.levels.INFO)
       end, 100)
     end, { desc = "Restart ctags LSP server" })
@@ -855,12 +1147,15 @@ return {
         -- nil and this command could ONLY ever print "PID: unknown". Report the
         -- two facts that are actually observable instead.
         local closing = client.rpc and client.rpc.is_closing and client.rpc.is_closing()
-        vim.notify(string.format(
-          "Ctags LSP active\nRoot: %s\nClient id: %d\nRPC: %s",
-          client.config.root_dir or "unknown",
-          client.id,
-          closing and "closing" or "open"
-        ), vim.log.levels.INFO)
+        vim.notify(
+          string.format(
+            "Ctags LSP active\nRoot: %s\nClient id: %d\nRPC: %s",
+            client.config.root_dir or "unknown",
+            client.id,
+            closing and "closing" or "open"
+          ),
+          vim.log.levels.INFO
+        )
       else
         vim.notify("Ctags LSP not running", vim.log.levels.WARN)
       end
@@ -868,6 +1163,5 @@ return {
 
     -- Initialize Fortran custom syntax highlighting
     require("andrew.fortran").setup()
-
   end,
 }

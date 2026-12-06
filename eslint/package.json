@@ -1,0 +1,14 @@
+{
+  "name": "user-eslint-config",
+  "private": true,
+  "description": "User-level ESLint flat config (eslint.config.mjs) and the packages it imports; used where a project has no ESLint config of its own. Install/update: npm install --prefix ~/.config/eslint",
+  "type": "module",
+  "dependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.16.0",
+    "eslint-config-prettier": "10.1.9",
+    "globals": "17.15.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0"
+  }
+}

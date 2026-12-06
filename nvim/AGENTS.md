@@ -127,15 +127,17 @@ The entry point `init.lua` loads modules in this exact order:
 
 ### Formatting
 
-**Auto-format on save** is enabled for configured file types via conform.nvim. Files are formatted on `BufWritePre`:
+**Auto-format on save** is enabled for configured file types via conform.nvim, on `BufWritePre`. Each formatter is Helix's binary (absolute path) and arguments, and a filetype is formatted on save exactly when Helix's `auto-format` is on (`tests/lsp_server_config_spec.lua`):
 
 | Filetype | Formatter | Source |
 |----------|-----------|--------|
 | Lua | `stylua` | Conda |
-| Python | `ruff_format` | Conda |
-| Fortran | `fprettify` | Conda |
+| Python | `ruff_format` | Mason |
+| Fortran | `fprettify - -i 2 --case 1 1 1 1` (Helix's args) | Conda; **not on save**, as in Helix (no `auto-format` for Fortran there): `<leader>cf` formats. Never on fixed form (`.f .for .ftn .f77`), which Helix's fortran-fixed language does not format |
 | JS/TS/Vue/HTML/CSS/SCSS/JSON/YAML/Markdown | `prettier` | Conda |
-| Rust | `rustfmt` | Via rustaceanvim (not conform) |
+| Shell | shfmt through `bashls` (conform's LSP fallback) | Mason |
+| C/C++ | clang-format through `clangd` (LSP fallback) | Mason |
+| Rust | `rustfmt` through rust-analyzer (LSP fallback) | rustup |
 
 **Manual formatting:**
 
@@ -145,44 +147,33 @@ The entry point `init.lua` loads modules in this exact order:
 
 ### Linting
 
-**Auto-lint** triggers on `FileType` (i.e. when a buffer is opened), `BufWritePost` and `InsertLeave`, once per event. Fortran skips `InsertLeave`: its linter is a compiler run on the file on disk, so only an open or a save can report anything new. Pinned by `tests/lint_missing_binary_spec.lua`.
+**One job per tool, Helix's tools and settings.** Every checker and formatter
+below is the one `~/.config/helix/languages.toml` runs, with the same command
+(absolute path) and settings; `tests/lsp_server_config_spec.lua` fails when one
+drifts, so change both files together. No diagnostic comes from two tools.
 
-**Linters by filetype:**
+| Filetype | Checkers | Notes |
+|----------|----------|-------|
+| Fortran | `fortran_compiler`, `fortitude`, `fortls`, `fortran-extras` | `fortran_compiler` is Helix's `servers/fortran-compiler.py` with its gnu/intel flags (strict: `-Wconversion`, `-Wimplicit-procedure`, `-Wcharacter-truncation`, ...); compiles on open and save into `~/.cache/helix/fortran-compiler/`. fortitude only on free form (not `.f .for .ftn .f77`) |
+| Lua | `lua_ls`, `luacheck` | luacheck is the only nvim-lint linter: Helix's binary and flags, from the file's directory (`~/.config/luacheck/.luacheckrc` unless the project has one), E011 dropped |
+| Shell | `bashls` | ShellCheck (`~/.config/shellcheckrc`) and shfmt (`-i 2 -ci -bn`) inside it |
+| C/C++ | `clangd --clang-tidy` | `-Wall -Wextra` from `~/.config/clangd/config.yaml`, clang-tidy from `~/.clang-tidy` |
+| JS/TS | `ts_ls`, `eslint` | ESLint behind Helix's `servers/eslint-fallback-config.py`: a file with no ESLint config gets `~/.config/eslint/eslint.config.mjs`; pull diagnostics |
+| Rust | `rust_analyzer` (rustaceanvim) | `check.overrideCommand` = Helix's `servers/cargo-clippy-check.sh` (clippy::pedantic for each workspace member whose [lints] set no clippy level); behind Helix's `servers/lsp-diagnostic-filter.py` (`servers/filtered/rust-analyzer`), which drops rust-analyzer's live diagnostic once rustc/clippy report the same finding on its line; `features = []`, `allTargets = false` |
+| Python | `ty`, `ruff`, `basedpyright` | see LSP below |
 
-| Filetype | Linter | Notes |
-|----------|--------|-------|
-| JS/TS/Vue | `eslint` | Unix format output |
-| C/C++ | `cppcheck` | Static analysis |
-| Fortran | gfortran/ifort/ifx/mpiifx/nagfor | Configurable compiler (see below) |
-
-**Fortran compiler linting** is configurable at runtime:
-
-```lua
--- Set in init.lua or at runtime
-vim.g.fortran_linter_compiler = "gfortran"  -- gfortran|ifort|ifx|mpiifx|nagfor|Disabled
-vim.g.fortran_linter_compiler_path = nil    -- Custom compiler path (optional)
-vim.g.fortran_linter_include_paths = {}     -- Include dirs (supports globs, ${workspaceFolder})
-vim.g.fortran_linter_extra_args = {}        -- Additional compiler flags
-```
+**Auto-lint** (nvim-lint, so luacheck) triggers on `FileType` (i.e. when a buffer is opened), `BufWritePost` and `InsertLeave`, once per event. Pinned by `tests/lint_missing_binary_spec.lua`.
 
 **Linting keymaps:**
 
 | Keymap | Action |
 |--------|--------|
-| `<leader>Ll` | Lint current buffer |
-| `<leader>Lf` | Toggle Fortran compiler |
-| `<leader>LF` | Run Fortran linter (debug verbose) |
-| `<leader>Lw` | Lint entire Fortran workspace |
-| `<leader>LW` | Clear workspace diagnostics |
+| `<leader>Ll` | Lint current buffer (Fortran: case check, and `fortran_compiler` compiles the saved file again) |
+| `<leader>Lw` | Compile every Fortran file of the project with `fortran_compiler`; quickfix list when all are reported |
+| `<leader>LW` | Wipe the files `<leader>Lw` opened and clear the quickfix list |
 | `<leader>Lc` | Check Fortran name case (lowercase rule) |
 | `<leader>LC` | Fix Fortran name case (buffer) |
 | `<leader>Lt` | Toggle the case check |
-
-**Fortran commands:**
-
-- `:FortranLinter <compiler>` - Change compiler at runtime
-- `:FortranAddInclude <path>` - Add include path dynamically
-- `:FortranLinterInfo` - Show current linting configuration
 
 ### LSP
 
@@ -190,13 +181,19 @@ vim.g.fortran_linter_extra_args = {}        -- Additional compiler flags
 
 | Server | Language | Installation | Notes |
 |--------|----------|--------------|-------|
-| `lua_ls` | Lua | Conda | Vim API aware, Neovim runtime files |
+| `lua_ls` | Lua | Mason | Vim API aware, Neovim runtime files; runtime/globals as Helix |
 | `ty` | Python | Mason | Type checking (stricter rule set) + every editor feature: hover, completion, goto, signature help, inlay hints |
 | `ruff` | Python | Mason | Imports and linting (default rules + I, ANN, PYI, PGH003); `ruff format` runs from conform |
 | `basedpyright` | Python | pip (conda) | Only the checks ty and ruff lack; `on_init` strips everything but diagnostics and code actions |
-| `fortls` | Fortran | Conda | Hover signatures, workspace scanning, max 132 cols |
+| `fortls` | Fortran | Conda | Hover signatures, workspace scanning, max 132 cols; publishes only the masking warning |
+| `fortitude` | Fortran | Conda | Helix's rule set (free form only) |
+| `fortran_compiler` | Fortran | `~/.config/helix/servers/fortran-compiler.py` | Compiler diagnostics with Helix's strict flags |
+| `bashls` | Shell | Mason | ShellCheck + shfmt |
+| `clangd` | C/C++ | Mason | `--clang-tidy` |
+| `ts_ls` | JS/TS | Conda (npm) | tsc; ignoredCodes 6133/6192/6196/6198/6199 (ESLint reports those) |
+| `eslint` | JS/TS | Mason, behind Helix's proxy | `format = false`: Prettier formats |
 | `ctags_lsp` | C/C++ | Conda | C header completions for Fortran ISO_C_BINDING |
-| `rust_analyzer` | Rust | rustaceanvim | Clippy on save, inlay hints, proc macros |
+| `rust_analyzer` | Rust | rustaceanvim (`~/.cargo/bin`, rustup proxy) | Clippy (pedantic) on save, inlay hints, proc macros |
 
 **Python mirrors Helix.** ty, ruff and basedpyright carry exactly the settings of
 `~/.config/helix/languages.toml`'s Python section, so both editors report the
@@ -327,9 +324,10 @@ removed because it parsed the whole mason registry inside the `FileType`
 autocmd. What it did is now done natively:
 
 - `init.lua` puts `mason/bin` on `$PATH` (mason's own PATH handling is `"skip"`).
-- `lspconfig.lua` calls `vim.lsp.enable()` for clangd, emmet_ls, eslint,
-  prismals, ruff and ty when mason has installed their binary. A server
-  installed mid-session needs a restart to attach.
+- `lspconfig.lua` calls `vim.lsp.enable()` for emmet_ls, prismals, ruff and
+  ty when mason has installed their binary, and for every server with an
+  explicit command (Helix's) when that command exists. A server installed
+  mid-session needs a restart to attach.
 - On a fresh machine run `:MasonToolsInstall` once -- there is no automatic
   install. Its `ensure_installed` takes mason PACKAGE names (`rust-analyzer`,
   `lua-language-server`), not lspconfig names.
@@ -340,7 +338,7 @@ and LuaSnip before the first paint of every code buffer; both now load on
 `InsertEnter`. `tests/lsp_capabilities_drift_spec.lua` fails if a blink update
 changes the table -- re-copy it when that happens.
 
-**Mason ensure_installed:** prettier, ruff, ty, eslint_d, codelldb, lua-language-server, rust-analyzer, ctags-lsp, emmet-ls, prisma-language-server, eslint-lsp
+**Mason ensure_installed:** prettier, ruff, ty, shellcheck, shfmt, codelldb, lua-language-server, bash-language-server, clangd, ctags-lsp, emmet-ls, prisma-language-server, eslint-lsp
 
 ### Type Checking
 
@@ -408,7 +406,7 @@ Per-language type checking via terminal split (30% height):
 | `<leader>c` | Code | `ca` action, `cA` source, `co` organize imports, `cc`/`cC` codelens, `cr`/`cR` rename, `cd` diagnostics, `cf`/`cF` format, `cs`/`cS` Trouble, `cl` info, `cm` Mason |
 | `<leader>j` | JSONL (JSONL buffers and the record preview only) | `jr` toggles the record preview of the record under the cursor; `jR` toggles showing that record in full, and opens the preview in full form when it is closed; in the preview `jr` or `q` closes it, whichever form it shows, and `jR` changes the form of the record it shows |
 | `<leader>d` | Debug | `db` breakpoint, `dc` continue, `do`/`di`/`dO` step, `dt` terminate (no longer shadowed by a diagnostic float) |
-| `<leader>l` | Linting | `ll` lint, `lf` toggle Fortran, `lw` workspace |
+| `<leader>L` | Lint | `Ll` lint, `Lw`/`LW` Fortran project compile / clear, `Lc`/`LC`/`Lt` case rule, `Lk`/`LK` ftnchek |
 | `<leader>a` | Type Check | `ac` dispatch, `aP` Python, `aR` Rust, `aL` Lua, `ag`/`ai` Fortran |
 | `<leader>m` | Make/Build | `mb` build, `md` debug, `mc` clean, `mr` run, `ma` all, `ml` re-run |
 | `<leader>r` | Rust/Refactor | `rr` runnables, `rd` debuggables, `rt` testables, `rm` expand macro, `rn` rename |
@@ -475,7 +473,7 @@ Per-language type checking via terminal split (30% height):
 | nvim-lspconfig | lsp/lspconfig.lua | LSP configuration | `BufReadPre, BufNewFile` |
 | mason.nvim | lsp/mason.lua | Tool installer | `cmd`, `<leader>cm` |
 | conform.nvim | formatting/conform.lua | Code formatting | `lazy = false` |
-| nvim-lint | linting.lua | Linting | `BufReadPost, BufWritePost` |
+| nvim-lint | linting.lua | Linting (luacheck) + Fortran Lint keys | `ft` (lua, fortran) |
 | type-checker | type-checker.lua | Type checking (virtual) | `VeryLazy` |
 | fortran-build | fortran-build.lua | Make integration (virtual) | Keys |
 | nvim-dap | dap/dap.lua | Debug Adapter Protocol | `lazy = true` |
@@ -1332,11 +1330,12 @@ end
 ### Filetype-Specific Notes
 
 - **Python**: `ty` for type checking and editor features, `ruff` (LSP) for imports and linting, `ruff_format` for formatting, `basedpyright` only for the checks the other two lack (see LSP above)
-- **Rust**: Uses `rust_analyzer` via rustaceanvim with `clippy` on save, `rustfmt` for formatting, CodeLLDB for debugging
-- **Lua**: Uses `lua_ls` from conda, `stylua` for formatting
-- **Fortran**: Uses `fortls` from conda, `fprettify` for formatting, multi-compiler linting (gfortran/ifort/ifx/mpiifx/nagfor), the in-process `fortran-extras` LSP server for MPI/OpenMP hover, signature help and completion, CodeLLDB for debugging
-- **C/C++**: Uses `ctags_lsp` for header completions, `cppcheck` for linting, CodeLLDB for debugging
-- **JS/TS/Vue**: Uses `eslint` for linting, `prettier` for formatting
+- **Rust**: Uses `rust_analyzer` (rustup's `~/.cargo/bin/rust-analyzer`) via rustaceanvim with Helix's clippy check (pedantic) on save, `rustfmt` for formatting, CodeLLDB for debugging
+- **Lua**: Uses `lua_ls` from mason, `luacheck` (nvim-lint) for what lua_ls lacks, `stylua` for formatting
+- **Fortran**: Uses `fortls` from conda (only its masking warning), `fortitude` (free form), the `fortran_compiler` server (Helix's, strict gfortran flags) for compiler diagnostics, `fprettify` for formatting (not on save), the in-process `fortran-extras` LSP server for MPI/OpenMP hover, signature help and completion, CodeLLDB for debugging
+- **C/C++**: Uses `clangd --clang-tidy` for compiler warnings and clang-tidy, `ctags_lsp` for header completions, CodeLLDB for debugging
+- **Shell**: Uses `bashls` (ShellCheck diagnostics, shfmt formatting)
+- **JS/TS/Vue**: Uses `ts_ls` for types, `eslint` (LSP, Helix's fallback-config proxy) for linting, `prettier` for formatting
 
 ## Development Workflow
 
@@ -1357,8 +1356,7 @@ The config assumes tools are installed in a conda environment. `init.lua` prepen
 conda install -c conda-forge \
   lua-language-server stylua \
   ruff \
-  nodejs eslint \
-  cppcheck \
+  nodejs \
   rust rust-src \
   gfortran fprettify fortls ctags-lsp \
   lazygit git-delta gh
@@ -1542,10 +1540,9 @@ while it is zero.
   far. lua_ls fills its share in over the first half minute, and opening a
   file can still add to it (`core/options.lua` added 28; cause not looked
   into).
-- Fortran's `<leader>Lw` results are in that count (they are ordinary
-  diagnostics in their own namespace); the Fortran-only counter the
-  statusline had was removed for it. A diagnostic the per-file linter also
-  reports is counted twice, as `<leader>xw` lists it twice.
+- Fortran's `<leader>Lw` results are in that count (they are the
+  `fortran_compiler` server's ordinary diagnostics, one copy per file); the
+  Fortran-only counter the statusline had was removed for it.
 - `/temp/` is in `.gitignore` FOR this count: lua_ls honours `.gitignore`, and
   the md-render.nvim clone there was 278 of the workspace's 326 warnings. A
   `.luarc.json` is not the way to exclude a directory -- lazydev.nvim warns
@@ -1844,12 +1841,13 @@ back, delete `plugins/md-render.lua`, the `md-render` entry in the switch, and
   upstream's `make_entry.git_hunk` handles that header.
 
 **Mason-installed tools** (installed by `:MasonToolsInstall`, not automatically):
-prettier, ruff, ty, eslint_d, codelldb, lua-language-server, rust-analyzer, ctags-lsp, emmet-ls, prisma-language-server, eslint-lsp
+prettier, ruff, ty, shellcheck, shfmt, codelldb, lua-language-server, bash-language-server, clangd, ctags-lsp, emmet-ls, prisma-language-server, eslint-lsp
 
 **Tool path resolution:**
-- LSP servers: `$HOME/miniconda3/bin/` (lua_ls, fortls, ctags-lsp, basedpyright)
-- Formatters: `$CONDA_PREFIX/bin/` (prettier, fprettify, ruff)
-- Linters: `$HOME/miniconda3/bin/` (eslint)
+- Checkers and formatters: the absolute paths in `~/.config/helix/languages.toml`
+  (mason's `bin/`, `$HOME/miniconda3/bin/`, `~/.cargo/bin/rust-analyzer`,
+  `~/.local/bin/luacheck`), each falling back to `$PATH` only where noted.
+- Other LSP servers: mason first, then `$PATH`, then `$HOME/miniconda3/bin/` (fortls, ctags-lsp, basedpyright)
 
 ## Known Deprecations in This Config
 

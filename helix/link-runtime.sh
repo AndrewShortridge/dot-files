@@ -4,6 +4,8 @@
 # into the fork, except the query files in ~/.config/helix/query-overrides/, which
 # take their place. Each overridden language also gets `queries/fork-<lang>`, a link
 # to the fork's own queries, so an override can start with `; inherits: fork-<lang>`.
+# A language the fork has no queries for (fortran-fixed, defined in languages.toml)
+# is linked from its override folder alone.
 # Every hx binary and `hx --grammar build` see the fork's runtime as before.
 # Run: ~/.config/helix/link-runtime.sh (again after the fork gains a language or runtime folder)
 set -euo pipefail
@@ -34,6 +36,11 @@ for lang_dir in "$fork"/queries/*/; do
   done
   ln -s "$overrides/$lang"/* "$new/queries/$lang/"
   ln -s "$lang_dir" "$new/queries/fork-$lang"
+done
+
+for lang_dir in "$overrides"/*/; do
+  lang_dir=${lang_dir%/}
+  [[ -e $new/queries/$(basename "$lang_dir") ]] || ln -s "$lang_dir" "$new/queries/"
 done
 
 # The old runtime is either the original symlink or a tree this script built (dirs

@@ -548,7 +548,7 @@ the [Code (`<leader>c`)](#code-leaderc) section below.
 | n | `<leader>lh` | Toggle inlay hints | Buffer-local; `<leader>uh` does the same thing globally |
 
 Diagnostic navigation is global (it works without a language server, which
-matters for nvim-lint and the Fortran workspace linter):
+matters for nvim-lint):
 
 | Mode | Key | Description | How to Use |
 |------|-----|-------------|------------|
@@ -692,16 +692,14 @@ is now purely Rust.
 
 | Mode | Key | Description | How to Use |
 |------|-----|-------------|------------|
-| n | `<leader>Ll` | Run linters for current buffer | Triggers the configured linter for current filetype |
-| n | `<leader>Lf` | Toggle Fortran linter | Cycle through available Fortran compilers for linting |
-| n | `<leader>LF` | Run Fortran linter (debug mode) | Verbose output for troubleshooting lint issues |
-| n | `<leader>Lw` | Lint entire Fortran workspace | Lint all `.f90` files in `code/` directory |
-| n | `<leader>LW` | Clear workspace diagnostics | Remove all workspace-level lint diagnostics |
+| n | `<leader>Ll` | Run linters for current buffer | Triggers the configured linter for current filetype. Fortran: the case check, and the `fortran_compiler` server compiles the file again (as saved) |
+| n | `<leader>Lw` | Compile every Fortran file in the project | Opens each `.f90`/`.F90`/`.f95`/`.f03`/`.f08` in `code/` (else the project root) in the `fortran_compiler` server and fills the quickfix list once all are reported |
+| n | `<leader>LW` | Clear workspace diagnostics | Closes the files `<leader>Lw` opened (unless shown or modified), which drops their diagnostics, and empties the quickfix list |
 | n | `<leader>Lc` | Check Fortran name case | Flags intrinsics, project procedures, unit names and `.and.`-style operators that are not lowercase |
 | n | `<leader>LC` | Fix Fortran name case (buffer) | Lowercases every flagged name in the current buffer |
 | n | `<leader>Lt` | Toggle the case check | Turns the on-save style check on and off (`vim.g.fortran_case_check`) |
 
-**Linters by filetype:** Fortran (gfortran/mpiifx/ifort/ifx/nagfor), JS/TS (eslint), C/C++ (cppcheck). Python is linted by the ruff language server as you type.
+**Checkers by filetype** (Helix's, with Helix's settings; `tests/lsp_server_config_spec.lua` fails when they drift from `~/.config/helix/languages.toml`; each diagnostic comes from one tool): Fortran -- `fortran_compiler` (Helix's `fortran-compiler.py`, its strict gfortran flags), fortitude (free form only), fortls (only the masking warning); Lua -- lua_ls + luacheck (nvim-lint, `~/.config/luacheck/.luacheckrc`); shell -- bash-language-server (ShellCheck with `~/.config/shellcheckrc`); C/C++ -- clangd with clang-tidy (`~/.clang-tidy`); JS/TS -- typescript-language-server + ESLint (a project's config, else `~/.config/eslint/eslint.config.mjs`); Rust -- rust-analyzer with clippy (pedantic unless the workspace sets clippy lints); Python -- ty, ruff, basedpyright. Only luacheck runs through nvim-lint; the rest are language servers.
 
 ### Fortran symbols and call sites
 
