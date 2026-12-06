@@ -1,6 +1,7 @@
 local engine = require("andrew.vault.engine")
 local vault_index = require("andrew.vault.vault_index")
 local fzf_look = require("andrew.utils.fzf_look")
+local speed = require("andrew.vault.picker_speed")
 local link_utils = require("andrew.vault.link_utils")
 local cleanup = require("andrew.vault.resource_cleanup")
 local notify = require("andrew.vault.notify")
@@ -547,25 +548,31 @@ function M.tag_rename(old_tag, new_tag)
     end)
   else
     -- No args: show fzf-lua tag picker first
-    require("andrew.vault.tags").collect_tags(function(tags)
+    local started = speed.start()
+    local tags_module = require("andrew.vault.tags")
+    tags_module.collect_tags(function(tags)
       if #tags == 0 then
         notify.no_tags()
         return
       end
       local fzf = require("fzf-lua")
-      fzf.fzf_exec(tags, fzf_look.titled("Rename tag", {
+      local rows = require("andrew.vault.picker_rows")
+      local tag_lines = tags_module.tag_rows(tags, rows.ICONS.tag)
+      local header = require("andrew.vault.picker_header")
+      fzf.fzf_exec(tag_lines, header.apply(fzf_look.titled("Rename tag", {
+        fzf_opts = speed.fzf_opts(speed.since(started), nil, rows.keyed_fzf_opts()),
         actions = {
-          ["default"] = function(selected)
-            if selected and selected[1] then
-              local otag = selected[1]
+          ["default"] = header.action(function(selected)
+            local otag = tags_module.tag_of_row(tags, selected and selected[1])
+            if otag then
               engine.run(function()
                 local ntag = engine.input({ prompt = "Rename #" .. otag .. " to: #" })
                 do_tag_rename(otag, ntag)
               end)
             end
-          end,
+          end, "rename"),
         },
-      }))
+      })))
     end)
   end
 end

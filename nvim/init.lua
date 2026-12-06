@@ -2,7 +2,7 @@
 --
 -- Mason's entry is added HERE, not by mason.nvim (whose own PATH handling is
 -- switched off in plugins/lsp/mason.lua). mason.nvim only loads on :Mason, but
--- pylsp, prettier, ruff and eslint_d are resolved from $PATH the moment a
+-- ty, ruff, prettier and eslint_d are resolved from $PATH the moment a
 -- buffer opens.
 vim.env.PATH = table.concat({
   vim.fn.stdpath("data") .. "/mason/bin",

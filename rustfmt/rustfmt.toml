@@ -1,0 +1,8 @@
+# User-level rustfmt configuration: used only for crates with no rustfmt.toml
+# / .rustfmt.toml of their own (the helix fork has one, and keeps rustfmt's
+# 4-space default). Read by rustfmt wherever it runs: rust-analyzer in Helix
+# and nvim, `cargo fmt`.
+# Run: rustfmt --print-config current FILE   (shows what applies)
+
+# Indent with 2 spaces instead of rustfmt's 4.
+tab_spaces = 2

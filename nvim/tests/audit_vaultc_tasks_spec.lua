@@ -12,6 +12,8 @@
 --   3. completion_spell must find the word being typed when the cursor sits one
 --      byte past its end (normal insert-mode position) and must return an
 --      INCOMPLETE response so blink re-queries on each keystroke.
+--   4. The kanban float's key hint (window bar + bottom border) lists exactly
+--      the keys its buffer binds: one table drives both.
 
 ---@type SpecHelper
 local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
@@ -244,6 +246,73 @@ test("spell source is gated on 'spell'", function()
   assert_true(not src:enabled(), "disabled without 'spell'")
   vim.wo.spell = true
   assert_true(src:enabled(), "enabled with 'spell'")
+end)
+
+-- ── 4. kanban: the key hint lists exactly the keys the float binds ─────────
+
+--- The (group, text) chunks of a 'winbar' value written as `%#Group#text`.
+---@param bar string
+---@return { [1]: string, [2]: string }[]
+local function winbar_chunks(bar)
+  local chunks = {} ---@type { [1]: string, [2]: string }[]
+  -- string.gmatch is annotated with one capture; this pattern has two.
+  for group, text in bar:gmatch("%%#([^#]+)#([^%%]*)") --[[@as fun(): string, string]] do
+    chunks[#chunks + 1] = { text, group }
+  end
+  return chunks
+end
+
+test("the kanban key hint lists every key its float binds, and nothing else", function()
+  local vault_index = require("andrew.vault.vault_index")
+  local task_utils = require("andrew.vault.task_utils")
+  local header = require("andrew.vault.picker_header")
+  local key_group = require("andrew.vault.picker_rows").group_for("keymap")
+  local original_current = vault_index.current
+  local original_raw_tasks = task_utils.get_raw_tasks
+  local fake_index = { _generation = 1, is_ready = function() return true end }
+  ---@return VaultIndex?
+  ---@diagnostic disable-next-line: duplicate-set-field
+  vault_index.current = function() return fake_index --[[@as VaultIndex]] end
+  ---@return table[]
+  ---@diagnostic disable-next-line: duplicate-set-field
+  task_utils.get_raw_tasks = function()
+    return { { task = { text = "a task", status = " ", line = 1, tags = {} }, rel_path = "a.md", abs_path = "/tmp/a.md" } }
+  end
+
+  local ok, error_message = pcall(function()
+    kanban.kanban()
+    local win = vim.api.nvim_get_current_win()
+    local buf = vim.api.nvim_win_get_buf(win)
+    assert_true(vim.api.nvim_win_get_config(win).relative ~= "", "the kanban float is open")
+
+    local shown = {} ---@type table<string, boolean>
+    local chunks = winbar_chunks(vim.wo[win].winbar)
+    vim.list_extend(chunks, vim.api.nvim_win_get_config(win).footer or {})
+    for _, chunk in ipairs(chunks) do
+      if chunk[2] == key_group then
+        for key in chunk[1]:gmatch("[^/]+") do
+          shown[key] = true
+        end
+      end
+    end
+
+    local bound = {} ---@type table<string, boolean>
+    for _, keymap in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+      bound[header.key_notation(keymap.lhs)] = true
+    end
+
+    assert_true(next(bound) ~= nil, "the float binds keys")
+    for key in pairs(bound) do
+      assert_true(shown[key], "the hint shows the bound key " .. key)
+    end
+    for key in pairs(shown) do
+      assert_true(bound[key], "the hint shows no unbound key, but shows " .. key)
+    end
+    vim.api.nvim_win_close(win, true)
+  end)
+  vault_index.current = original_current
+  task_utils.get_raw_tasks = original_raw_tasks
+  assert_true(ok, tostring(error_message))
 end)
 
 _H.finish({ style = "results", exit = "os" })

@@ -89,9 +89,25 @@ return {
     -- The dashboard does not fill its window, and the rows below it would
     -- show the `~` end-of-buffer markers. Local to the dashboard's window;
     -- the file that replaces it gets the global 'fillchars' back.
+    --
+    -- The lazygit float (<leader>gg / <leader>gG) is framed like an fzf-lua
+    -- picker (andrew/utils/fzf_look.lua): a rounded border with the name
+    -- centred in it, on the picker's colours. Snacks' default is a borderless
+    -- float on NormalFloat. The groups are the ones snacks_look.lua defines
+    -- from the picker's Telescope groups, so they follow a colourscheme change
+    -- too. Lazygit draws on the terminal's default background, which is this
+    -- window's Normal: the picker's background reaches inside lazygit as well.
     styles = {
       dashboard = {
         wo = { fillchars = "eob: " },
+      },
+      lazygit = {
+        border = "rounded",
+        title = " Lazygit ",
+        title_pos = "center",
+        wo = {
+          winhighlight = "Normal:SnacksPicker,NormalNC:SnacksPicker,FloatBorder:SnacksPickerBorder,FloatTitle:SnacksPickerTitle",
+        },
       },
     },
 
@@ -233,10 +249,11 @@ return {
     -- so the keys would appear bound and simply do nothing.
     words = { enabled = true },
 
-    -- Lazygit float (<leader>gg / <leader>gG in plugins/git.lua). Both settings
-    -- come from craftzdog's dotfiles. Only the differences from snacks' defaults
-    -- are listed: `configure = true` and `os.editPreset = "nvim-remote"` stay,
-    -- and `os.edit` / `os.editAtLine` take precedence over the preset's own.
+    -- Lazygit float (<leader>gg / <leader>gG in plugins/git.lua). The edit
+    -- command comes from craftzdog's dotfiles. Only the differences from
+    -- snacks' defaults are listed: `configure = true` and `os.editPreset =
+    -- "nvim-remote"` stay, and `os.edit` / `os.editAtLine` take precedence
+    -- over the preset's own. The float's frame is in `styles.lazygit` above.
     lazygit = {
       config = {
         -- `e` on a file opens it in the window lazygit was launched from,
@@ -246,12 +263,20 @@ return {
           editAtLine = require("andrew.utils.lazygit").edit_command({ at_line = true }),
         },
       },
-      -- Active panel border; snacks' default is MatchParen.
+      -- Lazygit's own colours, from the same picker groups as its float
+      -- (snacks_look.lua): its focused panel takes the picker's accent (the
+      -- prompt icon's colour, bold), the other panels the picker's border,
+      -- the selected row the picker's selection and the text the picker's.
+      -- Snacks' defaults are MatchParen, FloatBorder, Visual and Normal.
       -- snacks declares every snacks.lazygit.Theme colour required, but the
       -- table is merged over its default theme (Snacks.config.get).
       ---@diagnostic disable-next-line: missing-fields
       theme = {
-        activeBorderColor = { fg = "WarningMsg", bold = true },
+        activeBorderColor = { fg = "SnacksPickerPrompt", bold = true },
+        searchingActiveBorderColor = { fg = "SnacksPickerPrompt", bold = true },
+        inactiveBorderColor = { fg = "SnacksPickerBorder" },
+        selectedLineBgColor = { bg = "SnacksPickerListCursorLine" },
+        defaultFgColor = { fg = "SnacksPicker" },
       },
     },
 

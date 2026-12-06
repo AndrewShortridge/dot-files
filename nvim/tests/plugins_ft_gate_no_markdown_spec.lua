@@ -8,7 +8,7 @@
 --   * indent-blankline / Comment / todo-comments  -> ft = lsp_filetypes (shared
 --     code-filetype list; markdown/text are absent).
 --   * nvim-lint -> ft = the filetypes that actually have a linter configured
---     (python/js/ts/.../c/cpp + fortran variants); lua/markdown are absent.
+--     (js/ts/.../c/cpp + fortran variants); lua/markdown are absent.
 --
 -- This drives the REAL plugin spec tables (dofile). No source introspection.
 --
@@ -109,7 +109,6 @@ test("nvim-lint: ft-gated to filetypes with a real linter; no lua/markdown", fun
   assert_eq(plug[1], "mfussenegger/nvim-lint", "spec must point at nvim-lint")
   -- Must include every linter-having filetype (linters_by_ft + fortran variants).
   assert_ft_gated_no_md(plug, "nvim-lint", {
-    "python",
     "javascript", "typescript", "javascriptreact", "typescriptreact", "vue",
     "c", "cpp",
     "fortran", "fortran_free", "fortran_fixed",
@@ -117,6 +116,8 @@ test("nvim-lint: ft-gated to filetypes with a real linter; no lua/markdown", fun
   local fts = to_set(plug.ft)
   -- lua has no configured linter, so it must NOT pull nvim-lint in.
   assert_nil(fts["lua"], "nvim-lint ft must NOT contain lua (no lua linter)")
+  -- python is linted by the ruff language server; nvim-lint must not load for it.
+  assert_nil(fts["python"], "nvim-lint ft must NOT contain python (ruff LSP lints it)")
 end)
 
 _H.finish({ style = "results", exit = "os" })

@@ -80,7 +80,6 @@ local onedark = {
   calendar_log_dead_fg = "#1e1e2e",
   calendar_log_dead_bg = "#fab387",
   calendar_weekend     = "#f38ba8",
-  calendar_dim         = "#585b70",
   calendar_legend      = "#7f849c",
   calendar_scheduled   = "#c678dd",  -- purple for scheduled dates
 
@@ -115,10 +114,6 @@ local onedark = {
   -- Graph
   graph_existing       = "#3b82f6",
   graph_unresolved     = "#ef4444",
-
-  -- Query
-  query_border         = "#c678dd",
-  query_link           = "#3b82f6",
 
   -- Sidebar
   sidebar_tab_active   = "#61afef",
@@ -198,7 +193,6 @@ local soft_paper_light = {
   calendar_log_dead_fg = "#EEE6DD",  -- c.bg
   calendar_log_dead_bg = "#DD7F67",  -- c.peach
   calendar_weekend     = "#D270A2",  -- c.pink
-  calendar_dim         = "#CAC1B9",  -- c.surface2
   calendar_legend      = "#8D8D8D",  -- c.mauve
   calendar_scheduled   = "#9A85AE",  -- c.lavender
 
@@ -232,9 +226,6 @@ local soft_paper_light = {
 
   graph_existing       = "#1A7DA4",  -- c.accent
   graph_unresolved     = "#BA7184",  -- c.red
-
-  query_border         = "#9A85AE",  -- c.lavender
-  query_link           = "#1A7DA4",  -- c.accent
 
   -- Sidebar
   sidebar_tab_active   = "#1A7DA4",  -- c.accent
@@ -314,7 +305,6 @@ local soft_paper_dark = {
   calendar_log_dead_fg = "#303446",  -- c.bg
   calendar_log_dead_bg = "#EF9F76",  -- c.peach
   calendar_weekend     = "#E58BB9",  -- c.pink
-  calendar_dim         = "#62677E",  -- c.surface2
   calendar_legend      = "#8D8D8D",  -- c.mauve
   calendar_scheduled   = "#BB93D6",  -- c.lavender
 
@@ -348,9 +338,6 @@ local soft_paper_dark = {
 
   graph_existing       = "#11B7C5",  -- c.accent
   graph_unresolved     = "#E78284",  -- c.red
-
-  query_border         = "#BB93D6",  -- c.lavender
-  query_link           = "#11B7C5",  -- c.accent
 
   -- Sidebar
   sidebar_tab_active   = "#11B7C5",  -- c.accent
@@ -467,7 +454,6 @@ local function build_hl_groups(p)
     VaultCalendarLogDeadline   = { bold = true, fg = p.calendar_log_dead_fg, bg = p.calendar_log_dead_bg },
     VaultCalendarScheduled     = { bold = true, fg = p.calendar_scheduled },
     VaultCalendarWeekend       = { fg = p.calendar_weekend },
-    VaultCalendarDim           = { fg = p.calendar_dim },
     VaultCalendarLegend        = { fg = p.calendar_legend },
 
     -- Kanban
@@ -502,17 +488,6 @@ local function build_hl_groups(p)
     VaultGraphCount            = { link = "Comment" },
     VaultGraphExistingLink     = { fg = p.graph_existing, bold = true },
     VaultGraphUnresolvedLink   = { fg = p.graph_unresolved, italic = true },
-
-    -- Query
-    VaultQueryBorder           = { fg = p.query_border },
-    VaultQueryHeader           = { link = "@markup.heading" },
-    VaultQueryValue            = { link = "Normal" },
-    VaultQueryNull             = { link = "Comment" },
-    VaultQueryError            = { link = "DiagnosticError" },
-    VaultQueryTaskDone         = { link = "Comment" },
-    VaultQueryTaskOpen         = { link = "Normal" },
-    VaultQueryGroupHeader      = { link = "Title" },
-    VaultQueryLink             = { fg = p.query_link, bold = true },
 
     -- Sidebar
     VaultSidebarTabActive      = { fg = p.sidebar_tab_active, bold = true },

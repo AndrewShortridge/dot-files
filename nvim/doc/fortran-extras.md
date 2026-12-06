@@ -1,10 +1,11 @@
 # fortran-extras diagnostic rules
 
-The in-process Fortran language server (`lua/andrew/fortran/lsp.lua`) publishes two
-diagnostics of its own. Both report mistakes that **no compiler on this machine
-reports** — that is the entire rule for admitting one. Anything gfortran can already
-see arrives through `andrew.fortran.diag` and the linter, and a second opinion on it
-would be noise.
+The in-process Fortran language server (`lua/andrew/fortran/lsp.lua`) publishes
+diagnostics of its own. Each reports something **no compiler or linter on this machine
+reports** (gfortran, fortitude) — that is the entire rule for admitting one. Anything
+gfortran can already see arrives through `andrew.fortran.diag` and the linter, and a
+second opinion on it would be noise. The first two catch silent bugs; the rest are the
+style-guide rules nothing else checks (see `~/fortran-style-research/README.md`).
 
 Each diagnostic carries `source = "fortran-extras"`, the bare rule name in `code`, and a
 `codeDescription.href` pointing at the matching section below. Virtual text shows the
@@ -106,22 +107,33 @@ prose. In that binding `ierror` is a **mandatory** final dummy on every routine.
 `mpi_f08` binding makes it OPTIONAL and spells the handles as derived types; each
 registry entry records that in its `binding_note`.
 
-**Which binding you are judged by.** The buffer's own, not the project's — one tree
-routinely holds `use mpi_f08` and `include 'mpif.h'` files side by side. A `use mpi_f08`
-line anywhere in the buffer (in any case, with or without `::`, with or without a
-trailing `, only: …`) makes the trailing `ierror` **optional**, so
+**Which binding you are judged by.** The one in scope at the call — not the project's,
+and not the file's: one tree routinely holds `use mpi_f08` and `include 'mpif.h'` files
+side by side, and one file a `use mpi` module beside an `include 'mpif.h'` subroutine. A
+`use` line (in any case, with or without `::`, with or without a trailing `, only: …`)
+binds its program unit and every procedure that unit `contains`, not its siblings.
 
-```fortran
-use mpi_f08
-call MPI_Comm_rank(MPI_COMM_WORLD, rank)   ! correct — no diagnostic
-```
+* **No MPI module in scope** (`include 'mpif.h'`, or nothing): the F77 binding. Nothing
+  else checks the count, so a short call is an Error.
+* **`use mpi`**: the module gives every routine an explicit interface, so gfortran
+  reports a short call itself ("Missing actual argument for argument 'ierror'"; Open
+  MPI's module covers the choice-buffer routines such as `MPI_Send` too). This rule
+  stays silent rather than report the same call twice.
+* **`use mpi_f08`**: the trailing `ierror` is **optional**, so
 
-is silent, while the same call under `use mpi`, `include 'mpif.h'` or no binding at all
-is an Error. The message always names the binding it judged by — *expects 3 arguments in
-the `mpi` binding* versus *expects 2 or 3 arguments in the `mpi_f08` binding* — so the
-report says which standard section applies. A buffer carrying both modules is read
-permissively as `mpi_f08`. Neither the **Add the missing `ierror` argument** nor the
-**Add `include 'mpif.h'`** quickfix is offered in an `mpi_f08` buffer.
+  ```fortran
+  use mpi_f08
+  call MPI_Comm_rank(MPI_COMM_WORLD, rank)   ! correct — no diagnostic
+  ```
+
+  is silent, and only a call missing a mandatory argument (`rank`) is reported.
+
+The message always names the binding it judged by — *expects 3 arguments in the `mpi`
+binding* (the F77 binding uses the `mpi` module's counts) versus *expects 2 or 3
+arguments in the `mpi_f08` binding* — so the report says which standard section applies.
+A unit with both modules in scope is read permissively as `mpi_f08`. The **Add the
+missing `ierror` argument** quickfix is offered only under the F77 binding, and **Add
+`include 'mpif.h'`** never in a buffer that already uses an MPI module.
 
 **What never fires it.**
 
@@ -148,6 +160,97 @@ the project and the rule stands down.
 
 ---
 
+## ompDefaultNone
+
+Severity **Warning**.
+
+**What fires it.** A `parallel` construct — `!$omp parallel`, `parallel do`,
+`parallel sections`, `parallel workshare`, `target teams distribute parallel do`, … —
+without a `default(none)` clause. The clauses are read across the directive's
+continuation lines (`!$omp parallel do &` / `!$omp& default(none) …`, and fixed-form
+`c$omp+`), and a trailing comment is ignored. `end parallel …`, worksharing directives
+inside a region (`!$omp do`) and other vendors' sentinels (`!$acc parallel`) never fire it.
+
+**Why it matters.** Without the clause every variable the directive does not list is
+**shared** between the threads — including a local that was initialised in its
+declaration and so has implicit `save` (Robey & Zamora, *Parallel and High Performance
+Computing* §7.5). `default(none)` makes the compiler demand a sharing attribute for every
+variable. CP2K makes it mandatory; Clerman & Spector, *Modern Fortran: Style and Usage*,
+rule 162: "Use `default(none)` for all parallel regions."
+
+**How to fix it.** Add `default(none)` and list every variable the region uses in
+`private(…)`, `shared(…)`, `firstprivate(…)` or `reduction(…)`; the compiler (with
+`-fopenmp`) then reports any you missed.
+
+---
+
+## ompCriticalUnnamed
+
+Severity **Warning**.
+
+**What fires it.** `!$omp critical` with no name. `!$omp critical (name)` and
+`!$omp critical(name)` are fine; `end critical` never fires it.
+
+**Why it matters.** All unnamed critical sections in a program share **one** lock, so two
+unrelated sections block each other. CP2K: "Each CRITICAL section should receive a unique
+name."
+
+**How to fix it.** `!$omp critical (update_forces)` … `!$omp end critical (update_forces)`.
+
+---
+
+## moduleFileName
+
+Severity **Warning**.
+
+**What fires it.** A file that defines modules or a program, none of which is named after
+the file (case-insensitively, extension ignored): `module physics` in `phys.f90`. The
+report sits on the first unit. Submodules are left out, and a file with several modules
+needs only one of them to match — fortitude's `S211` reports the extra modules.
+
+**Why it matters.** "One module per file, file named after it" is the one naming rule
+every style guide shares (fortran-lang, stdlib, CP2K, DL_POLY, CESM, ESMF, Clerman &
+Spector rule 121): build tools and readers find a module from its name alone.
+
+**How to fix it.** Rename the file (or the module).
+
+---
+
+## moduleNaming, typeNaming, kindNaming
+
+Severity **Warning**. On with this config's convention (`andrew.fortran.NAMING`, the
+same table Helix passes in the server's `config`); see `vim.g.fortran_naming` below.
+
+**What fires them.** A module, a derived type, or a kind parameter whose lowercased name
+matches none of the configured Lua patterns. Kind parameters are the `integer, parameter`
+constants given `selected_real_kind(…)`, `selected_int_kind(…)`, `kind(…)` or an
+`iso_fortran_env` constant (`real64`), and the local name of a renamed import,
+`use iso_fortran_env, only: dp => real64`. `nmax = 10` on the same line is not a kind.
+
+**Why.** Style guides disagree on the convention (`_mod`, `_m` or a `mod_` prefix;
+`_t`, `_type` or no suffix; `dp`, `wp` or `real64`), and all of them say the same thing
+about it: pick one and keep to it. No compiler or linter checks names, so this does.
+
+---
+
+## mpiReservedName
+
+Severity **Warning**.
+
+**What fires it.** A name the file defines — a variable, procedure, module, type or
+interface — that begins with `MPI_` or `PMPI_` (any case). Names imported with
+`use mpi, only: …` are not definitions, and an interface block restating one of MPI's
+own routines (`subroutine MPI_Barrier(comm, ierror)`) is not reported. A dummy argument
+is reported once, at its declaration.
+
+**Why it matters.** The MPI standard reserves both prefixes for the library: a name of
+your own may collide with a routine or constant of a later MPI version (ABINIT: "This
+prefix has been reserved by the MPI specifications for future additions").
+
+**How to fix it.** Rename it; CP2K's wrappers use `mp_`.
+
+---
+
 ## Related
 
 * **Add `include 'mpif.h'`** — offered whenever the buffer references an `MPI_*` name and
@@ -161,7 +264,7 @@ the project and the rule stands down.
 
 ## Settings
 
-All three are plain global variables: set them in your config, or per project in a
+All of them are plain global variables: set them in your config, or per project in a
 `.nvim.lua`. None of them is read at startup — each is consulted on the request it
 affects, so a change takes effect on the next hover, save or `:edit`.
 
@@ -195,6 +298,26 @@ list one dummy per line, indented four spaces, and only when there is **more tha
 dummy — so a 0- or 1-argument routine stays on a single line either way. `compact` joins
 them with `, ` on one line, which is what a narrow signature-help window wants. Any value
 other than the exact string `"compact"` is read as `"formatted"`.
+
+### `vim.g.fortran_naming`
+
+The naming convention for `moduleNaming`, `typeNaming` and `kindNaming`. Each field is a
+list of Lua patterns, matched against the lowercased name; a name passes when it matches
+any of them, and a field left out is not checked. `andrew.fortran.setup()` sets it to the
+convention below when you have not set it first; `false` turns the three rules off, and
+so does leaving it unset when the module runs outside this config:
+
+```lua
+vim.g.fortran_naming = {
+  module = { "_mod$" },                  -- eos_mod
+  type = { "_t$" },                      -- eos_table_t
+  kind = { "^[sdq]p$", "^i[1248]$" },    -- sp dp qp, i1 i2 i4 i8
+}
+```
+
+The stdio host (Helix) has no `vim.g`; it takes the same table from the editor's
+`initializationOptions.naming`, which wins over the global when both are present.
+`tests/lsp_server_config_spec.lua` fails when the two tables differ.
 
 ---
 

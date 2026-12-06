@@ -1,0 +1,195 @@
+# OneDarkPro for Helix: the colours and styles nvim shows with onedarkpro.nvim's
+# `onedark` theme and the overrides in ~/.config/nvim/lua/andrew/plugins/colorscheme.lua.
+# Every value was read from nvim's resolved highlight groups (nvim_get_hl).
+#
+# Fonts: Helix draws through the terminal, so a style's font is kitty's. `italic`
+# renders in VictorMono Nerd Font (kitty.conf `italic_font`), `bold` in
+# JetBrainsMono Nerd Font Bold, exactly as in nvim. Same split as nvim's `styles`:
+# keywords, conditionals and parameters italic; functions and methods bold;
+# comments upright.
+#
+# Use: `theme = "onedarkpro"` in ~/.config/helix/config.toml, or `:theme onedarkpro`.
+
+# --- Syntax -----------------------------------------------------------------
+
+"attribute" = "purple"
+"comment" = "comment"
+"comment.block.documentation" = "comment"
+
+"constant" = "orange"
+"constant.builtin" = "purple"
+"constant.builtin.boolean" = "orange"
+"constant.numeric" = "orange"
+"constant.character" = "green"
+"constant.character.escape" = "cyan"
+
+"constructor" = "yellow"
+
+"function" = { fg = "blue", modifiers = ["bold"] }
+"function.method" = { fg = "blue", modifiers = ["bold"] }
+"function.builtin" = "yellow"
+"function.builtin.statement" = { fg = "yellow", modifiers = ["italic"] }  # Fortran `result(y)`: a keyword written like a call
+"function.macro" = "blue"
+"function.special" = "blue"
+
+# `styles.keywords` / `styles.conditionals` = italic; `@keyword.operator` is
+# linked to `@keyword` in the nvim config, so it is italic purple too.
+"keyword" = { fg = "purple", modifiers = ["italic"] }
+# `styles.functions` = bold reaches `@keyword.function` (Rust `fn`, Go `func`).
+# Python, Lua and Fortran style theirs as plain keywords (italic) in nvim; their
+# query overrides in ~/.config/helix/query-overrides/ capture them as `keyword`.
+"keyword.function" = { fg = "purple", modifiers = ["bold"] }
+
+"label" = "purple"
+"namespace" = "yellow"
+"operator" = "cyan"
+
+"punctuation" = "fg"
+"punctuation.bracket" = "purple"
+"punctuation.delimiter" = "fg"
+"punctuation.special" = "fg"
+
+"special" = "blue"
+
+"string" = "green"
+"string.regexp" = "blue"
+"string.special" = "blue"
+"string.special.path" = "blue"
+"string.special.symbol" = "red"
+"string.special.url" = { fg = "blue", modifiers = ["italic", "underlined"] }
+
+"tag" = "red"
+"tag.builtin" = "blue"
+
+"type" = "yellow"
+"type.builtin" = "yellow"
+"type.enum.variant" = "cyan"
+
+"variable" = "red"
+"variable.builtin" = "yellow"
+"variable.parameter" = { fg = "red", modifiers = ["italic"] }
+"variable.other.member" = "red"
+
+# --- Markup (onedarkpro's markdown overrides) -------------------------------
+
+"markup.heading" = { fg = "red", modifiers = ["bold"] }
+"markup.bold" = { fg = "orange", modifiers = ["bold"] }
+"markup.italic" = { fg = "purple", modifiers = ["italic"] }
+"markup.strikethrough" = { modifiers = ["crossed_out"] }
+"markup.list" = "yellow"
+"markup.list.checked" = "purple"
+"markup.list.unchecked" = "fg"
+"markup.quote" = "comment"
+"markup.link.url" = { fg = "purple", modifiers = ["underlined"] }
+"markup.link.label" = "blue"
+"markup.link.text" = "blue"
+"markup.raw" = "green"
+
+# --- Diff and git gutter (gitsigns colours) ----------------------------------
+
+"diff.plus" = "green"
+"diff.minus" = "red"
+"diff.delta" = "yellow"
+"diff.plus.gutter" = "git-add"
+"diff.minus.gutter" = "git-delete"
+"diff.delta.gutter" = "git-change"
+
+# --- Diagnostics ------------------------------------------------------------
+
+"diagnostic.error".underline = { color = "red", style = "curl" }
+"diagnostic.warning".underline = { color = "yellow", style = "curl" }
+"diagnostic.info".underline = { color = "blue", style = "curl" }
+"diagnostic.hint".underline = { color = "cyan", style = "curl" }
+"diagnostic.unnecessary" = "comment"
+"diagnostic.deprecated" = { modifiers = ["crossed_out"] }
+"error" = "red"
+"warning" = "yellow"
+"info" = "blue"
+"hint" = "cyan"
+
+# --- UI ---------------------------------------------------------------------
+
+"ui.background" = { bg = "bg" }
+"ui.text" = "fg"
+"ui.text.focus" = { fg = "fg", bg = "pmenu-sel", modifiers = ["bold"] }
+"ui.text.directory" = "blue"
+"ui.text.inactive" = "comment"
+
+# kitty.conf: `cursor #61afef`, `cursor_text_color #282c34`.
+"ui.cursor" = { fg = "bg-dark", bg = "fg" }
+"ui.cursor.primary" = { fg = "bg-dark", bg = "blue" }
+"ui.cursor.match" = { fg = "cyan", modifiers = ["bold"] }
+
+"ui.selection" = { bg = "selection" }
+"ui.selection.primary" = { bg = "selection" }
+"ui.cursorline.primary" = { bg = "cursorline" }
+"ui.cursorcolumn.primary" = { bg = "cursorline" }
+"ui.highlight" = { bg = "cursorline" }
+
+"ui.gutter" = { bg = "bg-dark" }
+"ui.linenr" = "line-number"
+"ui.linenr.selected" = "purple"
+
+# lualine: mode block on `bg-dark`, inactive windows dimmer.
+"ui.statusline" = { fg = "fg", bg = "bg-dark" }
+"ui.statusline.inactive" = { fg = "gray", bg = "bg-inactive" }
+"ui.statusline.normal" = { fg = "bg-dark", bg = "blue", modifiers = ["bold"] }
+"ui.statusline.insert" = { fg = "bg-dark", bg = "green", modifiers = ["bold"] }
+"ui.statusline.select" = { fg = "bg-dark", bg = "purple", modifiers = ["bold"] }
+
+"ui.bufferline" = { fg = "comment", bg = "bg-dark" }
+"ui.bufferline.active" = { fg = "bg-dark", bg = "purple" }
+"ui.bufferline.background" = { bg = "bg" }
+
+"ui.window" = "gray"
+"ui.popup" = { bg = "float-bg" }
+"ui.popup.info" = { fg = "fg", bg = "float-bg" }
+"ui.help" = { fg = "fg", bg = "float-bg" }
+"ui.menu" = { fg = "fg", bg = "pmenu" }
+"ui.menu.selected" = { bg = "pmenu-sel", modifiers = ["bold"] }
+"ui.menu.scroll" = { fg = "pmenu-thumb", bg = "pmenu-sel" }
+"ui.picker.header" = { modifiers = ["bold"] }
+
+"ui.virtual.whitespace" = "gray"
+"ui.virtual.indent-guide" = "indentline"
+"ui.virtual.ruler" = { bg = "cursorline" }
+"ui.virtual.wrap" = "gray"
+"ui.virtual.inlay-hint" = "inlay-hint"
+"ui.virtual.jump-label" = { fg = "bg-dark", bg = "yellow", modifiers = ["bold"] }
+
+"ui.debug.breakpoint" = "red"
+"ui.debug.active" = "yellow"
+"tabstop" = { bg = "selection" }
+
+[palette]
+# onedarkpro `onedark` palette
+fg = "#abb2bf"
+red = "#e06c75"
+orange = "#d19a66"
+yellow = "#e5c07b"
+green = "#98c379"
+cyan = "#56b6c2"
+blue = "#61afef"
+purple = "#c678dd"
+gray = "#5c6370"
+comment = "#7f848e"
+
+# Backgrounds: `Normal` is overridden to #1e222a in colorscheme.lua; the gutter,
+# statusline and tabline keep onedarkpro's #282c34.
+bg = "#1e222a"
+bg-dark = "#282c34"
+bg-inactive = "#1f2329"
+float-bg = "#17191d"
+
+# Generated onedarkpro colours
+cursorline = "#2d313b"
+selection = "#414858"
+line-number = "#495162"
+indentline = "#3b4048"
+inlay-hint = "#4c525c"
+pmenu = "#21252b"
+pmenu-sel = "#2f333d"
+pmenu-thumb = "#333842"
+git-add = "#405f2b"
+git-change = "#a67821"
+git-delete = "#7f1b22"

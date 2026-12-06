@@ -166,58 +166,6 @@ function M.parse_tag_filter(value)
   return includes, excludes
 end
 
---- Return true if a task passes all filter predicates.
---- Shared by task_kanban.lua and task_timeline.lua.
----@param task table  vault index task entry (text, priority, due, tags, ...)
----@param opts table|nil  { priority_max?, due_before?, due_after?, text_pattern?, project? }
----@return boolean
-function M.passes_task_filter(task, opts)
-  if not opts then return true end
-
-  if opts.priority_max and task.priority then
-    local p = tonumber(task.priority)
-    if p and p > opts.priority_max then return false end
-  end
-
-  if opts.due_before then
-    if not task.due or task.due > opts.due_before then return false end
-  end
-
-  if opts.due_after then
-    if not task.due or task.due < opts.due_after then return false end
-  end
-
-  if opts.text_pattern and opts.text_pattern ~= "" then
-    -- Cache lowered pattern on opts to avoid re-lowering per task
-    if not opts._text_pattern_lower then
-      opts._text_pattern_lower = opts.text_pattern:lower()
-    end
-    if not (task.text_lower or ""):find(opts._text_pattern_lower, 1, true) then
-      return false
-    end
-  end
-
-  if opts.project then
-    -- Cache lowered project on opts to avoid re-lowering per task
-    if not opts._project_lower then
-      opts._project_lower = opts.project:lower()
-    end
-    local proj = opts._project_lower
-    local found = false
-    if task.tags_lower then
-      for tag_lower in pairs(task.tags_lower) do
-        if tag_lower:find(proj, 1, true) then
-          found = true
-          break
-        end
-      end
-    end
-    if not found then return false end
-  end
-
-  return true
-end
-
 --- Initialize BFS traversal context: resolve center path and create memoized resolver.
 --- Shared bootstrap for graph_filter/traversal.lua and search_filter/graph_traversal.lua.
 ---@param idx table VaultIndex
@@ -246,20 +194,6 @@ function M.is_cache_gen_valid(cached, gen, gen_field)
   if gen <= 0 then return false end
   gen_field = gen_field or "gen"
   return cached[gen_field] == gen
-end
-
---- Build a deterministic string key from filter_opts for cache comparison.
---- Shared by task_kanban.lua and task_timeline.lua.
----@param filter_opts table|nil
----@return string
-function M.filter_cache_key(filter_opts)
-  if not filter_opts or next(filter_opts) == nil then return "" end
-  local parts = {}
-  for k, v in pairs(filter_opts) do
-    parts[#parts + 1] = k .. "=" .. tostring(v)
-  end
-  table.sort(parts)
-  return table.concat(parts, "|")
 end
 
 --- Build a row lookup table from a list of position entries.

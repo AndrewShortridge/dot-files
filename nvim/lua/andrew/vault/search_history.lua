@@ -9,6 +9,9 @@ local config = require("andrew.vault.config")
 local frecency = require("andrew.vault.frecency")
 local notify = require("andrew.vault.notify")
 local fzf_look = require("andrew.utils.fzf_look")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
 
 local M = {}
 
@@ -97,61 +100,94 @@ function M.ranked()
   return scored
 end
 
+--- Glyph of a history entry's search type: advanced queries apart from greps.
+---@param search_type string|nil "advanced"|"grep"|"type"
+---@return string
+function M.type_icon(search_type)
+  return search_type == "advanced" and rows.ICONS.search_advanced or rows.ICONS.search
+end
+
 --- Open fzf picker with search history sorted by frecency.
 --- Selecting an entry re-executes the query.
 function M.pick()
+  local started = speed.start()
   local ranked = M.ranked()
   if #ranked == 0 then
     notify.no_search_history()
     return
   end
 
-  local entries = {}
-  local lookup = {}
-  for _, item in ipairs(ranked) do
-    local prefix = item.type == "advanced" and "[ADV] " or ""
-    local display = prefix .. item.query
-    entries[#entries + 1] = display
-    lookup[display] = item
+  --- The picker rows of `ranked`, keyed by their index in it.
+  ---@return string[]
+  local function history_rows()
+    local entries = {} ---@type string[]
+    for index, item in ipairs(ranked) do
+      entries[#entries + 1] = rows.keyed(index, rows.paint("icon", M.type_icon(item.type)) .. " " .. item.query)
+    end
+    return entries
+  end
+  local entries = history_rows()
+
+  -- fzf reads the rows through this, again on every reload: the rows built
+  -- above first, then the history as it is after a ctrl-d.
+  local is_first_load = true
+  ---@param fzf_cb fun(entry?: string)
+  local function contents(fzf_cb)
+    if not is_first_load then
+      ranked = M.ranked()
+      entries = history_rows()
+    end
+    is_first_load = false
+    for _, entry in ipairs(entries) do
+      fzf_cb(entry)
+    end
+    fzf_cb()
+  end
+
+  --- The history entry a picked row stands for.
+  ---@param selected string[]|nil
+  ---@return {query: string, score: number, type?: string}|nil
+  local function selected_item(selected)
+    local key = rows.key_of(selected and selected[1])
+    return key and ranked[tonumber(key)] or nil
   end
 
   local fzf = require("fzf-lua")
-  fzf.fzf_exec(entries, fzf_look.titled("Search history", {
+  fzf.fzf_exec(contents, header.apply(fzf_look.titled("Search history", {
     actions = {
-      ["default"] = function(selected)
-        if not selected or #selected == 0 then return end
-        local item = lookup[selected[1]]
+      ["default"] = header.action(function(selected)
+        local item = selected_item(selected)
         if not item then return end
         vim.schedule(function()
+          local search = require("andrew.vault.search")
           if item.type == "advanced" then
-            require("andrew.vault.search").execute_advanced_query(item.query)
+            search.execute_advanced_query(item.query)
           else
             -- Re-execute as live grep with the query pre-filled. `hidden`
             -- as in search.lua's M.search(), which this repeats.
-            local fzf2 = require("fzf-lua")
-            fzf2.live_grep(
+            require("fzf-lua").live_grep(search.builtin_picker_opts("live_grep",
               engine.vault_search_fzf_opts("Vault search", {
                 search = item.query,
                 hidden = false,
               })
-            )
+            ))
           end
         end)
-      end,
-      -- ctrl-d: delete selected history entry
-      ["ctrl-d"] = function(selected)
-        if not selected or #selected == 0 then return end
-        local item = lookup[selected[1]]
+      end, "run"),
+      -- Deletes the entry, then reloads the list without it; the picker
+      -- stays open.
+      ["ctrl-d"] = header.action(function(selected)
+        local item = selected_item(selected)
         if item then
           M.delete(item.query)
           notify.info("deleted from history: " .. item.query)
         end
-      end,
+      end, "delete", { destructive = true, reload = true }),
     },
-    fzf_opts = {
+    fzf_opts = speed.fzf_opts(speed.since(started), nil, rows.keyed_fzf_opts({
       ["--no-sort"] = "",  -- preserve frecency order
-    },
-  }))
+    })),
+  })))
 end
 
 --- Delete a query from history.

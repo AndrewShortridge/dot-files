@@ -1,11 +1,26 @@
 -- =============================================================================
--- JSON formatter: one JSON value as indented lines, trimmed where it is long
+-- JSON formatter: one JSON value as indented lines, and a line as its spans
 -- =============================================================================
--- Re-indents JSON TEXT. The value is never decoded, so what is shown is what
--- the file holds byte for byte: the keys in their order, `1.2e-3` and a
--- 20-digit integer as written. (Decoding into a Lua table loses the order of
--- the keys and rounds large integers; `jq` keeps the order but rewrites
--- numbers.)
+-- Two operations. `format` gives the lines of one value, trimmed where it is
+-- long; `spans` classifies one line `format` produced into spans, the parts
+-- of it worth colouring, each a start column, an end column and a kind.
+-- The kinds are a closed list, `TOKEN_KINDS`: key, string, number, literal
+-- and trimmed.
+-- Columns are byte offsets counted from 0, the end exclusive, which is what
+-- Neovim's highlight calls take. `spans` works from the line's text alone and
+-- relies on the shapes `format` produces; it is not a JSON tokeniser. A line
+-- of any other shape never makes `spans` raise: its spans are still ones a
+-- caller can apply as they are, each inside the line, not empty and after
+-- the one before, though which they are is not promised. A bare word where
+-- a value goes gets a span only when it is one JSON can write there, a
+-- number or exactly `true`, `false` or `null`, so a line such as
+-- `hello world` has none.
+--
+-- `format` re-indents JSON TEXT. The value is never decoded, so what is
+-- shown is what the file holds byte for byte: the keys in their order,
+-- `1.2e-3` and a 20-digit integer as written. (Decoding into a Lua table
+-- loses the order of the keys and rounds large integers; `jq` keeps the
+-- order but rewrites numbers.)
 --
 -- Trimming is one rule for every value, with no size at which the output
 -- starts behaving differently: an array shows its first `array_items` items,
@@ -23,9 +38,10 @@
 -- path inside a worker thread, which has its own Lua state. Keep it to the Lua
 -- standard library.
 --
--- The input is expected to be valid JSON; the caller checks. Text that is not
--- comes out re-indented as far as it can be read and never raises. No line
--- returned holds a line break, so the lines can be buffer lines directly.
+-- The text `format` is given is expected to be valid JSON; the caller checks.
+-- Text that is not comes out re-indented as far as it can be read and never
+-- raises. No line returned holds a line break, so the lines can be buffer
+-- lines directly.
 -- Pinned by tests/jsonl_json_formatter_spec.lua.
 
 local M = {}
@@ -36,7 +52,7 @@ local M = {}
 
 ---@alias JsonTokenKind "key"|"string"|"number"|"literal"|"trimmed"
 
----@class JsonSpan a run of one line that is one kind of token
+---@class JsonSpan a part of one line worth colouring: a start column, an end column and a kind
 ---@field start_column integer first byte, counted from 0
 ---@field end_column integer byte after the last, counted from 0
 ---@field kind JsonTokenKind
@@ -44,14 +60,28 @@ local M = {}
 ---@type JsonTrimLimits
 M.DEFAULT_LIMITS = { array_items = 20, string_characters = 2000 }
 
+--- Every kind a span can have, each once. The list is closed: `spans`
+--- returns no span of a kind not in it, so a caller mapping kinds to colours
+--- can check against it that none goes uncoloured. Punctuation and
+--- whitespace have no kind.
+---@type JsonTokenKind[]
+M.TOKEN_KINDS = { "key", "string", "number", "literal", "trimmed" }
+
 local INDENT_UNIT = "  "
 --- What every marker starts with. A formatted line holds it outside a string
 --- only where something was left out.
 local TRIM_MARK = "…"
+--- Where the second of two markers on a line starts: two spaces after the
+--- first, then its `…`. Only a line whose key and string value were both cut
+--- has two, the key's first.
+local NEXT_MARKER = INDENT_UNIT .. TRIM_MARK
 
 local QUOTE, COMMA, COLON, BACKSLASH = 34, 44, 58, 92
 local OPEN_ARRAY, CLOSE_ARRAY, OPEN_OBJECT, CLOSE_OBJECT = 91, 93, 123, 125
-local LOWERCASE_F, LOWERCASE_N, LOWERCASE_T, LOWERCASE_U = 102, 110, 116, 117
+local LOWERCASE_U = 117
+--- The three words JSON writes as they are, each anchored to where a word
+--- starts.
+local LITERAL_PATTERNS = { "^true", "^false", "^null" }
 
 --- Every byte that ends a scalar or changes the structure.
 local STRUCTURAL_PATTERN = '[%[%]{},:"]'
@@ -304,10 +334,42 @@ function M.format(text, limits)
   return lines, trimmed_places
 end
 
---- The tokens of one line `format` produced, for colouring it. Works on the
---- line alone, so only the lines on screen ever need it.
+--- The kind of the word from `first` to `last` of a line: number when it is
+--- a number as JSON writes one (an optional minus, digits, an optional
+--- fraction, an optional exponent), literal when it is exactly `true`,
+--- `false` or `null`, nil for any other word. Every check is a find anchored
+--- in the line itself, so no piece of the line is copied, however long the
+--- word.
 ---@param line string
----@return JsonSpan[]
+---@param first integer first byte of the word
+---@param last integer last byte of the word
+---@return JsonTokenKind? kind
+local function word_kind(line, first, last)
+  local _, number_last = line:find("^%-?%d+", first)
+  if number_last then
+    local _, fraction_last = line:find("^%.%d+", number_last + 1)
+    number_last = fraction_last or number_last
+    local _, exponent_last = line:find("^[eE][+-]?%d+", number_last + 1)
+    number_last = exponent_last or number_last
+    return number_last == last and "number" or nil
+  end
+  for _, literal_pattern in ipairs(LITERAL_PATTERNS) do
+    local _, literal_last = line:find(literal_pattern, first)
+    if literal_last == last then
+      return "literal"
+    end
+  end
+  return nil
+end
+
+--- The spans of one line `format` produced, the parts of it worth colouring,
+--- in the order they occur on the line. Works on the line alone, so only the
+--- lines on screen ever need it. Any other line, of whatever shape, gets
+--- spans that are each inside it, not empty, of a listed kind and after the
+--- one before; classifying it never raises, and a word on it that is not a
+--- number, `true`, `false` or `null` gets no span.
+---@param line string a line as `format` returns it, or any other text
+---@return JsonSpan[] spans in the order they occur on the line
 function M.spans(line)
   ---@type JsonSpan[]
   local spans = {}
@@ -340,21 +402,38 @@ function M.spans(line)
     end
   end
 
+  -- What follows the key, or starts the line, is a value: a string, or a
+  -- word up to a comma or a space, which is a span only when it is a number
+  -- or a literal (`word_kind`). A comma there is the line's punctuation, as
+  -- a bracket or a brace is, and opens no span: taken for a word, it would
+  -- give a span that ends where it starts.
   local byte = line:byte(position)
   local value_end = position
   if byte == QUOTE then
     value_end = string_end(line, position)
     add(position, value_end, "string")
-  elseif byte ~= OPEN_ARRAY and byte ~= CLOSE_ARRAY and byte ~= OPEN_OBJECT and byte ~= CLOSE_OBJECT then
+  elseif
+    byte ~= COMMA
+    and byte ~= OPEN_ARRAY
+    and byte ~= CLOSE_ARRAY
+    and byte ~= OPEN_OBJECT
+    and byte ~= CLOSE_OBJECT
+  then
     value_end = (line:find("[,%s]", position) or #line + 1) - 1
-    local is_literal = byte == LOWERCASE_T or byte == LOWERCASE_F or byte == LOWERCASE_N
-    add(position, value_end, is_literal and "literal" or "number")
+    local kind = word_kind(line, position, value_end)
+    if kind then
+      add(position, value_end, kind)
+    end
   end
 
-  -- A marker after a value: the rest of a string.
+  -- The markers after a value, one span each: the rest of a cut key, of a
+  -- cut string, or of both, the key's first. Each ends before the two spaces
+  -- that start the next, the last at the end of the line.
   local marker_at = line:find(TRIM_MARK, value_end + 1, true)
-  if marker_at then
-    add(marker_at, #line, "trimmed")
+  while marker_at do
+    local next_marker_at = line:find(NEXT_MARKER, marker_at + #TRIM_MARK, true)
+    add(marker_at, next_marker_at and next_marker_at - 1 or #line, "trimmed")
+    marker_at = next_marker_at and next_marker_at + #INDENT_UNIT
   end
   return spans
 end

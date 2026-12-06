@@ -1,0 +1,8 @@
+# User-level ruff configuration: the default for Python files in a project
+# with no ruff config of its own (a pyproject.toml [tool.ruff], ruff.toml or
+# .ruff.toml wins). Read by `ruff format` in Helix and in nvim (conform), and
+# by the ruff language server.
+# Run: ruff format FILE   (`ruff check --show-settings FILE` shows what applies)
+
+# Indent with 2 spaces instead of PEP 8's 4.
+indent-width = 2

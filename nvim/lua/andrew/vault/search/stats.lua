@@ -1,6 +1,7 @@
 local config = require("andrew.vault.config")
 local filter_utils = require("andrew.vault.filter_utils")
 local notify = require("andrew.vault.notify")
+local rows = require("andrew.vault.picker_rows")
 
 local M = {}
 
@@ -43,20 +44,37 @@ function M.count_matches(entries, group_mode)
   return count
 end
 
---- Format a stats summary string for search results.
+--- "N matches in M files" for a result set.
 ---@param entries string[]
 ---@param group_mode? string
----@param elapsed_ms number
 ---@return string
-function M.format_stats(entries, group_mode, elapsed_ms)
+function M.format_counts(entries, group_mode)
   local file_count = M.count_unique_files(entries, group_mode)
   local match_count = M.count_matches(entries, group_mode)
   return string.format(
-    "%d match%s in %d file%s (%dms)",
+    "%d match%s in %d file%s",
     match_count, match_count == 1 and "" or "es",
-    file_count, file_count == 1 and "" or "s",
-    elapsed_ms
+    file_count, file_count == 1 and "" or "s"
   )
+end
+
+--- The advanced search pickers' summary on fzf's info line (picker_speed.lua
+--- adds the time after it): format_counts(), then a warning when the results
+--- were truncated. Nil when there are no results or
+--- `config.search.show_stats` is off.
+---@param entries string[]
+---@param group_mode? string
+---@param limit_reached? boolean
+---@return string|nil
+function M.summary(entries, group_mode, limit_reached)
+  if config.search.show_stats == false or #entries == 0 then
+    return nil
+  end
+  local text = M.format_counts(entries, group_mode)
+  if limit_reached then
+    text = text .. "  " .. rows.paint("warn", rows.ICONS.warn .. " results truncated")
+  end
+  return text
 end
 
 --- Build the full list of known field names for suggestion/correction.

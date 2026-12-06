@@ -1,6 +1,6 @@
 -- Fortran custom features module
 -- Provides syntax highlighting and hover documentation for custom keywords,
--- symbol/call-site pickers, and the procedure-name capitalization rule.
+-- symbol/call-site pickers, and the lowercase name rule (andrew.fortran.case).
 local M = {}
 
 local FT_PATTERN = { "fortran", "fortran_fixed", "fortran_free", "f90", "f95" }
@@ -107,11 +107,29 @@ local function bind_symbol_keys(buf)
   })
 end
 
+-- The naming convention the in-process server checks (moduleNaming,
+-- typeNaming, kindNaming in andrew.fortran.lsp_diagnostics): Lua patterns a
+-- lowercased name must match. The same table Helix passes it
+-- ([language-server.fortran-extras.config.naming] in
+-- ~/.config/helix/languages.toml; tests/lsp_server_config_spec.lua fails when
+-- they drift): module `x_mod`, type `x_t`, kinds sp/dp/qp and i1..i8.
+M.NAMING = {
+  module = { "_mod$" },
+  type = { "_t$" },
+  kind = { "^[sdq]p$", "^i[1248]$" },
+}
+
 -- ---------------------------------------------------------------------------
 -- Setup
 -- ---------------------------------------------------------------------------
 
 function M.setup()
+  -- A value set before this runs wins: `false` turns the naming rules off,
+  -- a table of your own replaces the convention.
+  if vim.g.fortran_naming == nil then
+    vim.g.fortran_naming = M.NAMING
+  end
+
   local highlight = require("andrew.fortran.highlight")
 
   -- Setup highlight groups once
@@ -141,7 +159,7 @@ function M.setup()
     end,
   })
 
-  -- Capitalization rule: re-check on read and on write. Scheduled off the
+  -- Lowercase name rule: re-check on read and on write. Scheduled off the
   -- event -- the check shells out to ripgrep for the project's defined
   -- procedures, and that has no business happening during buffer setup.
   vim.api.nvim_create_autocmd({ "BufReadPost", "BufWritePost" }, {
@@ -193,13 +211,13 @@ function M.setup_commands()
       case.check_workspace(function(count, files)
         vim.notify(count == 0
           and string.format("Fortran case: %d file(s) clean", files)
-          or string.format("Fortran case: %d name(s) to capitalize in %d file(s)", count, files))
+          or string.format("Fortran case: %d name(s) to lowercase in %d file(s)", count, files))
       end)
     else
       case.check(0, function(count)
         vim.notify(count == 0
           and "Fortran case: clean"
-          or string.format("Fortran case: %d name(s) to capitalize", count))
+          or string.format("Fortran case: %d name(s) to lowercase", count))
       end)
     end
   end, {
@@ -207,7 +225,7 @@ function M.setup_commands()
     complete = function()
       return { "workspace" }
     end,
-    desc = "Fortran: check procedure-name capitalization",
+    desc = "Fortran: check the case of procedure, unit and operator names",
   })
 
   command("FortranCaseFix", function(opts)
@@ -217,7 +235,7 @@ function M.setup_commands()
       -- accident, and files not open in a buffer are written straight to disk
       -- with no undo history.
       local answer = vim.fn.confirm(
-        "Uppercase every intrinsic and defined procedure name across the whole project?",
+        "Lowercase every intrinsic, defined procedure, unit name and logical operator across the whole project?",
         "&Yes\n&No", 2, "Question"
       )
       if answer ~= 1 then
@@ -225,11 +243,11 @@ function M.setup_commands()
         return
       end
       case.fix_workspace(function(count, files)
-        vim.notify(string.format("Fortran case: capitalized %d name(s) in %d file(s)", count, files))
+        vim.notify(string.format("Fortran case: lowercased %d name(s) in %d file(s)", count, files))
       end)
     else
       case.fix(0, function(count)
-        vim.notify(string.format("Fortran case: capitalized %d name(s)", count))
+        vim.notify(string.format("Fortran case: lowercased %d name(s)", count))
       end)
     end
   end, {
@@ -237,7 +255,7 @@ function M.setup_commands()
     complete = function()
       return { "workspace" }
     end,
-    desc = "Fortran: uppercase procedure names",
+    desc = "Fortran: lowercase procedure, unit and operator names",
   })
 
   command("FortranHighlightToggle", function()
@@ -248,7 +266,7 @@ function M.setup_commands()
   command("FortranCaseClear", function()
     require("andrew.fortran.case").clear()
     vim.notify("Fortran case: diagnostics cleared")
-  end, { desc = "Fortran: clear capitalization diagnostics" })
+  end, { desc = "Fortran: clear the case-rule diagnostics" })
 
   command("FortranCaseToggle", function()
     local case = require("andrew.fortran.case")
@@ -260,7 +278,7 @@ function M.setup_commands()
       case.clear()
     end
     vim.notify("Fortran case check: " .. (now and "on" or "off"))
-  end, { desc = "Fortran: toggle the capitalization check" })
+  end, { desc = "Fortran: toggle the case check" })
 end
 
 return M

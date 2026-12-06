@@ -1,6 +1,9 @@
 local M = {}
 local config = require("andrew.vault.config")
 local notify = require("andrew.vault.notify")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
 
 ---@class VaultPaletteEntry
 ---@field name string       Display name (command name or keymap description)
@@ -31,24 +34,6 @@ M._category_order = {
   "Meta",
   "Index",
   "Debug",
-}
-
---- Map category names to icon/prefix for display.
-local category_icons = {
-  Search    = "[Search]   ",
-  Navigate  = "[Navigate] ",
-  Edit      = "[Edit]     ",
-  Tasks     = "[Tasks]    ",
-  Graph     = "[Graph]    ",
-  Tags      = "[Tags]     ",
-  Links     = "[Links]    ",
-  Templates = "[Template] ",
-  Embed     = "[Embed]    ",
-  Export    = "[Export]   ",
-  Sidebar   = "[Sidebar]  ",
-  Meta      = "[Meta]     ",
-  Index     = "[Index]    ",
-  Debug     = "[Debug]    ",
 }
 
 --- Register a single palette entry.
@@ -251,23 +236,19 @@ function M._collect_from_nvim()
   return extra
 end
 
---- Format a single entry for fzf display.
+--- One entry's cells: category glyph + name, description, keymap, `:Command`.
+--- The command is muted when a keymap is shown too, so the keymap leads.
 ---@param entry VaultPaletteEntry
----@return string
-local function format_entry(entry)
-  local icon = category_icons[entry.category] or ("[" .. entry.category .. "] ")
-  local keys = ""
-  if entry.keymap then
-    keys = "  " .. entry.keymap
-  end
-  if entry.command then
-    if keys ~= "" then
-      keys = keys .. "  :" .. entry.command
-    else
-      keys = "  :" .. entry.command
-    end
-  end
-  return icon .. entry.desc .. keys
+---@return VaultPickerCell[]
+local function entry_cells(entry)
+  local category_icon = rows.CATEGORY_ICONS[entry.category] or rows.ICONS.command
+  local command = entry.command and (":" .. entry.command) or ""
+  return {
+    { category_icon .. " " .. entry.category, "accent" },
+    { entry.desc, "text" },
+    { entry.keymap or "", "keymap" },
+    { command, entry.keymap and "muted" or "command" },
+  }
 end
 
 --- Build sorted display lines and a parallel lookup table.
@@ -311,17 +292,20 @@ local function build_entries()
     return a.desc < b.desc
   end)
 
-  local lines = {}
-  local entries = {}
-  for _, entry in ipairs(all) do
-    lines[#lines + 1] = format_entry(entry)
-    entries[#entries + 1] = entry
+  local cells = {} ---@type VaultPickerCell[][]
+  for index, entry in ipairs(all) do
+    cells[index] = entry_cells(entry)
   end
-  return lines, entries
+  local lines = {} ---@type string[]
+  for index, display in ipairs(rows.columns(cells)) do
+    lines[index] = rows.keyed(index, display)
+  end
+  return lines, all
 end
 
 --- Open the command palette fzf-lua picker.
 function M.open()
+  local started = speed.start()
   local fzf = require("fzf-lua")
   local lines, entries = build_entries()
 
@@ -330,34 +314,36 @@ function M.open()
     return
   end
 
-  fzf.fzf_exec(lines, require("andrew.utils.fzf_look").titled("Vault Command", {
+  local categories = {} ---@type table<string, boolean>
+  local category_count = 0
+  for _, entry in ipairs(entries) do
+    if not categories[entry.category] then
+      categories[entry.category] = true
+      category_count = category_count + 1
+    end
+  end
+
+  fzf.fzf_exec(lines, header.apply(require("andrew.utils.fzf_look").titled("Vault Command", {
     winopts = {
       height = config.command_palette.height,
       width = config.command_palette.width,
       row = 0.3,
       preview = { hidden = "hidden" },
     },
-    fzf_opts = {
+    fzf_opts = speed.fzf_opts(speed.since(started), "in " .. category_count .. " categories", rows.keyed_fzf_opts({
       ["--no-multi"] = "",
-      ["--header"] = "Vault Command Palette  |  <CR> to execute",
-    },
+    })),
     actions = {
-      ["default"] = function(selected)
-        if not selected or #selected == 0 then return end
-        -- Find matching entry by display line
-        local line = selected[1]
-        for i, l in ipairs(lines) do
-          if l == line then
-            -- Schedule to run after fzf window closes
-            vim.schedule(function()
-              entries[i].action()
-            end)
-            return
-          end
-        end
-      end,
+      ["default"] = header.action(function(selected)
+        local entry = entries[tonumber(rows.key_of(selected and selected[1]))]
+        if not entry then return end
+        -- Schedule to run after fzf window closes
+        vim.schedule(function()
+          entry.action()
+        end)
+      end, "run"),
     },
-  }))
+  })))
 end
 
 --- Register the palette's own keymap and command.

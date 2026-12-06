@@ -16,17 +16,28 @@
 --     source has nowhere to put a lazy document.
 --
 -- An LSP completion has the three fields that fix all of it: `textEdit` says
--- what to INSERT (`PRIVATE($1)`) independently of what to SHOW (`PRIVATE(…)`),
+-- what to INSERT (`private($1)`) independently of what to SHOW (`private(…)`),
 -- `filterText` says what to MATCH (`private`) independently of both, and
 -- `resolveProvider` keeps the prose off the wire until one item is selected.
 -- The request carries the line and the cursor, so the answer can depend on
 -- where the cursor is.
 --
+-- CASE
+--
+-- Inserted text follows the lowercase house style, and the label shows
+-- exactly what is inserted. The registry keeps the OpenMP specification's
+-- upper-case spelling of directives and clauses (`PARALLEL DO`, `PRIVATE`)
+-- for hover and documentation, so those items lowercase it here
+-- (`!$OM|` -> `!$omp parallel do`, the spelling the OpenMP snippets write).
+-- Keywords and omp_lib routines are lowercase in the registry already; MPI
+-- names are library identifiers and keep their canonical spelling
+-- (`MPI_Comm_rank`, `MPI_COMM_WORLD`).
+--
 -- THE CONTEXT RULE
 --
 -- Two contexts, decided from the line alone:
 --
---   half-typed sentinel (`!$OM`) the `$` trigger's window  -> `OMP <DIRECTIVE>`
+--   half-typed sentinel (`!$OM`) the `$` trigger's window  -> `omp <directive>`
 --   directive line (`!$OMP …`)   right after the sentinel -> DIRECTIVES
 --                                after a directive word   -> that directive's CLAUSES
 --   ordinary line                identifier prefix        -> the registry
@@ -323,7 +334,7 @@ end
 --- the typed prefix is empty so the answer was zero items, and at `!$OM` the
 --- sentinel was blanked by `code_view` and `om` completed as ordinary code --
 --- 168 `omp_lib` runtime routines, every one of them illegal on a directive
---- line. Inside the window the only legal continuation is `OMP ` plus a
+--- line. Inside the window the only legal continuation is `omp ` plus a
 --- directive name, so that is the whole list.
 ---
 --- The tail must be blank: a cursor parked in front of existing text is an
@@ -432,7 +443,7 @@ local function filter_text(lname, p)
   return spaced
 end
 
---- A directive item: `PARALLEL DO` -> `!$OMP PARALLEL DO`.
+--- A directive item: `parallel do` -> `!$omp parallel do`.
 ---@param lname string
 ---@param entry table
 ---@param range table
@@ -440,37 +451,37 @@ end
 ---@return table
 local function directive_item(lname, entry, range, p)
   local detail, label_details = render.detail(entry)
+  local text = entry.name:lower()
   return {
-    label = entry.name,
+    label = text,
     kind = KIND.directive,
     detail = detail,
     labelDetails = label_details,
     filterText = filter_text(lname, p),
-    -- Upper case: case.lua already enforces upper for directive lines.
-    textEdit = { range = range, newText = entry.name },
+    textEdit = { range = range, newText = text },
     sortText = sort_text(B_GRAMMAR, 0, lname),
     data = { k = lname, directive = true },
   }
 end
 
---- A directive item inside the sentinel window: `!$OM|` -> `!$OMP PARALLEL DO`.
+--- A directive item inside the sentinel window: `!$om|` -> `!$omp parallel do`.
 ---
---- The edit replaces the half-typed `OMP` as well as adding the directive, so
---- it has to carry the word itself; `filterText` is the same string in lower
---- case, which is what the user is typing at that point (`om`, `omp p`).
+--- The edit replaces the half-typed `omp` as well as adding the directive, so
+--- it has to carry the word itself; the label and `filterText` are the same
+--- string, which is what the user is typing at that point (`om`, `omp p`).
 ---@param lname string
 ---@param entry table
 ---@param range table start just past the `$`, end at the cursor
 ---@return table
 local function sentinel_item(lname, entry, range)
   local detail, label_details = render.detail(entry)
-  local text = "OMP " .. entry.name
+  local text = "omp " .. entry.name:lower()
   return {
     label = text,
     kind = KIND.directive,
     detail = detail,
     labelDetails = label_details,
-    filterText = text:lower(),
+    filterText = text,
     insertTextFormat = 1,
     textEdit = { range = range, newText = text },
     sortText = sort_text(B_GRAMMAR, 0, lname),
@@ -478,16 +489,16 @@ local function sentinel_item(lname, entry, range)
   }
 end
 
---- A clause item: `PRIVATE(…)` shown, `PRIVATE($1)` inserted, `private` matched.
+--- A clause item: `private(…)` shown, `private($1)` inserted, `private` matched.
 ---
---- A snippet, not the bare `PRIVATE(` design A7 asked for. That text was
+--- A snippet, not the bare `private(` design A7 asked for. That text was
 --- chosen on the assumption that nvim-autopairs would close the paren; it does
 --- not, and cannot -- autopairs reacts to TYPED keys, and blink's own
 --- `auto_brackets` only fires for Function and Method items. Accepting the
---- clause therefore left `PRIVATE(` unbalanced. `insertTextFormat = 2` with a
+--- clause therefore left `private(` unbalanced. `insertTextFormat = 2` with a
 --- `$1` between the parens leaves the cursor where the list goes and the paren
 --- closed; blink expands it through `snippets.preset = "luasnip"`.
---- A clause that takes no argument list (`NOWAIT`) keeps plain text: a snippet
+--- A clause that takes no argument list (`nowait`) keeps plain text: a snippet
 --- with no placeholder would only cost an expansion.
 ---@param lname string
 ---@param entry table
@@ -496,14 +507,15 @@ end
 local function clause_item(lname, entry, range)
   local takes_args = type(entry.signature) == "string" and entry.signature:find("(", 1, true) ~= nil
   local detail, label_details = render.detail(entry)
+  local name = entry.name:lower()
   return {
-    label = takes_args and (entry.name .. "(…)") or entry.name,
+    label = takes_args and (name .. "(…)") or name,
     kind = KIND.clause,
     detail = detail,
     labelDetails = label_details,
-    filterText = entry.name:lower(),
+    filterText = name,
     insertTextFormat = takes_args and 2 or 1,
-    textEdit = { range = range, newText = takes_args and (entry.name .. "($1)") or entry.name },
+    textEdit = { range = range, newText = takes_args and (name .. "($1)") or name },
     sortText = sort_text(B_GRAMMAR, 9999, lname),
     data = { k = lname, directive = true },
   }

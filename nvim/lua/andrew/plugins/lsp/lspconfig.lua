@@ -115,36 +115,6 @@ return {
     vim.api.nvim_create_autocmd("LspAttach", {
       group = vim.api.nvim_create_augroup("UserLspConfig", {}),
       callback = function(ev)
-        -- Get the LSP client that attached
-        local client = vim.lsp.get_client_by_id(ev.data.client_id)
-
-        -- =============================================================================
-        -- Python-specific Configuration
-        -- =============================================================================
-        -- In a PYTHON buffer only, delete hoverProvider from every client that
-        -- is not pylsp, so exactly one server answers K and there is no
-        -- multi-client float.
-        --
-        -- Be clear about the cost: this is why basedpyright is unusable for
-        -- documentation in this config. basedpyright attaches, indexes, and
-        -- produces the best hover text of any server here (typed signature,
-        -- rendered docstring, parameter table) -- and then this line deletes
-        -- its hoverProvider, so K never reaches it. Capturing basedpyright's
-        -- hover on 2026-09-13 required restoring the capability at runtime
-        -- first. Neovim 0.12 already concatenates multi-client hovers under a
-        -- `# <client>` heading per server, which is the correct cost of two
-        -- good answers; silently deleting a provider is not.
-        --
-        -- It is scoped to `filetype == "python"` deliberately and must STAY
-        -- scoped there. The Fortran servers (fortls + the in-process
-        -- fortran-extras) must never be subjected to it: the Fortran design
-        -- resolves the same overlap by having fortran-extras RETURN NULL
-        -- wherever fortls would answer, which is decided per request rather
-        -- than by amputating a capability for the whole session.
-        if client and vim.bo[ev.buf].filetype == "python" and client.name ~= "pylsp" then
-          client.server_capabilities.hoverProvider = false
-        end
-
         -- =============================================================================
         -- Capability-gated keymaps (LazyVim layout)
         -- =============================================================================
@@ -533,9 +503,37 @@ return {
       end
     end
 
+    -- Diagnostics: like basedpyright beside ty and ruff, fortls reports ONLY the
+    -- check nothing else here has -- the same filter Helix runs it behind
+    -- (~/.config/helix/servers/lsp-diagnostic-filter.py). fortls cannot switch
+    -- its checks off one by one, so its publishDiagnostics handler drops the
+    -- rest. Kept: `Variable "x" masks variable in parent scope` (a local
+    -- hiding a host-associated variable; no gfortran or fortitude equivalent).
+    -- Dropped: scope/END errors, declared twice, missing declarations, module
+    -- not found (gfortran, nvim-lint) and line too long (fortitude S001).
+    local FORTLS_KEPT_DIAGNOSTICS = { "masks variable in parent scope" }
+
+    ---@param err lsp.ResponseError?
+    ---@param result lsp.PublishDiagnosticsParams
+    ---@param ctx lsp.HandlerContext
+    local function fortls_publish_diagnostics(err, result, ctx)
+      if result and result.diagnostics then
+        result.diagnostics = vim.tbl_filter(function(d)
+          for _, kept in ipairs(FORTLS_KEPT_DIAGNOSTICS) do
+            if d.message:find(kept, 1, true) then
+              return true
+            end
+          end
+          return false
+        end, result.diagnostics)
+      end
+      return vim.lsp.handlers["textDocument/publishDiagnostics"](err, result, ctx)
+    end
+
     vim.lsp.config("fortls", {
       cmd = fortls_cmd,
       capabilities = capabilities,
+      handlers = { ["textDocument/publishDiagnostics"] = fortls_publish_diagnostics },
       -- Supported Fortran file types
       filetypes = { "fortran", "fortran_fixed", "fortran_free", "f90", "f95" },
       -- Root directory detection: look for .git, .fortls, or code/ directory
@@ -547,57 +545,175 @@ return {
     })
 
     -- =============================================================================
-    -- Pyright (Python LSP)
+    -- Fortran linter: fortitude
     -- =============================================================================
-    -- Alternative Python LSP (currently disabled, pylsp is used instead)
+    -- The ruff of the Fortran split (gfortran through nvim-lint is ty, fortls
+    -- is basedpyright, andrew.fortran.lsp adds the checks none of them has).
+    -- conda's binary, the one Helix runs; it reads initializationOptions.settings
+    -- as ruff does. Helix's settings exactly (tests/lsp_server_config_spec.lua
+    -- fails when they drift). Its S233 (preview) owns keyword case, lowercase:
+    -- andrew.fortran.case checks only what S233 does not (procedure, unit and
+    -- dotted-operator names). A project's own fortitude.toml / fpm.toml wins
+    -- (filesystemFirst).
+    local fortitude_bin = resolve_bin("fortitude")
 
-    vim.lsp.config("pyright", {
-      cmd = { vim.fn.expand("$HOME/miniconda3/bin/pyright-langserver"), "--stdio" },
-      filetypes = { "python" },
-      settings = {
-        python = {
-          analysis = {
-            -- Only analyze open files (faster, less disk I/O)
-            diagnosticMode = "openFilesOnly",
-
-            -- Disable automatic path detection
-            autoSearchPaths = false,
-
-            -- Use library code for type information
-            useLibraryCodeForTypes = true,
+    vim.lsp.config("fortitude", {
+      cmd = fortitude_bin and { fortitude_bin, "server" } or nil,
+      capabilities = capabilities,
+      filetypes = { "fortran", "fortran_fixed", "fortran_free", "f90", "f95" },
+      init_options = {
+        settings = {
+          configurationPreference = "filesystemFirst",
+          lineLength = 132, -- the standard's free-form limit; the only line-length check
+          check = {
+            preview = true,
+            extendSelect = {
+              "C", "OB", "MOD", "PORT", "FORT",
+              "S211", "S212", -- one module per file; no program beside a module
+              "S221", -- functions declare a `result` variable
+              "S901", "S902", -- too complex / too many arguments (thresholds below)
+              "S251", "S252", "S253", "S254", "S255", -- useless `return`; `else` after return/cycle/exit/stop
+              "S082", -- one statement per line
+              "S263", -- arrays as `a(:)`, never `dimension(:) :: a`
+            },
+            ignore = { "E001" }, -- syntax errors are gfortran's
+          },
+          configuration = {
+            check = {
+              complexity = { ["max-complexity"] = 10, ["max-args"] = 5 },
+              ["inconsistent-dimensions"] = { ["prefer-attribute"] = "never" },
+            },
           },
         },
       },
     })
 
     -- =============================================================================
-    -- Python LSP Server (pylsp)
+    -- Python: ty, ruff, basedpyright -- one job each
     -- =============================================================================
-    -- Python Language Server with Jedi-based completion
-    -- Configured to avoid conflicts with Ruff linter
+    -- The same split as Helix (~/.config/helix/languages.toml, Python section);
+    -- tests/lsp_server_config_spec.lua fails when the settings below drift from
+    -- it. No check is reported by two servers:
+    --
+    --   ty           type checking (the stricter rule set below) and every
+    --                editor feature: hover, completion, goto, references,
+    --                rename, signature help, inlay hints
+    --   ruff         imports, linting; `ruff format` runs from conform
+    --   basedpyright ONLY the checks ty and ruff do not have (the overrides
+    --                below), plus the quick fixes that silence them
+    --
+    -- Rule mapping between the three: https://docs.astral.sh/ty/coming-from-mypy-or-pyright/
+    -- ty and ruff are mason's; the stock lsp/ty.lua and lsp/ruff.lua supply cmd
+    -- and root markers, and these calls merge settings into them.
 
-    vim.lsp.config("pylsp", {
-      filetypes = { "python" },
+    -- ty: the "even stricter" configuration from the page above, minus the
+    -- three rules it warns have many false positives (division-by-zero,
+    -- possibly-missing-attribute, possibly-missing-import). Inline settings
+    -- override a project's own [tool.ty] / ty.toml.
+    vim.lsp.config("ty", {
       settings = {
-        pylsp = {
-          -- Disable linters (Ruff handles linting)
-          plugins = {
-            pyflakes = { enabled = false },
-            pycodestyle = { enabled = false },
-            pylint = { enabled = false },
-            mccabe = { enabled = false },
+        ty = {
+          configuration = {
+            rules = {
+              ["blanket-ignore-comment"] = "error",
+              ["dynamic-function-decorator-return"] = "error",
+              ["missing-type-argument"] = "error",
+              ["possibly-unresolved-reference"] = "warn",
+              ["unsound-assignment"] = "error",
+              ["unsound-return"] = "error",
+              ["unsound-yield"] = "error",
+              ["unsupported-dynamic-base"] = "warn",
+              -- Off by default; these two cover basedpyright's
+              -- reportImplicitOverride and reportInvalidCast.
+              ["missing-override-decorator"] = "warn",
+              ["disjoint-cast"] = "error",
+            },
+            analysis = {
+              ["strict-equality-semantics"] = true,
+              ["strict-generic-narrowing"] = true,
+              -- Infer return types of unannotated functions. Off, every call
+              -- to one is Unknown and nothing downstream of it is checked.
+              ["return-type-inference"] = "always",
+            },
+          },
+        },
+      },
+    })
 
-            -- Enable completion features
-            jedi_completion = { enabled = true },
-            jedi_hover = { enabled = true },
-            jedi_references = { enabled = true },
-            jedi_signature_help = { enabled = true },
+    -- ruff reads initializationOptions.settings, not workspace/configuration.
+    -- Added to its default rules: I (import sorting), ANN (missing annotations,
+    -- ANN401 explicit Any), PYI, PGH003 (blanket `type: ignore`). A project's
+    -- own ruff config wins (filesystemFirst).
+    vim.lsp.config("ruff", {
+      init_options = {
+        settings = {
+          configurationPreference = "filesystemFirst",
+          showSyntaxErrors = false, -- ty reports them
+          lint = {
+            preview = true,
+            extendSelect = { "I", "ANN", "PYI", "PGH003" },
+          },
+        },
+      },
+    })
 
-            -- Disable formatters (Ruff handles formatting)
-            autopep8 = { enabled = false },
-            yapf = { enabled = false },
-            black = { enabled = false },
-            isort = { enabled = false },
+    -- basedpyright: pip-installed into conda (`pip install -U basedpyright`),
+    -- the same binary Helix runs. Every rule is off except those with no ty or
+    -- ruff equivalent; a project's pyrightconfig.json or [tool.basedpyright]
+    -- replaces these settings.
+    local basedpyright_bin = resolve_bin("basedpyright-langserver")
+
+    --- What basedpyright may serve: diagnostics (pushed, so they need no
+    --- capability) and code actions, the `# pyright: ignore[rule]` fixes. Helix
+    --- does the same with `only-features`. Everything else is ty's; leaving it
+    --- advertised gave two hovers, two completion lists and two sets of
+    --- definitions.
+    local BASEDPYRIGHT_KEPT_CAPABILITIES = {
+      "positionEncoding",
+      "textDocumentSync",
+      "codeActionProvider",
+      "executeCommandProvider",
+      "workspace",
+    }
+
+    vim.lsp.config("basedpyright", {
+      cmd = basedpyright_bin and { basedpyright_bin, "--stdio" } or nil,
+      on_init = function(client)
+        local kept = {}
+        for _, key in ipairs(BASEDPYRIGHT_KEPT_CAPABILITIES) do
+          kept[key] = client.server_capabilities[key]
+        end
+        client.server_capabilities = kept
+      end,
+      settings = {
+        basedpyright = {
+          -- Its greyed-out unused/deprecated hints repeat ruff F401/F841 and
+          -- ty's `deprecated`; ruff organizes imports.
+          disableTaggedHints = true,
+          disableOrganizeImports = true,
+          analysis = {
+            typeCheckingMode = "off",
+            diagnosticMode = "openFilesOnly",
+            -- The ty issue each rule waits on. Not here: reportUnreachable,
+            -- as ty already greys out unreachable code.
+            diagnosticSeverityOverrides = {
+              reportMatchNotExhaustive = "error", -- ty #1060
+              reportUninitializedInstanceVariable = "warning", -- ty #2954
+              reportTypedDictNotRequiredAccess = "error", -- ty #2810
+              reportPropertyTypeMismatch = "error", -- ty #3633
+              reportInconsistentConstructor = "error", -- ty #3651
+              reportUnhashable = "error", -- ty #3781
+              reportOverlappingOverload = "error", -- ty #103
+              reportInvalidTypeVarUse = "warning", -- ty #1017
+              reportPrivateImportUsage = "error", -- ty #200 (runtime files)
+              reportPrivateLocalImportUsage = "error", -- basedpyright-only
+              reportImplicitRelativeImport = "error", -- basedpyright-only
+              reportImplicitAbstractClass = "error", -- basedpyright-only
+              reportInvalidAbstractMethod = "error", -- basedpyright-only
+              reportEmptyAbstractUsage = "error", -- basedpyright-only
+              reportUnusedClass = "warning", -- no ty/ruff rule
+              reportUnusedFunction = "warning", -- no ty/ruff rule
+            },
           },
         },
       },
@@ -660,8 +776,7 @@ return {
     -- Servers with an explicit cmd are only enabled when that binary actually
     -- resolved. Enabling one that did not is the failure mode this replaces:
     -- nvim spawns it, the client dies immediately, and the only trace is
-    -- :LspLog. pylsp has no explicit cmd, so lspconfig resolves it from $PATH
-    -- (init.lua puts mason's bin dir on it) and it needs no guard.
+    -- :LspLog.
     local missing = {}
 
     ---@param server string
@@ -682,7 +797,8 @@ return {
     -- no fortls installed nvim spawned "fortls", the client died, and every
     -- Fortran buffer opened with no diagnostics and no explanation.
     enable_if("fortls", fortls_bin, "fortls (conda install -c conda-forge fortls)")
-    vim.lsp.enable("pylsp")        -- Python development (resolved from $PATH)
+    enable_if("fortitude", fortitude_bin, "fortitude (conda install -c conda-forge fortitude)")
+    enable_if("basedpyright", basedpyright_bin, "basedpyright (pip install -U basedpyright)")
     enable_if("ctags_lsp", ctags_lsp_bin, "ctags-lsp (go install github.com/netmute/ctags-lsp@latest)")
     -- Note: rust_analyzer is handled by rustaceanvim plugin
 

@@ -4,7 +4,11 @@ local notify = require("andrew.vault.notify")
 local search_group = require("andrew.vault.search_group")
 local search_filter = require("andrew.vault.search_filter")
 local operation_tracker = require("andrew.vault.operation_tracker")
+local rows = require("andrew.vault.picker_rows")
 local stats -- lazy-loaded on first use
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
+local syntax = require("andrew.vault.search.syntax")
 
 local M = {}
 
@@ -47,11 +51,51 @@ local function eval_async_cancellable(metadata_ast, idx, graph_sets, restrict_to
   return op_id
 end
 
---- Compact syntax hint shown in fzf header for both prompt and live modes.
-M.SEARCH_HEADER = table.concat({
-  "field:value  tag:x  task-due:<7d  has:tags  created:>7d  graph:depth=2  group:folder",
-  "AND  OR  NOT  -excluded  (a OR b) AND c   |  Ctrl-/ full help  Ctrl-g graph",
-}, "\n")
+--- The ctrl-/ action of the advanced search pickers: the full syntax reference.
+---@return table
+function M.syntax_help_action()
+  return header.action(function()
+    require("andrew.vault.search.help").search_help()
+  end, "syntax help")
+end
+
+--- The key header of the advanced search pickers, with the short syntax
+--- examples as its note.
+---@param opts table fzf-lua options of the call, actions included
+---@return table
+function M.with_header(opts)
+  return header.apply(opts, { note = syntax.short_hint() })
+end
+
+--- Result entries as picker rows. A ripgrep line (`abs:line:col:text`) becomes
+--- a text-match row that opens at that line, a vault-relative path a note
+--- row, and a search_group header row passes through. Counting, grouping and
+--- the ctrl-g graph keep reading the raw entries; only fzf gets these rows.
+---@param entries string[] result entries (resolve_query's `entries`)
+---@return string[]
+function M.display_rows(entries)
+  local vault_path = engine.vault_path
+  local display = {} ---@type string[]
+  for index, entry in ipairs(entries) do
+    if search_group.is_header(entry) then
+      display[index] = entry
+    else
+      local file, line, column, text = entry:match("^(.-):(%d+):(%d+):(.*)$")
+      if file then
+        display[index] = rows.file_row({
+          icon = rows.ICONS.search,
+          path = rows.relative(file, vault_path),
+          line = tonumber(line),
+          col = tonumber(column),
+          text = (text:gsub("^%s+", "")),
+        })
+      else
+        display[index] = rows.file_row({ icon = rows.ICONS.note, path = entry })
+      end
+    end
+  end
+  return display
+end
 
 --- Apply grouping to a result if requested.
 ---@param result table { entries, needs_previewer, ... }
@@ -367,12 +411,11 @@ end
 ---@param query_string string the raw advanced query
 ---@param opts? { silent?: boolean }
 function M.execute_advanced_query(query_string, opts)
+  local started = speed.start()
   opts = opts or {}
   local search_query = require("andrew.vault.search_query")
   local vault_index = require("andrew.vault.vault_index")
   local fzf = require("fzf-lua")
-
-  local t_start = vim.uv.hrtime()
 
   local ast, err, group_mode = search_query.parse_query(query_string)
   if not ast then
@@ -395,10 +438,10 @@ function M.execute_advanced_query(query_string, opts)
       if not opts.silent then
         notify.index_not_ready("falling back to text search")
       end
-      fzf.grep(engine.vault_search_fzf_opts("Vault advanced", {
+      fzf.grep(require("andrew.vault.search").builtin_picker_opts("grep", engine.vault_search_fzf_opts("Vault advanced", {
         search = query_string,
         rg_opts = engine.rg_base_opts(),
-      }))
+      })))
     end
     return
   end
@@ -426,58 +469,33 @@ function M.execute_advanced_query(query_string, opts)
         notify.warn("Search results were truncated. Try narrowing your query.")
       end
 
-      local elapsed_ms = math.floor((vim.uv.hrtime() - t_start) / 1e6)
-
       if #result.entries == 0 then
         if not opts.silent then
-          notify.info(string.format("no matches (%dms)", elapsed_ms))
+          notify.info("no matches (" .. speed.format_duration(speed.since(started)) .. ")")
         end
         return
       end
 
-      local actions = engine.vault_fzf_actions()
-      actions["ctrl-/"] = { fn = function() require("andrew.vault.search.help").search_help() end, reload = false }
+      local actions = search_group.file_actions()
+      actions["ctrl-/"] = M.syntax_help_action()
       if config.graph.search_to_graph then
-        actions["ctrl-g"] = {
-          fn = function()
-            -- Collect all result file paths and open as graph
-            local file_set = {}
-            for _, line in ipairs(result.entries) do
-              if not search_group.is_header(line) then
-                local file = search_filter.extract_rg_file(line)
-                if not file:match("^/") then
-                  file = engine.vault_path .. "/" .. file
-                end
-                file_set[file] = true
+        actions["ctrl-g"] = header.action(function()
+          -- Collect all result file paths and open as graph
+          local file_set = {}
+          for _, line in ipairs(result.entries) do
+            if not search_group.is_header(line) then
+              local file = search_filter.extract_rg_file(line)
+              if not file:match("^/") then
+                file = engine.vault_path .. "/" .. file
               end
+              file_set[file] = true
             end
-            require("andrew.vault.graph").search_result_graph(file_set, query_string)
-          end,
-          reload = false,
-        }
-      end
-
-      -- Wrap default action to skip group headers
-      if group_mode and group_mode ~= "none" then
-        local orig_default = actions["default"]
-        actions["default"] = function(selected, fzf_opts_inner)
-          local filtered = search_group.filter_selected(selected)
-          if #filtered > 0 then
-            orig_default(filtered, fzf_opts_inner)
           end
-        end
-      end
-
-      -- Build stats line for header
-      local header = M.SEARCH_HEADER
-      if config.search.show_stats ~= false then
-        if not stats then stats = require("andrew.vault.search.stats") end
-        local stats_line = stats.format_stats(result.entries, group_mode, elapsed_ms)
-        header = stats_line .. "\n" .. M.SEARCH_HEADER
+          require("andrew.vault.graph").search_result_graph(file_set, query_string)
+        end, "graph")
       end
 
       local fzf_inner_opts = {
-        ["--header"] = header,
         ["--ansi"] = "",
       }
       -- When grouped, disable fzf sorting to preserve group order
@@ -485,17 +503,23 @@ function M.execute_advanced_query(query_string, opts)
         fzf_inner_opts["--no-sort"] = ""
       end
 
+      if not stats then stats = require("andrew.vault.search.stats") end
+      local display = M.display_rows(result.entries)
       local fzf_opts = vim.tbl_extend("force",
         engine.vault_search_fzf_opts("Vault: advanced search"),
         {
           actions = actions,
-          fzf_opts = fzf_inner_opts,
+          fzf_opts = speed.fzf_opts(
+            speed.since(started),
+            stats.summary(result.entries, group_mode, result.limit_reached),
+            fzf_inner_opts
+          ),
         }
       )
       if result.needs_previewer then
         fzf_opts.previewer = "builtin"
       end
-      fzf.fzf_exec(result.entries, fzf_opts)
+      fzf.fzf_exec(display, M.with_header(fzf_opts))
     end)
 end
 

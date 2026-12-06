@@ -1,2 +1,13 @@
+theme = "onedarkpro"
+
 [editor.vim]
 enable = true
+
+# Inlay hints, for every language (Helix has one switch). To turn them off for
+# one language, except "inlay-hints" on its servers in languages.toml.
+[editor.lsp]
+display-inlay-hints = true
+
+# Open the completion menu by hand, as <C-Space> does in nvim (C-x also works).
+[keys.insert]
+"C-space" = "completion"

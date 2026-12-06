@@ -7,40 +7,35 @@ local notify = require("andrew.vault.notify")
 local log = require("andrew.vault.vault_log").scope("navigate")
 local semaphore = require("andrew.vault.process_semaphore")
 local pat = require("andrew.vault.patterns")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
 
 local M = {}
 
 local _weekly_cache = { dir_mtime = 0, reviews = nil }
 
---- Build standard fzf actions table for opening files via edit/split/vsplit.
---- @param path_map table<string, string|nil> mapping from display label to file path
+--- Build the file actions (edit / split / vsplit / tab) of a picker whose rows
+--- are looked up in `path_map` with their colour stripped. A row with no entry
+--- (a group header) does nothing on any key.
+--- @param path_map table<string, string|nil> mapping from uncoloured row to file path
 --- @return table actions table suitable for fzf-lua
 local function make_file_actions(path_map)
+  ---@param command string
+  ---@return fun(selected: string[]|nil)
+  local function open_with(command)
+    return function(selected)
+      local path = selected and selected[1] and path_map[rows.strip(selected[1])]
+      if path then
+        vim.cmd(command .. " " .. vim.fn.fnameescape(path))
+      end
+    end
+  end
   return {
-    ["default"] = function(selected)
-      if selected and selected[1] then
-        local path = path_map[selected[1]]
-        if path then
-          vim.cmd("edit " .. vim.fn.fnameescape(path))
-        end
-      end
-    end,
-    ["ctrl-s"] = function(selected)
-      if selected and selected[1] then
-        local path = path_map[selected[1]]
-        if path then
-          vim.cmd("split " .. vim.fn.fnameescape(path))
-        end
-      end
-    end,
-    ["ctrl-v"] = function(selected)
-      if selected and selected[1] then
-        local path = path_map[selected[1]]
-        if path then
-          vim.cmd("vsplit " .. vim.fn.fnameescape(path))
-        end
-      end
-    end,
+    ["default"] = header.action(open_with("edit"), "open"),
+    ["ctrl-s"] = open_with("split"),
+    ["ctrl-v"] = open_with("vsplit"),
+    ["ctrl-t"] = open_with("tabedit"),
   }
 end
 
@@ -225,6 +220,7 @@ end
 
 --- Show all daily logs in fzf-lua picker, sorted newest first.
 function M.daily_list()
+  local started = speed.start()
   local log_dir = engine.vault_path .. "/" .. config.dirs.log
   if vim.fn.isdirectory(log_dir) == 0 then
     notify.directory_not_found(config.dirs.log)
@@ -253,11 +249,28 @@ function M.daily_list()
     return a > b
   end)
 
-  require("fzf-lua").fzf_exec(logs, engine.vault_fzf_opts("Daily logs", {
-    cwd = log_dir,
+  -- Leading cells: the date and its weekday, aligned; the row opens the
+  -- vault-relative log path against the picker's cwd (the vault).
+  local date_cells = {} ---@type VaultPickerCell[][]
+  for index, name in ipairs(logs) do
+    local year, month, day = name:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)")
+    local noon = os.time({ year = year, month = month, day = day, hour = 12 })
+    date_cells[index] = { { name:sub(1, 10), "text" }, { os.date("%a", noon) --[[@as string]], "muted" } }
+  end
+  local log_rows = {} ---@type string[]
+  for index, leading_text in ipairs(rows.columns(date_cells)) do
+    log_rows[index] = rows.file_row({
+      icon = rows.ICONS.day,
+      badges = { leading_text },
+      path = config.dirs.log .. "/" .. logs[index],
+    })
+  end
+
+  require("fzf-lua").fzf_exec(log_rows, header.apply(engine.vault_fzf_opts("Daily logs", {
     previewer = "builtin",
     actions = engine.vault_fzf_actions(),
-  }))
+    fzf_opts = speed.fzf_opts(speed.since(started)),
+  })))
 end
 
 -- =============================================================================
@@ -266,28 +279,34 @@ end
 
 --- Show all weekly review files in fzf-lua picker, sorted newest first.
 function M.weekly_list()
+  local started = speed.start()
   get_weekly_reviews_sorted(function(entries)
     if #entries == 0 then
       notify_no_weekly_reviews()
       return
     end
 
-    local display = {}
-    local path_map = {}
-    for _, e in ipairs(entries) do
-      local label = e.basename
-      if e.week_of and e.week_of ~= "" then
-        label = e.week_of .. "  " .. e.basename
-      end
-      display[#display + 1] = label
-      path_map[label] = e.path
+    local week_labels = {} ---@type string[]
+    local week_width = 0
+    for index, e in ipairs(entries) do
+      week_labels[index] = tostring(e.week_of)
+      week_width = math.max(week_width, rows.width(week_labels[index]))
+    end
+    local review_rows = {} ---@type string[]
+    for index, e in ipairs(entries) do
+      review_rows[index] = rows.file_row({
+        icon = rows.ICONS.week,
+        badges = { rows.pad(rows.paint("text", week_labels[index]), week_width) },
+        path = rows.relative(e.path, engine.vault_path),
+      })
     end
 
-    local fzf = require("fzf-lua")
-    fzf.fzf_exec(display, fzf_look.titled("Weekly reviews", {
+    require("fzf-lua").fzf_exec(review_rows, header.apply(fzf_look.titled("Weekly reviews", {
+      cwd = engine.vault_path,
       previewer = "builtin",
-      actions = make_file_actions(path_map),
-    }))
+      actions = engine.vault_fzf_actions(),
+      fzf_opts = speed.fzf_opts(speed.since(started)),
+    })))
   end)
 end
 
@@ -347,6 +366,7 @@ end
 --- Show ALL review types (weekly, monthly, quarterly, yearly) in a single fzf-lua picker.
 --- Uses ripgrep to find files with subtype matching any review pattern.
 function M.review_list()
+  local started = speed.start()
   local log_dir = engine.vault_path .. "/" .. config.dirs.log
   if vim.fn.isdirectory(log_dir) == 0 then
     notify.directory_not_found(config.dirs.log)
@@ -406,27 +426,63 @@ function M.review_list()
           return a.date > b.date
         end)
 
-        local display = {}
-        local path_map = {}
-        local prev_type = nil
+        -- The info line counts reviews per subtype: fzf's total also counts
+        -- the group header rows.
+        local subtype_labels = {} ---@type string[]
+        local subtype_counts = {} ---@type table<string, integer>
         for _, e in ipairs(entries) do
-          -- Insert a group header when the subtype changes
-          if e.subtype ~= prev_type then
-            local header = string.upper(e.subtype:gsub("-", " "))
-            display[#display + 1] = "--- " .. header .. " ---"
-            path_map["--- " .. header .. " ---"] = nil
-            prev_type = e.subtype
+          if not subtype_counts[e.subtype] then
+            subtype_labels[#subtype_labels + 1] = e.subtype
+            subtype_counts[e.subtype] = 0
           end
-          local label = (e.date ~= "" and (e.date .. "  ") or "") .. e.basename
-          display[#display + 1] = label
-          path_map[label] = e.path
+          subtype_counts[e.subtype] = subtype_counts[e.subtype] + 1
+        end
+        local count_texts = {} ---@type string[]
+        for _, subtype in ipairs(subtype_labels) do
+          count_texts[#count_texts + 1] = subtype_counts[subtype] .. " " .. subtype:gsub("%-review$", "")
         end
 
-        local fzf = require("fzf-lua")
-        fzf.fzf_exec(display, fzf_look.titled("All reviews", {
+        local review_icons = {
+          ["yearly-review"] = rows.ICONS.month,
+          ["quarterly-review"] = rows.ICONS.month,
+          ["monthly-review"] = rows.ICONS.month,
+          ["weekly-review"] = rows.ICONS.week,
+        }
+        local date_width = 0
+        for _, e in ipairs(entries) do
+          date_width = math.max(date_width, rows.width(e.date))
+        end
+
+        -- Group headers are rows no action opens: path_map has no entry for
+        -- them. Review rows are file rows, so the builtin previewer reads them.
+        -- fzf hands back the row with its colour stripped (--ansi), hence the
+        -- map is keyed by the stripped row.
+        local display = {} ---@type string[]
+        local path_map = {} ---@type table<string, string>
+        local prev_type = nil
+        for _, e in ipairs(entries) do
+          local icon = review_icons[e.subtype] or rows.ICONS.day
+          if e.subtype ~= prev_type then
+            local group_title = e.subtype:gsub("-", " "):gsub("^%l", string.upper)
+            display[#display + 1] = rows.paint("icon", icon) .. " " .. rows.paint("title", group_title)
+            prev_type = e.subtype
+          end
+          local row = rows.file_row({
+            icon = icon,
+            icon_role = "muted",
+            badges = { rows.pad(rows.paint("text", e.date), date_width) },
+            path = rows.relative(e.path, engine.vault_path),
+          })
+          display[#display + 1] = row
+          path_map[rows.strip(row)] = e.path
+        end
+
+        require("fzf-lua").fzf_exec(display, header.apply(fzf_look.titled("All reviews", {
+          cwd = engine.vault_path,
           previewer = "builtin",
           actions = make_file_actions(path_map),
-        }))
+          fzf_opts = speed.fzf_opts(speed.since(started), table.concat(count_texts, " · ")),
+        })))
       end)
     end)
   end)

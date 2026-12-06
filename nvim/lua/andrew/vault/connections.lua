@@ -839,40 +839,42 @@ end
 -- fzf-lua picker
 -- ---------------------------------------------------------------------------
 
-local ANSI = require("andrew.vault.ansi")
+local picker_header = require("andrew.vault.picker_header")
+local picker_rows = require("andrew.vault.picker_rows")
+local picker_speed = require("andrew.vault.picker_speed")
 
---- Format a score for display in the picker.
----@param score number
----@return string
-local function format_score(score)
-  local color
-  if score >= 10 then
-    color = ANSI.magenta
-  elseif score >= 5 then
-    color = ANSI.green
-  elseif score >= 2 then
-    color = ANSI.cyan
-  else
-    color = ANSI.dim
-  end
-  return color .. string.format("[%4.1f]", score) .. ANSI.reset
-end
+--- Widest reasons text, in display columns: longer reasons end in "…".
+local REASONS_WIDTH = 80
 
---- Format a result line for the fzf-lua picker.
----@param result ConnectionResult
----@return string formatted ANSI string
-local function format_entry(result)
-  local score_str = format_score(result.score)
-  local reasons_str = ""
-  if #result.reasons > 0 then
-    reasons_str = ANSI.dim .. "  " .. table.concat(result.reasons, " | ") .. ANSI.reset
+--- Picker rows for related notes: the score as a muted badge, the note's
+--- vault-relative path, the reasons as muted text. The reasons stay after the
+--- location: a frontmatter reason such as "start: 10:30:00" before it would
+--- read as a `path:line:` to fzf-lua's entry parser.
+---@param results ConnectionResult[]
+---@return string[]
+local function build_rows(results)
+  local score_texts = {} ---@type string[]
+  local score_width = 0
+  for index, result in ipairs(results) do
+    score_texts[index] = string.format("%.1f", result.score)
+    score_width = math.max(score_width, picker_rows.width(score_texts[index]))
   end
-  -- Embed the rel_path as a hidden prefix for action extraction
-  return result.rel_path .. "\t" .. score_str .. "  " .. result.name .. reasons_str
+  local entries = {} ---@type string[]
+  for index, result in ipairs(results) do
+    entries[index] = picker_rows.file_row({
+      icon = picker_rows.ICONS.note,
+      badges = { picker_rows.paint("muted", picker_rows.pad_left(score_texts[index], score_width)) },
+      path = result.rel_path,
+      text = picker_rows.truncate(table.concat(result.reasons, " | "), REASONS_WIDTH),
+      text_role = "muted",
+    })
+  end
+  return entries
 end
 
 --- Open the related notes picker for the current buffer.
 function M.related_notes()
+  local started = picker_speed.start()
   local buf_path = vim.api.nvim_buf_get_name(0)
   if not engine.is_vault_buf(0) then
     notify.not_vault_file()
@@ -892,36 +894,14 @@ function M.related_notes()
         return
       end
 
-      -- Build picker entries
-      local entries = {}
-      for _, r in ipairs(results) do
-        entries[#entries + 1] = format_entry(r)
-      end
-
-      local function open_selected(selected, cmd)
-        if not selected or not selected[1] then return end
-        local rel_sel = selected[1]:match("^([^\t]+)")
-        if rel_sel then
-          local abs = engine.vault_path .. "/" .. rel_sel
-          vim.cmd(cmd .. " " .. vim.fn.fnameescape(abs))
-        end
-      end
-
       local fzf = require("fzf-lua")
-      fzf.fzf_exec(entries, require("andrew.utils.fzf_look").titled("Related notes", {
-        fzf_opts = {
-          ["--ansi"] = "",
-          ["--delimiter"] = "\t",
-          ["--with-nth"] = "2..",
+      fzf.fzf_exec(build_rows(results), picker_header.apply(require("andrew.utils.fzf_look").titled("Related notes", {
+        cwd = engine.vault_path,
+        fzf_opts = picker_speed.fzf_opts(picker_speed.since(started), nil, {
           ["--no-sort"] = "",  -- preserve score ordering
-        },
-        actions = {
-          ["default"] = function(s) open_selected(s, "edit") end,
-          ["ctrl-s"] = function(s) open_selected(s, "split") end,
-          ["ctrl-v"] = function(s) open_selected(s, "vsplit") end,
-          ["ctrl-t"] = function(s) open_selected(s, "tabedit") end,
-        },
-      }))
+        }),
+        actions = engine.vault_fzf_actions(),
+      })))
     end,
   })
 end

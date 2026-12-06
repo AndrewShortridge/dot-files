@@ -16,14 +16,19 @@
 --
 -- Discriminating power (each verified by reintroducing the bug):
 --   * "a clause on a directive line" fails if label/filterText/newText are
---     collapsed back onto one string -- newText `PRIVATE($1)` is exactly the
+--     collapsed back onto one string -- newText `private($1)` is exactly the
 --     A-F2 fix, and filterText `private` is what makes `priv` match a label
---     that starts with `P` and ends with `(…)`.
+--     that ends with `(…)` -- and fails if the clause is inserted in the
+--     registry's upper-case display spelling (`PRIVATE($1)`) instead of the
+--     lowercase house style.
 --   * "a clause with an argument list is a snippet" fails if `insertTextFormat`
 --     goes back to 1 or the `$1` is dropped: nvim-autopairs does NOT close the
 --     paren of an accepted completion (it reacts to typed keys) and blink's
 --     auto_brackets only fires for Function/Method kinds, so the line was left
---     as `PRIVATE(` with no `)`.
+--     as `private(` with no `)`.
+--   * "accepting from the sentinel window" and "a partial directive" fail if
+--     a directive is inserted upper case (`!$OMP PARALLEL DO`): the house
+--     style and the OpenMP snippets write `!$omp parallel do`.
 --   * "the sentinel window" fails if `$` goes back to triggering nothing: at
 --     `!$` the answer was zero items and at `!$OM` it was 168 omp_lib runtime
 --     routines, none of which is legal on a directive line.
@@ -118,14 +123,14 @@ end
 -- Directive lines
 -- ---------------------------------------------------------------------------
 
-test("a clause on a directive line inserts PRIVATE(, matches priv, shows PRIVATE(…)", function()
+test("a clause on a directive line inserts private(, matches priv, shows private(…)", function()
   local line = "      !$OMP PARALLEL DO priv"
   local got = items(line)
-  local it = by_label(got, "PRIVATE(…)")
+  local it = by_label(got, "private(…)")
   assert_true(it ~= nil, "no PRIVATE clause offered on a PARALLEL DO line:")
   ---@cast it -nil
   assert_eq(it.filterText, "private", "filterText must be the bare word blink matches on:")
-  assert_eq(it.textEdit.newText, "PRIVATE($1)", "the A-F2 bug: what gets INSERTED:")
+  assert_eq(it.textEdit.newText, "private($1)", "the A-F2 bug, in lowercase: what gets INSERTED:")
   assert_eq(it.insertTextFormat, 2, "a clause with an argument list must expand as a snippet:")
   assert_eq(it.kind, 14, "clauses are keywords:")
   assert_eq(it.detail, "clause")
@@ -136,7 +141,7 @@ end)
 
 test("the textEdit range covers the typed prefix in bytes", function()
   local line = "      !$OMP PARALLEL DO priv"
-  local it = assert(by_label(items(line, #line, { line = 7 }), "PRIVATE(…)"))
+  local it = assert(by_label(items(line, #line, { line = 7 }), "private(…)"))
   assert_eq(it.textEdit.range.start.line, 7, "start line:")
   assert_eq(it.textEdit.range["end"].line, 7, "end line:")
   assert_eq(it.textEdit.range["end"].character, #line, "the range ends at the cursor:")
@@ -148,9 +153,9 @@ end)
 test("directives only right after the sentinel, clauses only after one", function()
   local head = items("      !$OMP ")
   local labels = label_set(head)
-  assert_true(labels["PARALLEL DO"], "PARALLEL DO must be offered right after the sentinel:")
-  assert_true(labels["BARRIER"], "BARRIER must be offered right after the sentinel:")
-  assert_nil(labels["PRIVATE(…)"], "a clause is not legal before a directive word:")
+  assert_true(labels["parallel do"], "parallel do must be offered right after the sentinel:")
+  assert_true(labels["barrier"], "barrier must be offered right after the sentinel:")
+  assert_nil(labels["private(…)"], "a clause is not legal before a directive word:")
   for _, it in ipairs(head) do
     assert_eq(it.detail, "directive", "only directives here, got " .. it.label .. ":")
   end
@@ -182,8 +187,8 @@ test("the `$` trigger opens the sentinel window, and only directives are in it",
     assert_true(#got >= 40, before .. " offered only " .. #got .. " items:")
     for _, it in ipairs(got) do
       assert_eq(it.detail, "directive", before .. " offered a non-directive (" .. it.label .. "):")
-      assert_match(it.label, "^OMP ", before .. " must complete the sentinel too:")
-      assert_match(it.textEdit.newText, "^OMP ", before .. " newText:")
+      assert_match(it.label, "^omp ", before .. " must complete the sentinel too:")
+      assert_match(it.textEdit.newText, "^omp ", before .. " newText:")
       assert_match(it.sortText, "^00%.0000%.", before .. " must sort in the grammar bucket:")
       assert_nil(it.documentation, "the window's items carry no documentation either:")
     end
@@ -197,16 +202,16 @@ end)
 
 test("accepting from the sentinel window writes a whole directive line", function()
   for _, before in ipairs({ "!$", "!$O", "!$OM", "!$OMP" }) do
-    local it = by_label(items(before, #before, { trigger_kind = 2 }), "OMP PARALLEL DO")
-    assert_true(it ~= nil, "OMP PARALLEL DO is not offered on `" .. before .. "`:")
+    local it = by_label(items(before, #before, { trigger_kind = 2 }), "omp parallel do")
+    assert_true(it ~= nil, "omp parallel do is not offered on `" .. before .. "`:")
     ---@cast it -nil
     assert_eq(it.filterText, "omp parallel do", "filterText is what the user is typing:")
     assert_eq(it.textEdit.range.start.character, 2, "the edit starts just past the `$`:")
     assert_eq(it.textEdit.range["end"].character, #before, "and ends at the cursor:")
-    assert_eq(apply(before, it), "!$OMP PARALLEL DO", "accepting `" .. before .. "`:")
+    assert_eq(apply(before, it), "!$omp parallel do", "accepting `" .. before .. "`:")
   end
   -- resolve still reaches the directive index through the same data key.
-  local it = assert(by_label(items("!$", 2, { trigger_kind = 2 }), "OMP PARALLEL DO"))
+  local it = assert(by_label(items("!$", 2, { trigger_kind = 2 }), "omp parallel do"))
   assert_eq(it.data.k, "parallel_do", "resolve keys off the registry key:")
 end)
 
@@ -217,22 +222,22 @@ test("the sentinel window closes on the space", function()
   assert_eq(#items("!$ x", 4, { trigger_kind = 2 }), 0, "`!$ x` has no registry match:")
   -- ...and a cursor parked in front of existing text is an edit, not a sentinel.
   for _, it in ipairs(items("!$OMP PARALLEL", 2, { trigger_kind = 2 })) do
-    assert_true(it.label:sub(1, 4) ~= "OMP ", "the window must not fire mid-line: " .. it.label)
+    assert_true(it.label:sub(1, 4) ~= "omp ", "the window must not fire mid-line: " .. it.label)
   end
 end)
 
 test("a partial directive matches on the spelling with the space", function()
   local got = items("      !$omp par")
-  local it = by_label(got, "PARALLEL DO")
-  assert_true(it ~= nil, "`par` must reach PARALLEL DO:")
+  local it = by_label(got, "parallel do")
+  assert_true(it ~= nil, "`par` must reach parallel do:")
   ---@cast it -nil
   assert_eq(it.filterText, "parallel do", "filterText carries the displayed spelling:")
-  assert_eq(it.textEdit.newText, "PARALLEL DO", "directives are inserted upper case:")
+  assert_eq(it.textEdit.newText, "parallel do", "directives are inserted lowercase:")
   assert_eq(it.sortText, "00.0000.parallel_do", "directives are syntactically required here:")
   assert_eq(it.labelDetails.description, "OpenMP 5.2")
   -- The run-together spelling still matches, with a filterText blink can see.
-  local flat = by_label(items("      !$omp paralleldo"), "PARALLEL DO")
-  assert_true(flat ~= nil, "`paralleldo` must reach PARALLEL DO too:")
+  local flat = by_label(items("      !$omp paralleldo"), "parallel do")
+  assert_true(flat ~= nil, "`paralleldo` must reach parallel do too:")
   ---@cast flat -nil
   assert_eq(flat.filterText, "paralleldo", "filterText follows the spelling being typed:")
 end)
@@ -240,12 +245,12 @@ end)
 test("a clause illegal on this directive is not offered", function()
   -- NOWAIT is valid on DO and not on PARALLEL DO -- the parallel region's
   -- closing barrier cannot be removed.
-  assert_true(by_label(items("      !$OMP DO now"), "NOWAIT") ~= nil, "NOWAIT belongs on DO:")
-  assert_nil(by_label(items("      !$OMP PARALLEL DO now"), "NOWAIT"),
+  assert_true(by_label(items("      !$OMP DO now"), "nowait") ~= nil, "NOWAIT belongs on DO:")
+  assert_nil(by_label(items("      !$OMP PARALLEL DO now"), "nowait"),
     "NOWAIT is illegal on PARALLEL DO:")
   -- A bare clause with no argument list inserts no paren, and no snippet.
-  local nowait = assert(by_label(items("      !$OMP DO now"), "NOWAIT"))
-  assert_eq(nowait.textEdit.newText, "NOWAIT")
+  local nowait = assert(by_label(items("      !$OMP DO now"), "nowait"))
+  assert_eq(nowait.textEdit.newText, "nowait")
   assert_eq(nowait.insertTextFormat, 1, "a clause with no argument list is plain text:")
 end)
 
@@ -393,7 +398,7 @@ test("resolve adds exactly one field and drops hover's (kind) prefix", function(
 end)
 
 test("resolve answers a clause from the directive index, not the keyword file", function()
-  local it = assert(by_label(items("      !$OMP PARALLEL DO priv"), "PRIVATE(…)"))
+  local it = assert(by_label(items("      !$OMP PARALLEL DO priv"), "private(…)"))
   local out = resolve(it)
   assert_match(assert(out.documentation).value, "^```fortran\nPRIVATE%(list%)\n```",
     "the clause body, not the Fortran PRIVATE statement:")
@@ -434,10 +439,10 @@ test("textDocument/completion answers through lsp.dispatch", function()
   assert_true(result ~= nil, "the server answered nothing:")
   ---@cast result -nil
   assert_eq(result.isIncomplete, false, "the list is complete:")
-  local it = by_label(result.items, "PRIVATE(…)")
+  local it = by_label(result.items, "private(…)")
   assert_true(it ~= nil, "PRIVATE is not reachable over the server:")
   ---@cast it -nil
-  assert_eq(it.textEdit.newText, "PRIVATE($1)")
+  assert_eq(it.textEdit.newText, "private($1)")
   assert_eq(it.insertTextFormat, 2, "the snippet format survives the server round trip:")
   assert_eq(it.textEdit.range.start.line, 1, "the range is on the requested line:")
 

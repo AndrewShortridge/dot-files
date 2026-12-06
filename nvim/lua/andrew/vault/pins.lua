@@ -1,5 +1,8 @@
 local engine = require("andrew.vault.engine")
 local notify = require("andrew.vault.notify")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
 
 local M = {}
 
@@ -79,23 +82,24 @@ end
 
 --- List pinned notes in fzf-lua.
 function M.list()
+  local started = speed.start()
   local pins = store.load()
   if #pins == 0 then
     notify.info("no pinned notes")
     return
   end
 
-  local vault = engine.vault_path
-  local abs_paths = {}
+  local pin_rows = {} ---@type string[]
   for _, rel in ipairs(pins) do
-    abs_paths[#abs_paths + 1] = vault .. "/" .. rel
+    pin_rows[#pin_rows + 1] = rows.file_row({ icon = rows.ICONS.pin, path = rel })
   end
 
   local fzf = require("fzf-lua")
-  fzf.fzf_exec(abs_paths, engine.vault_fzf_opts("Pinned notes", {
+  fzf.fzf_exec(pin_rows, header.apply(engine.vault_fzf_opts("Pinned notes", {
     previewer = "builtin",
     actions = engine.vault_fzf_actions(),
-  }))
+    fzf_opts = speed.fzf_opts(speed.since(started)),
+  })))
 end
 
 return M

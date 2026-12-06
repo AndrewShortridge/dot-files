@@ -1,5 +1,6 @@
 local engine = require("andrew.vault.engine")
 local config = require("andrew.vault.config")
+
 local _track
 local _execute_advanced_query
 local _search_advanced
@@ -14,6 +15,19 @@ end
 
 local M = {}
 
+--- fzf-lua options for a vault grep on a built-in picker: its key header
+--- (fzf-lua's own keys for `provider`) and its speed on the info line
+--- (picker_header.lua, picker_speed_builtin.lua, loaded on first use like the
+--- sub-modules below). Every vault search that runs fzf-lua's grep or
+--- live_grep goes through this.
+---@param provider "grep"|"live_grep"
+---@param opts table
+---@return table
+function M.builtin_picker_opts(provider, opts)
+  local header = require("andrew.vault.picker_header")
+  return require("andrew.vault.picker_speed_builtin").timed(header.apply(opts, { builtin = provider }))
+end
+
 function M.search()
   track("", "all", "grep")
   -- The one vault grep over every file type, so it runs on fzf-lua's general
@@ -21,14 +35,14 @@ function M.search()
   -- --hidden for code projects; `hidden = false` has fzf-lua strip it again,
   -- which keeps .trash/ and other dot-directories out of vault results.
   -- search_history.lua re-runs this search and must pass the same.
-  require("fzf-lua").live_grep(engine.vault_search_fzf_opts("Vault search", { hidden = false }))
+  require("fzf-lua").live_grep(M.builtin_picker_opts("live_grep", engine.vault_search_fzf_opts("Vault search", { hidden = false })))
 end
 
 function M.search_notes()
   track("", "all", "grep")
-  require("fzf-lua").live_grep(engine.vault_search_fzf_opts("Vault notes", {
+  require("fzf-lua").live_grep(M.builtin_picker_opts("live_grep", engine.vault_search_fzf_opts("Vault notes", {
     rg_opts = engine.rg_base_opts(),
-  }))
+  })))
 end
 
 function M.search_filtered()
@@ -58,9 +72,9 @@ function M.search_filtered()
 
     track("", selected.key, "grep")
 
-    require("fzf-lua").live_grep(engine.vault_search_fzf_opts("Vault [" .. selected.label .. "]", {
+    require("fzf-lua").live_grep(M.builtin_picker_opts("live_grep", engine.vault_search_fzf_opts("Vault [" .. selected.label .. "]", {
       rg_opts = engine.rg_base_opts(selected.glob),
-    }))
+    })))
   end)
 end
 
@@ -74,11 +88,11 @@ function M.search_by_type()
 
     track(choice, "all", "type")
 
-    require("fzf-lua").grep(engine.vault_search_fzf_opts("Vault type [" .. choice .. "]", {
+    require("fzf-lua").grep(M.builtin_picker_opts("grep", engine.vault_search_fzf_opts("Vault type [" .. choice .. "]", {
       search = "^type:\\s+" .. choice,
       no_esc = true,
       rg_opts = engine.rg_base_opts(),
-    }))
+    })))
   end)
 end
 

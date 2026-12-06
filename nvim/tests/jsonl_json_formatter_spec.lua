@@ -1,5 +1,6 @@
 -- Spec for andrew.jsonl.json_formatter: the JSON text of one record as
--- indented lines, for the record preview.
+-- indented lines, and one of those lines as the spans that colour it, for
+-- the record preview.
 --
 -- WHAT THIS IS GUARDING
 --
@@ -358,6 +359,701 @@
 --     same lines and trimmed places. A worker thread that raises or never
 --     finishes is a failure of the case within point 19's time limit,
 --     never a hang.
+-- 44. The formatter has a second operation, classification: given one line
+--     it produced, and nothing else, it returns the parts of that line
+--     worth colouring, its spans, as a list in the order they occur on the
+--     line. A span is a start column, an end column and a kind, and holds
+--     nothing else: the module's type for it, `JsonSpan`, has all three
+--     fields required. No case reads that type; it is judged by reading
+--     the module and by lua_ls. Columns are byte offsets counted from
+--     zero, the end exclusive, and a span is written here as kind
+--     start–end. A member line whose value is a string, `  "name": "ada"`,
+--     has exactly two spans, key 2–8 then string 10–15, each holding its
+--     quotes; the same line ending in the line's comma has the same two
+--     spans. The indentation, the colon, the space after it and the comma
+--     are in no span. The first two cases compare the whole list of the
+--     line's spans with the expected one; the third compares the text
+--     each span holds, and the text before, between and after the spans,
+--     with the expected text. A failure names the line.
+-- 45. A number is one span of kind number wherever the formatter puts
+--     one, and the span is the number as written and nothing else: not
+--     the indentation, not the line's comma. A member line whose value is
+--     a number, `  "n": 42`, has exactly two spans, key 2–5 then number
+--     7–9, and the same line ending in the line's comma has the same two;
+--     an item of an array, `  7`, has exactly one span, number 2–3, with
+--     its comma or without; a number that is the whole record, `42`, has
+--     exactly one span, number 0–2. Each case compares the whole list of
+--     the line's spans with the expected one, and a failure names the
+--     line.
+-- 46. `true`, `false` and `null` are each one span of kind literal
+--     wherever the formatter puts one, one kind for all three, and the
+--     span is the word and nothing else: not the indentation, not the
+--     line's comma. A member line whose value is one of them has exactly
+--     two spans: `  "b": true,` key 2–5 then literal 7–11, `  "b": false`
+--     key 2–5 then literal 7–12, `  "b": null` key 2–5 then literal 7–11;
+--     an item of an array, `  true` or `  null,`, has exactly one span,
+--     literal 2–6; a literal that is the whole record has exactly one
+--     span, `null` literal 0–4 and `false` literal 0–5. Each case compares
+--     the whole list of the line's spans with the expected one, and a
+--     failure names the line.
+-- 47. A string is a key exactly when it is followed directly by a colon,
+--     so a string that is not, an item of an array or the whole record,
+--     is one span of kind string and the line has no key span. The span
+--     holds the string's quotes and not the line's comma: `  "item",`
+--     has exactly one span, string 2–8, and `  "item"` the same one; a
+--     string that is the whole record, `"whole"`, has exactly one span,
+--     string 0–7. Each case compares the whole list of the line's spans
+--     with the expected one, and a failure names the line.
+-- 48. A line holding only brackets or braces has no spans: punctuation
+--     stays quiet. An opening or closing bracket or brace alone, `{`,
+--     `[`, `}` or `]`; a closing one that ends in the line's comma, `},`
+--     or `],`; an empty object or array, `{}` or `[]`, with the line's
+--     comma or without; and the same lines indented, `    }`, `  ],`,
+--     `  {` and `    [],`, each return an empty list, what a caller gets
+--     for any line with nothing to colour: a list with no elements, not
+--     nil. Each case compares the whole list of the line's spans with the
+--     empty list, which nil or a list holding any span fails, and a
+--     failure names the line.
+-- 49. A member line whose value is an object or array has only its key
+--     span: the object or array opens on the member's line (point 5),
+--     and the opening brace or bracket after the colon stays quiet, as
+--     a line holding only brackets or braces does (point 48).
+--     `  "a": {` and `  "a": [` each have exactly one span, key 2–5; so
+--     do a member line whose value is an empty object or array,
+--     `  "a": {}` and `  "a": []`, and the same lines ending in the
+--     line's comma, `  "a": {},` and `  "a": [],`. No brace, bracket or
+--     comma on those lines is in a span. Each case compares the whole
+--     list of the line's spans with the expected one, which a span over
+--     any of them fails, and a failure names the line.
+-- 50. A blank line has no spans. A caller classifies whatever lines are
+--     on screen, so a redraw must never fail on a blank one. The empty
+--     line, a line of only spaces (one, two or four of them) and a line
+--     holding a tab (alone, doubled, after a space, before spaces,
+--     between spaces, or spaces and tabs in turn) each return an empty
+--     list: a list with no elements, not nil. Classifying any of them
+--     does not raise. Each case compares the whole list of the line's
+--     spans with the empty list, which nil or a list holding any span
+--     fails, and a failure names the line; one more classifies every
+--     blank line inside `pcall`, so that a raise names the line too.
+-- 51. Indentation is in no span, and it changes nothing about a line's
+--     spans but where they are: the same line one level deeper, two more
+--     spaces (point 4), has the same kinds, each span moved right by
+--     exactly the bytes of indentation added, so a caller can take a
+--     start column as it is at any depth of nesting. `    "name": "ada",`,
+--     two levels deep, has exactly two spans, key 4–10 then string 12–17;
+--     `          "name": "ada",`, five levels deep, key 10–16 then string
+--     18–23. Point 44's member line written at each depth from one to
+--     ten, with the line's comma or without, has the spans of depth one,
+--     key 2–8 then string 10–15, each start and end moved right by two
+--     bytes for every level below the first, and on each of those lines
+--     no span starts before the first byte that is not a space. Each case
+--     compares the whole list of the line's spans with the expected one,
+--     or each span's start with the line's first byte that is not a space,
+--     and a failure names the line.
+-- 52. An array's marker line, the line of its own a cut array gets
+--     (point 21), is exactly one span of kind trimmed. The span starts at
+--     the `…`, not at the indentation, and runs to the end of the line, so
+--     the count and the words are in it and the digits of the count are no
+--     number span: `    … 2 more items` has exactly one span, trimmed
+--     4–20, `  … 2 more items` trimmed 2–18 and `  … 1 more item` trimmed
+--     2–17. `…` is three bytes, so the marker `… 2 more items`, 14
+--     characters, is 16 bytes long. The first three cases compare the
+--     whole list of the line's spans with the expected one, which a number
+--     span or a span of any other kind fails; the fourth checks, on
+--     `      … 2 more items`, three levels deep, `  … 12 more items`, a
+--     count of two digits, and `    … 1 more item`, that the one span is
+--     of kind trimmed, ends at the line's byte length and holds the whole
+--     marker, and that only the indentation is before it. A failure names
+--     the line.
+-- 53. A cut string and its marker (point 22) are two spans on one line,
+--     so the shown text and the note about the rest look different:
+--     the string, of kind string, from its opening quote to the closing
+--     quote the formatter writes, and the marker, of kind trimmed, from
+--     its `…` to the end of the line. The line's comma, when it has one
+--     (point 23), and the two spaces before the marker are in neither
+--     span. This holds wherever a string can be cut: a member's value,
+--     `  "t": "0123456789",  … 3 more characters`, has exactly three
+--     spans, key 2–5, string 7–19 then trimmed 22–43, and the same line
+--     without the line's comma key 2–5, string 7–19 then trimmed 21–42;
+--     an item of an array, `  "0123456789",  … 3 more characters`, has
+--     exactly two spans, string 2–14 then trimmed 17–38, and a last item,
+--     `  "0123456789"  … 3 more characters`, string 2–14 then trimmed
+--     16–37; the whole record, `"0123456789"  … 3 more characters`,
+--     string 0–12 then trimmed 14–35. The first five cases compare the
+--     whole list of the line's spans with the expected one; the sixth
+--     compares, on each of those lines, the text each span holds, and the
+--     text before, between and after the spans, with the expected text.
+--     A failure names the line.
+-- 54. A key is a string, so a long one is cut as a string is (point 25).
+--     Where the value is a number, a literal or a short string, not itself
+--     cut, the line has one marker and it is the key's, ending the line
+--     after the value and the line's comma if it has one. On that line the
+--     cut key is still a key, its closing quote followed directly by a
+--     colon (point 47); the value keeps its own kind; and the marker is
+--     one span of kind trimmed, from its `…` to the end of the line:
+--     `  "0123456789": 1,  … 6 more characters` has exactly
+--     three spans, key 2–14, number 16–17 then trimmed 20–41, and the same
+--     line without the line's comma key 2–14, number 16–17 then trimmed
+--     19–40; `  "0123456789": null  … 6 more characters` key 2–14,
+--     literal 16–20 then trimmed 22–43; and
+--     `  "0123456789": "v",  … 6 more characters` key 2–14, string 16–19
+--     then trimmed 22–43. The first four cases compare the whole list of
+--     the line's spans with the expected one; the fifth checks, on each of
+--     those lines, that exactly one span is of kind trimmed, that it holds
+--     the whole marker and that it ends at the line's byte length. A
+--     failure names the line.
+-- 55. Where a cut key's value is an object or array, the key's line is
+--     the line that opens it, and the key's marker follows the opening
+--     bracket; where the value is an empty one, shown whole on the key's
+--     line, the marker follows `{}` or `[]` and the line's comma if it has
+--     one (point 25). Either way the line has exactly two spans, the key
+--     then the marker, one span of kind trimmed from its `…` to the end of
+--     the line; the brackets, braces and comma between them stay quiet,
+--     as on a member line that opens an object or array (point 49), and
+--     so do the two spaces before the marker:
+--     `  "0123456789": [  … 6 more characters` and
+--     `  "0123456789": {  … 6 more characters` each have key 2–14 then
+--     trimmed 19–40; `  "0123456789": {},  … 6 more characters` and
+--     `  "0123456789": [],  … 6 more characters` key 2–14 then trimmed
+--     21–42; `  "0123456789": []  … 6 more characters` and
+--     `  "0123456789": {}  … 6 more characters` key 2–14 then trimmed
+--     20–41. The first three cases compare the whole list of the line's
+--     spans with the expected one, which a span over any bracket, brace or
+--     comma fails; the fourth compares, on each of those lines, the text
+--     each span holds, and the text before, between and after the spans,
+--     with the expected text. A failure names the line.
+-- 56. A line whose key and string value were both cut carries two
+--     markers, the key's first, each after two spaces (point 25), and
+--     each marker is a span of its own, of kind trimmed: the first from
+--     its `…` to the end of its last word, the second from its `…` to the
+--     end of the line. The line's comma, when it has one, and the two
+--     spaces before each marker are in no span:
+--     `  "0123456789": "0123456789",  … 6 more characters  … 3 more characters`
+--     has exactly four spans, key 2–14, string 16–28, trimmed 31–52 then
+--     trimmed 54–75, and the same line without the line's comma key 2–14,
+--     string 16–28, trimmed 30–51 then trimmed 53–74. So a record's lines
+--     hold one trimmed span per trimmed place:
+--     `{"0123456789abcdef":"0123456789XYZ","b":2}`, formatted with the
+--     small limits, reports two trimmed places, and its lines hold two
+--     trimmed spans in all. A line with one marker still has one trimmed
+--     span (points 52 to 55). The first two cases compare the whole list
+--     of the line's spans with the expected one, which one span over both
+--     markers fails; the third compares, on each of those lines, the text
+--     each span holds, and the text before, between and after the spans,
+--     with the expected text; the fourth counts the trimmed spans of the
+--     record's lines against the trimmed places it reports. A failure
+--     names the line, or the record.
+-- 57. The count in a marker is grouped in threes with commas once it
+--     reaches a thousand (point 34), so a marker can hold commas and
+--     groups of digits, and nothing inside a marker is classified again:
+--     the commas of the count are not the line's comma, its digits are no
+--     number span, and the marker stays one span of kind trimmed from its
+--     `…` to the end of the line.
+--     An array's marker line, `    … 9,979 more items`, has exactly one
+--     span, trimmed 4–24, and `  … 12,345,678 more items` trimmed 2–27;
+--     a cut string's marker after a member's value,
+--     `  "t": "0123456789",  … 37,907 more characters`, leaves the line's
+--     comma in no span: exactly three spans, key 2–5, string 7–19 then
+--     trimmed 22–48; and after a string that is the whole record,
+--     `"0123456789"  … 37,907 more characters`, string 0–12 then trimmed
+--     14–40. The first four cases compare the whole list of the line's
+--     spans with the expected one, which a number span or a trimmed span
+--     ending at a comma of the count fails; the fifth checks, on each of
+--     those lines, that no span is of kind number, and compares the text
+--     each span holds, and the text before, between and after the spans,
+--     with the expected text. A failure names the line.
+-- 58. Text inside a value is never taken for a key. A string is a key
+--     only when its own closing quote is followed directly by a colon
+--     (point 47), and a string ends at its own closing quote (point 14),
+--     so a colon inside a string, or an escaped quote then a colon, `\":`,
+--     makes no key and does not split the string. A member line whose
+--     value holds a colon, `  "k": "a: b"`, has exactly two spans, key
+--     2–5 then string 7–13, and one whose value holds an escaped quote
+--     then a colon, `  "k": "x\": y",`, key 2–5 then string 7–15; an item
+--     of an array holding a colon, `  "a: b",`, has exactly one span,
+--     string 2–8, and one holding an escaped quote then a colon,
+--     `  "x\": y"`, string 2–10, where a classifier that stopped at the
+--     escaped quote would see a string followed by a colon and call it a
+--     key; a string that is the whole record, `"a: b"`, string 0–6. A
+--     backslash shown here is one byte of the line. The first five cases
+--     compare the whole list of the line's spans with the expected one,
+--     which a key span on a line with no member, or a string span that
+--     ends at the colon or the escaped quote, fails; the sixth counts, on
+--     each of those lines, the key spans, one on a member line and none on
+--     the others, and compares the text each span holds, and the text
+--     before, between and after the spans, with the expected text. A
+--     failure names the line.
+-- 59. Classification ends a string at its own closing quote as well
+--     (point 14), a key and a value alike: the byte after a backslash
+--     belongs to the escape, so an escaped quote does not end the span,
+--     and an escaped backslash before a quote does not stop that quote
+--     from ending it. Each span starts on the string's opening quote and
+--     ends just after its closing quote, and the rest of the line is
+--     classified from there. A member line whose value holds escaped
+--     quotes and a comma, `  "k": "say \"hi\", ok",`, has exactly two
+--     spans, key 2–5 then string 7–23; one whose value ends in an escaped
+--     backslash, `  "k": "a\\",`, key 2–5 then string 7–12; one whose key
+--     is an escaped backslash and whose value is an escaped backslash then
+--     an escaped quote, `  "\\": "\\\""`, key 2–6 then string 8–14; and
+--     one whose key holds two escaped quotes and a colon,
+--     `  "k\": \"": "v"`, key 2–11 then string 13–16, where a classifier
+--     that stopped at the first escaped quote would end the key there,
+--     just before a colon. The line's comma, when it has one, is in no
+--     span. A backslash shown here is one byte of the line. The first four
+--     cases compare the whole list of the line's spans with the expected
+--     one, which a span that ends at an escaped quote, or runs past the
+--     quote after an escaped backslash, fails; the fifth compares, on each
+--     of those lines, the text each span holds, and the text before,
+--     between and after the spans, with the expected text. A failure names
+--     the line.
+-- 60. A marker is recognised by a `…` outside a string (point 38), so a
+--     `…` the record holds, in a string value or a key, is data: it stays
+--     part of that string's span and starts no trimmed span, even when
+--     the string reads exactly like a marker. A member line whose value
+--     holds `…`, `  "k": "a…b",`, has exactly two spans, key 2–5 then
+--     string 7–14; an item of an array that reads like an array's marker
+--     line, `  "… 3 more items",`, exactly one, string 2–20; a member line
+--     whose key holds `…`, `  "a…": "b",`, key 2–8 then string 10–13; and
+--     an item holding `…` after an escaped quote, `  "a\"…",`, exactly
+--     one, string 2–10, where a classifier that stopped at the escaped
+--     quote would take the `…` for a marker. None of these four lines has
+--     a trimmed span. On a line that has both, a cut string whose shown
+--     part holds a `…` and then its real marker, there is exactly one
+--     trimmed span, and it is the real one:
+--     `  "t": "a…bcdefgh",  … 3 more characters`, a string cut after nine
+--     characters, has exactly three spans, key 2–5, string 7–20 then
+--     trimmed 23–44. With the small limits, the lines of
+--     `["a…b","…",3,4]` (point 38) hold one trimmed span in all, on the
+--     line `  … 1 more item`, and its items `  "a…b",` and `  "…",` are
+--     string 2–9 and string 2–7. `…` is three bytes, and a backslash shown
+--     here is one byte of the line. The first five cases compare the whole
+--     list of the line's spans with the expected one, which a trimmed span
+--     starting at a `…` inside a string fails; the sixth formats the
+--     record and lists the line of each trimmed span of its lines; the
+--     seventh counts, on each of the first five lines, its trimmed spans,
+--     none or one, and compares the text each span holds, and the text
+--     before, between and after the spans, with the expected text. A
+--     failure names the line, or the record.
+-- 61. Brackets, braces and commas inside a string are part of the string,
+--     on a classified line as in the lines themselves (point 13): they do
+--     not end the string's span, they are not the line's punctuation, and
+--     digits between them are no number span. The string is one span from
+--     its opening quote to its own closing quote, and only a comma after
+--     that quote is the line's. An item of an array holding brackets and
+--     a comma, `  "[1,2]",`, has exactly one span, string 2–9, and one
+--     holding a closing bracket, a comma and an opening bracket,
+--     `  "],[",`, exactly one, string 2–7; a member line whose value holds
+--     braces and a comma, `  "k": "{,}"`, has exactly two spans, key 2–5
+--     then string 7–12, and one whose value is a closing brace,
+--     `  "k": "}",`, key 2–5 then string 7–10. The first four cases
+--     compare the whole list of the line's spans with the expected one,
+--     which a string span that ends at a bracket, a brace or a comma
+--     inside it, or a number span over its digits, fails; the fifth
+--     checks, on each of those lines, that no span is of kind number, and
+--     compares the text each span holds, and the text before, between and
+--     after the spans, with the expected text. A failure names the line.
+-- 62. What decides a value's kind is its quotes, not what is between
+--     them, so a reader can tell `"1"` from `1` and `"null"` from `null`:
+--     a quoted number, `true`, `false` or `null` is one span of kind
+--     string, its quotes included, and the line has no number or literal
+--     span. A member line whose value is a quoted number, `  "k": "1",`,
+--     has exactly two spans, key 2–5 then string 7–10, and one whose
+--     value is a quoted number with a sign, a fraction and an exponent,
+--     `  "k": "-1.5e3"`, key 2–5 then string 7–15; an item of an array
+--     that is a string reading like a literal, `  "null"` or `  "true",`,
+--     has exactly one span, string 2–8; and a string reading like a
+--     literal that is the whole record, `"false"`, exactly one, string
+--     0–7. Without its quotes the same value keeps its own kind (points 45
+--     and 46), so the two lines differ in that span: `  "k": 1,` is key
+--     2–5 then number 7–8 where `  "k": "1",` is key 2–5 then string 7–10,
+--     and `  null` is literal 2–6 where `  "null"` is string 2–8. The
+--     first four cases compare the whole list of the line's spans with the
+--     expected one, which a number or literal span over a quoted value, or
+--     a string span without its quotes, fails; the fifth and sixth do the
+--     same for an unquoted value and the same value quoted; the seventh
+--     checks, on each of the first four cases' lines, that no span is of
+--     kind number or literal, and compares the text each span holds, and
+--     the text before, between and after the spans, with the expected
+--     text. A failure names the line.
+-- 63. A number is copied exactly as the record writes it (point 15), so a
+--     number on a line can carry a minus sign, a decimal point, an
+--     exponent in either case with its own sign, trailing zeros or more
+--     digits than a float holds, and all of it is one span of kind number,
+--     from the number's first byte to its last; as in point 45, the line's
+--     comma is not in it. A member line whose value has a sign, a fraction
+--     and an exponent with its own sign, `  "n": -1.5e+10`, has exactly
+--     two spans, key 2–5 then number 7–15, and one whose value keeps a
+--     trailing zero, `  "n": 18.40,`, key 2–5 then number 7–12; an item of
+--     an array that is a number with an upper-case exponent with its own
+--     sign, `  1E+2`, has exactly one span, number 2–6, one that is a
+--     number with a fraction and a negative exponent, `  1.2e-3`, number
+--     2–8, one that is minus zero, `  -0,`, number 2–4, and one that is an
+--     integer of twenty digits, `  12345678901234567890,`, number 2–22. The
+--     first six cases compare the whole list of the line's spans with the
+--     expected one, which a number span that ends at a sign, a point or an
+--     exponent, starts after the sign, or holds the line's comma, fails;
+--     the seventh checks, on each of those lines, that exactly one span is
+--     of kind number, and compares the text each span holds, and the text
+--     before, between and after the spans, with the expected text. A
+--     failure names the line.
+-- 64. The shortest string there is, `""`, is one span of exactly two
+--     bytes, its opening and its closing quote and nothing else, wherever
+--     the formatter puts one: a member's value, an item of an array, the
+--     whole record and a key. Its opening quote is not taken for its
+--     closing one, so the span never comes out empty, and it ends at its
+--     own closing quote (point 59), never reaching on to the next quote of
+--     the line; an empty key is still a key, its closing quote followed
+--     directly by a colon (point 47). A member line whose key and value
+--     are both empty, `  "": ""`, has exactly two spans, key 2–4 then
+--     string 6–8, and the same member followed by the line's comma,
+--     `  "": "",`, the same two; an item of an array that is the empty
+--     string, `  "",`, has exactly one span, string 2–4; and the empty
+--     string that is the whole record, `""`, exactly one, string 0–2. The
+--     first four cases compare the whole list of the line's spans with the
+--     expected one, which an empty span, a span of one byte, a span that
+--     runs on to the next quote or a missing key span fails; the fifth
+--     checks, on each of those lines, that every span is two bytes long,
+--     and compares the text each span holds, and the text before, between
+--     and after the spans, with the expected text. A failure names the
+--     line.
+-- 65. Columns are byte offsets, the first byte of the line being 0 and
+--     the end the byte after the token's last, exactly what Neovim's
+--     highlight calls take, so a caller turns a span into a highlight
+--     without knowing anything about JSON. Bytes and characters differ as
+--     soon as a line holds a character of more than one byte, and every
+--     marker starts with `…`, three bytes:
+--     `  "é": "ü",  … 3 more characters` has exactly three spans, key 2–6,
+--     string 8–12 then trimmed 15–36, where counting characters would give
+--     key 2–5, string 7–10 then trimmed 13–32; and `  "日本": "✓😀",`,
+--     whose characters are of three and four bytes, exactly two, key 2–10
+--     then string 12–21, where counting characters would give key 2–6 then
+--     string 8–12. On those lines and on the second without the line's
+--     comma, the bytes from a span's start column up to, not including,
+--     its end column are exactly its token, the key and the string with
+--     their quotes and the marker from its `…` to its last letter, and the
+--     end column minus the start column is the token's length in bytes:
+--     the trimmed span is 21 bytes long although the marker has 19
+--     characters. No span ends beyond the line's byte length, and on a
+--     line that does not end in the line's comma the last span ends
+--     exactly there. The editor's own byte-indexed text getter uses the
+--     same convention: with those lines in a scratch buffer, asking it for
+--     the text between a span's two columns returns the same token. The
+--     check against the editor is the spec's; the formatter still makes
+--     no editor call (point 19). The first two cases compare the whole
+--     list of the line's spans with the expected one, which columns
+--     counted in characters, columns counted from 1, or an end column on
+--     the token's last byte instead of after it, fail; the third checks,
+--     on each of the three lines, each span's length in bytes, and
+--     compares the text each span holds, and the text before, between and
+--     after the spans, with the expected text; the fourth checks the
+--     trimmed span's length in bytes and its characters; the fifth puts
+--     the three lines in a scratch buffer, counts each line's spans and
+--     compares the text the editor returns between each span's columns
+--     with the expected token; the sixth counts each line's spans and
+--     checks each span's end against the line's byte length. A failure
+--     names the line.
+-- 66. The kinds are a closed list the formatter exposes by name,
+--     `TOKEN_KINDS`, so a caller mapping each kind to a colour can check
+--     that none goes uncoloured: one list holding exactly key, string,
+--     number, literal and trimmed, each once. Punctuation and whitespace
+--     have no kind. Every span classification returns is of a kind in that
+--     list: the spec's helpers that read spans check each span's kind
+--     against it first, so every case that goes through them checks it
+--     too. No listed kind is never returned: for each kind in the list a
+--     line classifies to one span of it, key and string on
+--     `  "name": "ada"` (point 44), number on `  "n": 42` (point 45),
+--     literal on `  "b": true,` (point 46) and trimmed on
+--     `  … 2 more items` (point 52), and a kind added to the list with no
+--     line there fails. The type the module gives a span's kind,
+--     `JsonTokenKind`, names the same five, and the list is declared a
+--     list of that type; no case reads the type, it is judged by reading
+--     the module and by lua_ls. Classifying lines does not change the
+--     list: after every span case before it, and after classifying each of
+--     a handful of lines, it holds the same five names, in the same order,
+--     it held when the spec loaded the formatter. The first case checks
+--     that the value is a list and compares it, sorted, with the five
+--     names, which a missing, extra or repeated name fails; the second
+--     walks the list and counts the spans of each kind on its line; the
+--     third compares the list with its copy as loaded. A failure names the
+--     line, or the kind.
+-- 67. Classification needs only the line's own text, and keeps nothing
+--     behind: nothing is stored per line, so a record of any size costs
+--     nothing to colour until its lines are shown, and then only the lines
+--     on screen are asked about, in whatever order scrolling brings them.
+--     What a line's spans are depends on that line's text alone: not on the
+--     lines classified before it, not on whether this copy of the formatter
+--     has formatted anything, not on an earlier answer.
+--     `record_of_every_span_kind`, formatted with the small limits, gives
+--     18 lines whose spans are of every kind, among them a line with two
+--     markers, a cut string with its marker and an array's marker line.
+--     Classifying each of its lines twice gives equal spans, and classifying
+--     them in order, in reverse order, and each alone in a copy of the
+--     formatter freshly loaded by path gives every line the same spans. A
+--     freshly loaded copy that has formatted nothing classifies
+--     `  "name": "ada"`, `  "n": 42`, `  "b": true,`,
+--     `  "t": "0123456789",  … 3 more characters` and `    … 2 more items`
+--     to the spans points 44, 45, 46, 53 and 52 give them. Classifying a
+--     record's lines between two format calls on the same text changes
+--     neither call's lines nor its trimmed places, 4 for that record; both
+--     calls are made by a freshly loaded copy, so lines earlier cases
+--     classified cannot have changed the first. Each call returns a new
+--     list: changing a returned list, or a span in it, changes neither the
+--     list the next call returned nor what a later call returns, on a line
+--     with three spans, an array's marker line, a closing brace with the
+--     line's comma and the empty line. Classifying 100,000 different lines
+--     and dropping their spans leaves the heap within 64 KB of where it was,
+--     both measured once collections stop shrinking it, since one collection
+--     gives back only part of the buffers earlier cases grew. Measured:
+--     about 5 KB, against about 49,000 KB for a cache keyed by line. Only
+--     what is kept is checked; no time is measured. The first case compares
+--     each line's spans with its spans classified again; the second compares
+--     each line's spans in order and in reverse order with its spans from a
+--     freshly loaded copy, and checks that the lines hold a span of every
+--     kind the formatter lists; the third compares the whole list of each
+--     line's spans with the expected one; the fourth compares both calls'
+--     lines with the first call's lines as they were before classifying,
+--     and each call's trimmed places with 4; the fifth compares the list
+--     the next call returned, and the list a later call returns, with the
+--     list as first returned; the sixth compares the heap's growth with the
+--     bound. A failure names the line, or the record, or the lines
+--     classified, the growth and the bound.
+-- 68. A long line is classified as a short one is, without copying it, so
+--     scrolling past a line holding a long string does not stutter.
+--     Classification finds where a string ends by searching the line for
+--     its closing quote, one escape at a time, and makes no copy of the
+--     line or of any piece of it that grows with it. With the default
+--     limits a line can hold a string of 2,000 characters and its marker:
+--     a member line whose value is a string of 2,000 x followed by the
+--     line's comma and `… 37,907 more characters` has exactly three
+--     spans, key 2–5, string 7–2,009 then trimmed 2,012–2,038, the
+--     string ending at its closing quote and the marker at the end of
+--     the line; the line is written in the case, and no limits are
+--     passed. A record shown whole can hold a far longer string: a
+--     member line whose value is a string with a megabyte, 1,048,576
+--     bytes, between its quotes, followed by the line's comma, of plain
+--     characters or made only of `\n` escapes, 524,288 of them, has
+--     exactly two spans, key 2–5 then string 7–1,048,585, from its
+--     opening quote to just after its closing quote, and classifying it
+--     allocates at most 64 KB more than classifying `  "t": "short",`.
+--     Measured: about 0.5 KB for each of the three, the list and its
+--     spans, where one copy of the line is 1,024 KB. The heap growth is
+--     measured as point 31's is, and only allocation is checked; no time
+--     is measured. The long lines are named in a failure, never printed,
+--     and are classified without the spec's span helpers. The first case
+--     checks the 2,000-character line's length in bytes and compares the
+--     whole list of its spans with the expected one; the second checks
+--     each megabyte line's length in bytes and compares the whole list of
+--     its spans with the expected one, which a string span that ends at
+--     an escape, at the end of the line or on the line's comma fails; the
+--     third compares each megabyte line's heap growth with the short
+--     line's and the bound. A failure names the line.
+-- 69. A caller classifies whatever lines are on screen during a redraw,
+--     and a redraw must never fail on odd text, so classification is safe
+--     on a line of any shape, though only the formatter's own lines and
+--     the lines of point 70 have spans this spec states. For any line it
+--     returns, without raising and without looping, a list of spans a
+--     caller can apply as they are: each starts at 0 or later, ends after
+--     it starts and at or before the line's byte length, has a kind the
+--     formatter lists (point 66), and starts at or after the end of the
+--     span before it. A comma where a value would start, as in `,` alone,
+--     `  ,` or `  "a": ,`, is punctuation and gives no span that ends
+--     where it starts. This holds for lines written in the case: plain
+--     words, a string that never closes, a key with nothing after its
+--     colon, a colon or a comma alone, two strings in a row, a value
+--     followed by more words, with or without a `…` among them, `}}}`, a
+--     `…` alone, a lone backslash at the end of a string, lines of only
+--     quotes and bytes that are not UTF-8; and for every line the
+--     formatter returns for the texts of points 17 and 42,
+--     `texts_of_point_17` and `texts_of_point_42`, with the small limits
+--     and without. Which spans such a line gets is not stated here: no
+--     case of this point compares them with expected spans, though point
+--     70 states that a word that is not a number, `true`, `false` or
+--     `null` gets none. Each line is classified inside `pcall` under point
+--     17's instruction limit, so a raise or a loop is a failure that names
+--     the line, and each text is formatted under the same limit with point
+--     17's checks. The first case classifies the lines written in it; the
+--     second formats each text and classifies every line it returns. A
+--     failure names the line, or the text, whether the small limits were
+--     given, and the line's number and text.
+-- 70. Text that is not data is not dressed up as data: a word gets a span
+--     only when it is one JSON can write where a value goes, a number as
+--     JSON writes one (an optional minus, digits, an optional fraction, an
+--     optional exponent) or exactly `true`, `false` or `null`, and any
+--     other word gets none. The word is checked whole, up to the line's
+--     comma, a space or the end of the line, and the rest of the line is
+--     not: classification is still not a JSON tokeniser. So a line of
+--     plain words, `hello world`, returns an empty list, as a line of
+--     unexpected shape may (point 69); so does each of `nope`, `truthy,`,
+--     `tru`, `nul`, `nullx`, `True` and `NULL`, which start like a
+--     literal, hold one or are one in other letters; each of `1e`, `-`,
+--     `1.`, `.5`, `+1`, `1x`, `0x10`, `NaN` and `Infinity`, which are not
+--     numbers as JSON writes them; and a colon alone, `:`, or a comma
+--     alone, `,`. A key before such a word keeps its span: `  "a": tru`
+--     has exactly one span, key 2–5. Exactly `true`, `false` and `null`
+--     are still literal spans (point 46), and every number of points 45
+--     and 63 is still a number span; a number written with a leading
+--     zero, such as `01`, is not pinned either way. The word is checked
+--     where it lies in the line, as point 68 asks of a string, so a long
+--     word costs no copy: a member line whose value is a number of
+--     1,048,576 digits, `  "n": ` then the digits and the line's comma,
+--     has exactly two spans, key 2–5 then number 7–1,048,583, and one
+--     whose value is a word of 1,048,576 letters starting with `true`,
+--     `  "w": ` then the word and the line's comma, has exactly one, key
+--     2–5; classifying either allocates at most 64 KB more than
+--     classifying `  "n": 42,`, its heap growth measured as point 68's
+--     is. The long lines are named in a failure, never printed, and are
+--     classified without the spec's span helpers. Each case compares the
+--     whole list of the line's spans with the expected one, the empty list
+--     for every line but the member lines, so nil or a list holding any
+--     other span fails, and a failure names the line; the last also
+--     compares each long line's heap growth with the short line's and the
+--     bound.
+-- 71. Classification, like formatting (point 19), needs only the Lua
+--     standard library and makes no editor call, and what it returns is
+--     plain data. Loaded by path where the editor's global `vim` is
+--     absent, or where `require` can load no module at all, the formatter
+--     classifies every line of `record_of_every_span_kind` (point 67),
+--     formatted with the small limits by the spec's own copy, to the spans
+--     that copy gives it, which are the spans written out for each of its
+--     18 lines: among them the cut string and its marker
+--     `  "t": "0123456789",  … 3 more characters` and the array's marker
+--     line `    … 2 more items`, with the spans points 53 and 52 give
+--     them. Between them those lines return a span of every kind the
+--     formatter lists. What comes back for each line is a list with no
+--     metatable of tables with no metatable, each holding exactly three
+--     fields: a start column and an end column that are numbers and a
+--     kind that is a string, one the formatter lists. No case classifies
+--     in a worker thread: the record preview asks for spans while it
+--     redraws, on the main thread, and only formatting runs in a worker
+--     (point 43). Each case loads the formatter by path in its
+--     environment, checks that the record's lines are the 18 expected,
+--     that classifying each line does not raise, that each line's spans
+--     are plain data, and compares them with the line's expected spans and
+--     with the spans the spec's own copy gives the line, then looks among
+--     the lines' spans for a span of every kind the formatter lists. A
+--     failure names the environment and the line, or the kind, or, when
+--     the record gives other than 18 lines, the environment and how many
+--     it gives.
+-- 72. What classification returns is tied to what the formatter produces,
+--     not only to lines written here. A caller applies a line's spans one
+--     after another, so on every line of a varied set of records,
+--     `varied_records_to_classify`, formatted with the small limits and
+--     without limits, the spans are in order, each inside the line and
+--     none overlapping another, as point 69 asks of any line, and never
+--     more than a line of the formatter can hold: at most one key span,
+--     then at most one span that is a string, a number or a literal, then
+--     at most two trimmed spans, so no line has more than four. The varied
+--     set is point 38's records with the two shapes they lack, a cut key
+--     before a number (point 25) and a cut string that is the last item a
+--     cut array shows (point 24). With the small limits it holds a cut
+--     string as a member's value,
+--     `  "s": "a{b}[c],d:",  … 1 more character`, and as an item,
+--     `    "0123456789",  … 1 more character`; a cut string that is the
+--     last item a cut array shows,
+--     `  "0123456789",  … 6 more characters`, then the cut array's marker
+--     line, `  … 2 more items`; a cut key before a number,
+--     `  "0123456789": 1,  … 6 more characters`, before an opening bracket,
+--     `  "0123456789": [  … 6 more characters`, and before a cut string,
+--     with a marker for each,
+--     `  "0123…45678": "x…01234567"  … 4 more characters  … 3 more characters`;
+--     and strings holding `…`, colons, escaped quotes and brackets, among
+--     them `  "{k:v}": "\"q\", and"  … 3 more characters` and
+--     `  "\"…\"",`. The first case finds each of those lines in the set's
+--     lines, the lines of one shape one after another in one record; the
+--     second checks each line's spans as point 69's cases do, inside
+--     `pcall` under point 17's instruction limit; the third checks that no
+--     span is of a kind that goes before the kind of the span before it,
+--     and counts each line's spans of each kind against the most it may
+--     hold. A failure names the shape and its lines, or the record,
+--     whether the small limits were given, and the line's number and text.
+-- 73. Classification finds the markers the formatter writes, and only
+--     those. In the formatter's lines a `…` stands outside a string only
+--     as the start of a marker, and those `…` are as many as the trimmed
+--     places (point 38); classification agrees with both. On every line
+--     of point 72's varied set, `varied_records_to_classify`, formatted
+--     with the small limits and without limits, each `…` outside a
+--     string, found as point 38 finds them, is the first bytes of a trimmed
+--     span, each trimmed span begins with `…`, and the line has as many
+--     trimmed spans as `…` outside strings; a `…` inside a string or a
+--     key is in no trimmed span. With the small limits,
+--     `  "0123…45678": "x…01234567"  … 4 more characters  … 3 more characters`
+--     has `…` outside strings at columns 34 and 57 and trimmed 34–55 then
+--     trimmed 57–78, and its `…` at columns 7 and 20, inside the key and
+--     the string, are in neither. So each record of the set, formatted
+--     with the small limits, holds as many trimmed spans in its lines as
+--     the trimmed places it reports, a line with two markers included,
+--     where one span over both would give one too few; and without
+--     limits no line of the set has a trimmed span. `…` is three bytes.
+--     The first case checks each line's `…` outside strings against its
+--     trimmed spans; the second checks each `…` inside a string against
+--     them; the third counts each record's trimmed spans against its
+--     trimmed places; the fourth lists each line's trimmed spans, none,
+--     without limits. The first three also check that the set holds what
+--     they check. A failure names the record, whether the small limits
+--     were given, and the line's number and text, with the column of the
+--     `…`, the trimmed span, both counts or the line's trimmed spans, or
+--     the record and both counts.
+-- 74. What classification leaves out of its spans is only what has no
+--     colour: punctuation and whitespace get no span (point 66), and every
+--     other byte of a line the formatter produces is in one. So on every
+--     line of point 72's varied set, `varied_records_to_classify`,
+--     formatted with the small limits and without limits, every byte in no
+--     span is a space, a bracket, a brace, a comma or a colon, which a
+--     token no span covers and a span that stops short of its token's end
+--     both fail; no span begins or ends with a space, so none reaches into
+--     the indentation or the two spaces before a marker; and a line has no
+--     spans exactly when it holds only brackets, braces and a comma after
+--     its indentation (point 48), every other line having at least one.
+--     With the small limits, `  "0123456789": 1,  … 6 more characters`
+--     has key 2–14, number 16–17 then trimmed 20–41 (point 54), and the
+--     bytes in none are the indentation at columns 0 and 1, the colon at
+--     14, the space at 15, the comma at 17 and the two spaces at 18 and 19;
+--     a line such as `  },` has none. The first case checks each byte of
+--     each line against the line's spans; the second checks the first and
+--     the last byte of each span; the third compares the spans of each line
+--     of only brackets, braces and a comma with the empty list, counts the
+--     spans of every other line, and checks that the set holds lines of
+--     both. A failure names the record, whether the small limits were
+--     given, and the line's number and text, with the byte and its column,
+--     or the span, or the line's spans.
+-- 75. Each span's text is what its kind says, so a caller colouring a
+--     span by its kind colours the right thing. On every line of point
+--     72's varied set, `varied_records_to_classify`, formatted with the
+--     small limits and without limits, the text of a key span or a string
+--     span is one whole quoted string: it starts with a quote and ends
+--     with the first quote after it that is not part of an escape (point
+--     14). A string is a key exactly when it is followed directly by a
+--     colon (point 47), so the byte after a key span is a colon and the
+--     byte after a string span is not. The text of a number span is a
+--     number to the built-in decoder, given one span's text at a time;
+--     the formatter itself still decodes nothing (point 20). The text of a
+--     literal span is exactly `true`, `false` or `null`, and that of a
+--     trimmed span is a marker: `…`, one space, a count, and ` more item`,
+--     ` more items`, ` more character` or ` more characters`. With the
+--     small limits, `  "{k:v}": "\"q\", and"  … 3 more characters` has
+--     key 2–9, string 11–23 then trimmed 25–46, holding `"{k:v}"`,
+--     `"\"q\", and"` and `… 3 more characters`, and the bytes after the
+--     first two are a colon and a space; a backslash shown here is one
+--     byte of the line. The key spans keep the record's keys as written,
+--     in its order: without limits, the key spans of four nested records
+--     of the set, read line by line, hold exactly their keys, listed by
+--     hand, since decoding a record loses the order of its keys: `"a"` to
+--     `"f"`, each deeper than the one before, for the record ten levels
+--     deep; `"integers"`, `"decimals"`, `"exponents"` then `"minus zero"`,
+--     not in sorted order; `"é ü ñ"`, `"emoji"` then `"escaped"`; and
+--     `"a"`, `"b"`, `"c"` then `"d"` for `unevenly_spaced_record`. The
+--     first case checks each key and string span's first byte, and its end
+--     against the string's closing quote; the second checks the byte after
+--     each key and string span; the third decodes each number span's text;
+--     the fourth and fifth compare each literal and trimmed span's text
+--     with the three words and the marker's shape. Each of the five also
+--     checks that the set holds what it checks, every literal word and
+--     every form of marker among them. The sixth compares, for each of the
+--     four records, the texts of its key spans in order with its keys. A
+--     failure names the record, whether the small limits were given, and
+--     the line's number and text, with the span and its first byte, its
+--     end column, its text or the byte after it, or the record and the
+--     texts of its key spans.
 --
 -- The formatter is given JSON text and its lines are checked as text; no
 -- config is loaded. Only points 18, 30, 38, 39 and 40 decode a record,
@@ -367,16 +1063,89 @@
 -- check that its own records are JSON, point 40 to check that a record
 -- longer than the default limits comes out whole; decoding cannot see key
 -- order or how a number is written, which point 15 checks on the text, nor
--- how a string is written, which point 16 checks. For text that is not
--- valid JSON the lines are not compared with any expected lines: only the
--- checks of points 17 and 42 are made. With limits, the lines are
--- compared with expected lines or with the lines the same text gives
--- without limits, or with the lines of the same record hiding fewer items
--- (point 31), or searched for `…` outside strings (point 38). The count of
+-- how a string is written, which point 16 checks. Point 75 decodes no
+-- record, only the text of each number span, one at a time, to check that
+-- it is a number. For text that is not valid JSON the lines are not
+-- compared with any expected lines: only the
+-- checks of points 17 and 42 are made, and point 69 classifies the lines
+-- without comparing their spans with any expected spans. With limits, the
+-- lines are compared with expected lines or with the lines the same text
+-- gives without limits, or with the lines of the same record hiding fewer
+-- items (point 31), or searched for `…` outside strings (points 38 and
+-- 73), or classified (points 56, 60, 67, 69, 71, 72, 73, 74 and 75). The count of
 -- trimmed places is checked against an expected number and against the
--- markers in the lines (points 25, 32, 36, 37, 38, 39, 40 and 41) and
--- against the same call on the main thread (point 43); besides, one case
--- checks that hidden items add nothing to it.
+-- markers in the lines (points 25, 32, 36, 37, 38, 39, 40 and 41), against
+-- the same call on the main thread (point 43), against the trimmed spans of
+-- the lines (points 56 and 73) and against an expected number on both sides
+-- of classifying the lines (point 67); besides, one case checks that hidden
+-- items add nothing to it. The cases of points 44 to 75 give the formatter
+-- one line instead, and compare the spans it returns, or the text they
+-- hold and leave out, with what is expected, or check that classifying a
+-- blank line does not raise (point 50), or check that no span starts in a
+-- line's indentation (point 51), or check each span's length in bytes against
+-- its token's and its end against the line's byte length (point 65), or look on
+-- a line for a span of each kind the formatter lists (point 66), or compare
+-- a line's spans with the same line's spans classified again, in another
+-- order or by a freshly loaded copy of the formatter, or measure the heap
+-- after classifying 100,000 lines (point 67), or measure the heap's growth
+-- while classifying a line holding a string of a megabyte (point 68) or a
+-- word of a megabyte (point 70), or
+-- check that every span of a line of unexpected shape is well formed,
+-- classifying it inside `pcall` under an instruction limit (point 69), or
+-- compare the spans a copy of the formatter loaded by path, where the
+-- editor's global is absent or `require` can load no module, gives a
+-- record's lines with expected spans and with the spans the spec's own
+-- copy gives them, and check that they are plain data (point 71), or
+-- find a varied set's lines of the shapes it must hold, check that every
+-- span of every line of the set is well formed, or count each line's
+-- spans of each kind and check the order of their kinds (point 72), or
+-- check each `…` outside and inside strings on every line of the varied
+-- set against the line's trimmed spans, count each record's trimmed spans
+-- against its trimmed places, or list the trimmed spans, none, of every
+-- line of the set formatted without limits (point 73), or check that every
+-- byte of every line of the varied set that is in no span is a space or
+-- punctuation, that no span begins or ends with a space, and which lines
+-- of the set have no spans (point 74), or compare the text of each span
+-- of every line of the varied set with what its kind says, check the byte
+-- after each key and string span, and compare the texts of the key spans
+-- of four records of the set with their keys as written (point 75);
+-- wherever a case reads spans through the spec's helpers, each span's kind
+-- is first checked against that list. They decode no record and pass no
+-- limits, but for one case of point 56, one of point 60, three of point 67,
+-- one of point 69, two of point 71, three of point 72, three of point 73,
+-- three of point 74 and five of point 75, which each format a record, or a
+-- text that is not valid JSON, with the small limits and classify its
+-- lines, the
+-- first counting their trimmed spans, the second listing the line each
+-- trimmed span is on, the three of
+-- point 67 comparing the lines' spans across calls, orders and freshly loaded
+-- copies, or the record's lines and trimmed places across two format
+-- calls, the one of point 69, which formats each text without limits too,
+-- checking that every span of every line is well formed, the two of point
+-- 71 comparing the spans a copy loaded by path gives the record's lines
+-- with expected spans and with the spec's own copy's, the three of
+-- point 72, which format each record of the varied set, the first only
+-- looking among its lines for the shapes the set must hold, without
+-- classifying them, the other two without limits too, checking that every
+-- span of every line is well formed, and how many spans of each kind each
+-- line has and in which order, the three of point 73, which format
+-- each record of the varied set, the first two without limits too,
+-- checking each `…` outside and inside strings against the line's trimmed
+-- spans, the third counting each record's trimmed spans against its
+-- trimmed places, the three of point 74, which format each record of
+-- the varied set without limits too, checking every byte in no span, the
+-- first and the last byte of each span, and which lines have no spans,
+-- and the five of point 75, which format each record of the varied set
+-- without limits too, checking the text of each span against its kind and
+-- the byte after each key and string span; the fourth case of point 73
+-- formats each record of the varied set without limits only, and lists
+-- each line's trimmed spans, and the sixth case of point 75 formats four
+-- records of the set without limits only and collects the texts of their
+-- key spans.
+-- One case of point 65 puts lines in a scratch buffer, the only case that
+-- does, and reads each span's text back through the editor. One case of
+-- point 66 compares the formatter's list of kinds with the five kinds, and one
+-- compares it, after classifying lines, with its copy as the spec loaded it.
 --
 -- Run with: nvim --headless -u NONE -l tests/jsonl_json_formatter_spec.lua
 
@@ -390,6 +1159,10 @@ local json_formatter = require("andrew.jsonl.json_formatter")
 --- The default limits as the module holds them when the spec loads it,
 --- before any case has formatted with them (point 41).
 local default_limits_as_loaded = vim.deepcopy(json_formatter.DEFAULT_LIMITS)
+
+--- The kinds as the module lists them when the spec loads it, before any
+--- case has classified a line (point 66).
+local token_kinds_as_loaded = vim.deepcopy(json_formatter.TOKEN_KINDS)
 
 --- Asserts that `text` formats to exactly the lines `expected`; a failure
 --- names the text it was given.
@@ -950,43 +1723,60 @@ test("a \\u escape for a surrogate pair is kept as its two escapes", function()
   assert_string_kept_byte_for_byte('"\\ud83d\\ude00"', 14)
 end)
 
---- Instructions the formatter may run on one short text before it counts as
---- looping; every text in this spec needs a few hundred at most.
+--- Instructions the formatter may run formatting one short text, or
+--- classifying one line, before it counts as looping; every text and line in
+--- this spec needs a few hundred at most.
 local INSTRUCTIONS_BEFORE_LOOPING = 1000000
 
---- Asserts that formatting `text` with `limits` returns, without raising and
---- without looping, a list of strings none of which holds a line feed or a
---- carriage return, and a count of trimmed places that is a number. A
---- failure names the text and whether the small limits were given.
----@param text string text that is not valid JSON
----@param limits JsonTrimLimits? `SMALL_LIMITS`, or nil to give the text alone
-local function assert_formats_to_lines_without_line_breaks(text, limits)
-  local label = vim.inspect(text) .. (limits and " with small limits" or "")
-  -- A count hook is not called inside compiled code, so the JIT is off while
-  -- the hook turns a loop into an error, and the code earlier cases compiled
-  -- is flushed: turning the JIT off does not stop that code from running.
+--- Calls `action` with the arguments given, inside `pcall`, under a count
+--- hook that raises once `INSTRUCTIONS_BEFORE_LOOPING` instructions have run,
+--- and returns what `pcall` returns (points 17 and 69). A count hook is not
+--- called inside compiled code, so the JIT is off while the hook turns a loop
+--- into an error, and the code earlier cases compiled is flushed: turning the
+--- JIT off does not stop that code from running.
+---@param action function the formatter's `format` or `spans`
+---@param ... any the arguments, passed as given: one left out stays left out
+---@return boolean has_returned
+---@return any first_result what `action` returned first, or what it raised
+---@return any second_result what `action` returned second
+local function pcall_before_looping(action, ...)
   jit.off()
   jit.flush()
   debug.sethook(function()
     error(("still running after %d instructions"):format(INSTRUCTIONS_BEFORE_LOOPING))
   end, "", INSTRUCTIONS_BEFORE_LOOPING)
+  local has_returned, first_result, second_result = pcall(action, ...)
+  debug.sethook()
+  jit.on()
+  return has_returned, first_result, second_result
+end
+
+--- Asserts that formatting `text` with `limits` returns, without raising and
+--- without looping, a list of strings none of which holds a line feed or a
+--- carriage return, and a count of trimmed places that is a number, and
+--- returns those strings, the lines, for point 69 to classify. A failure
+--- names the text and whether the small limits were given.
+---@param text string text that is not valid JSON
+---@param limits JsonTrimLimits? `SMALL_LIMITS`, or nil to give the text alone
+---@return string[] lines the lines the formatter returned
+local function assert_formats_to_lines_without_line_breaks(text, limits)
+  local label = vim.inspect(text) .. (limits and " with small limits" or "")
   -- Without limits the formatter is given the text alone, as point 17 has
   -- it: passing nil is a call of its own (point 40).
   ---@type boolean, any, any
   local ok, lines, trimmed_places
   if limits then
-    ok, lines, trimmed_places = pcall(json_formatter.format, text, limits)
+    ok, lines, trimmed_places = pcall_before_looping(json_formatter.format, text, limits)
   else
-    ok, lines, trimmed_places = pcall(json_formatter.format, text)
+    ok, lines, trimmed_places = pcall_before_looping(json_formatter.format, text)
   end
-  debug.sethook()
-  jit.on()
   assert_eq(ok, true, label .. " raised: " .. tostring(lines))
   assert_list_of_strings(lines, "the result for " .. label)
   for position, line in ipairs(lines) do
     assert_nil(line:find("[\r\n]"), ("%s line %d holds a line break:"):format(label, position))
   end
   assert_eq(type(trimmed_places), "number", label .. ", the type of the trimmed places:")
+  return lines
 end
 
 --- Text that is not valid JSON: closers with nothing open, a record cut off
@@ -2617,10 +3407,25 @@ test("wherever the limit falls on a surrogate pair, the shown part is at most el
   end
 end)
 
+--- The byte position of the quote closing the string whose opening quote
+--- is at byte `opening_quote_at` of `line`: the first quote after it that
+--- is not part of an escape, the byte after a backslash belonging to the
+--- escape (point 14); nil when the string never closes (points 38 and 75).
+---@param line string a line as the formatter returns it
+---@param opening_quote_at integer the byte position of the string's opening quote
+---@return integer? closing_quote_at
+local function closing_quote_of_string(line, opening_quote_at)
+  local closing_quote_at = line:find('["\\]', opening_quote_at + 1)
+  while closing_quote_at and line:sub(closing_quote_at, closing_quote_at) == "\\" do
+    closing_quote_at = line:find('["\\]', closing_quote_at + 2)
+  end
+  return closing_quote_at
+end
+
 --- The byte positions of the `…` that stand outside strings in `line`, a
---- line the formatter returned. A string ends at the first quote that is not
---- part of an escape: the byte after a backslash belongs to the escape
---- (point 14). A string that never closes runs to the end of the line.
+--- line the formatter returned. A string ends at the quote
+--- `closing_quote_of_string` finds (point 14); a string that never closes
+--- runs to the end of the line.
 ---@param line string
 ---@return integer[] positions
 local function ellipses_outside_strings(line)
@@ -2638,18 +3443,11 @@ local function ellipses_outside_strings(line)
       position = ellipsis_at + #"…"
     else
       -- Pass over the string the quote opens, up to its closing quote.
-      position = quote_at + 1
-      while true do
-        local at = line:find('["\\]', position)
-        if not at then
-          return positions
-        end
-        position = at + 1
-        if line:sub(at, at) == '"' then
-          break
-        end
-        position = position + 1
+      local closing_quote_at = closing_quote_of_string(line, quote_at)
+      if not closing_quote_at then
+        return positions
       end
+      position = closing_quote_at + 1
     end
   end
 end
@@ -3039,17 +3837,18 @@ test("every text of point 17 that is not valid JSON, formatted with the small li
   end
 end)
 
-test("an array longer than the limit that never closes, ends in a comma, has a comma before its bracket or a closer of the wrong kind among its hidden items does not raise with the small limits", function()
-  for _, text in ipairs({ "[1,2,3,4,5", "[1,2,3,", "[1,2,3,]", '[1,2,3,{"a":1],5]' }) do
-    assert_formats_to_lines_without_line_breaks(text, SMALL_LIMITS)
-  end
-end)
-
-test("a string longer than the limit that never closes, whose cut meets a backslash or a \\u escape cut off by the end of the text, with a \\u escape of too few digits or with bytes that are not UTF-8 at the cut does not raise with the small limits", function()
+--- The texts of point 42 beyond point 17's, that break inside the paths
+--- trimming adds, one list for each case of point 42 after its first, which
+--- formats point 17's texts: arrays longer than the limit, strings longer
+--- than the limit with the bytes each is written with, and raw line breaks
+--- in hidden items and cut strings. Point 69 classifies every line the
+--- formatter returns for each.
+---@type { arrays: string[], strings: { text: string, bytes: integer }[], line_breaks: string[] }
+local texts_of_point_42 = {
+  arrays = { "[1,2,3,4,5", "[1,2,3,", "[1,2,3,]", '[1,2,3,{"a":1],5]' },
   -- Bytes that are not UTF-8 are written as Lua's decimal escapes, each
   -- followed by something that is not a digit.
-  ---@type { text: string, bytes: integer }[]
-  local texts = {
+  strings = {
     { text = '"0123456789abcdef', bytes = 17 },
     { text = '"012345678\\', bytes = 11 },
     { text = '"0123456789\\', bytes = 12 },
@@ -3061,15 +3860,8 @@ test("a string longer than the limit that never closes, whose cut meets a backsl
     { text = '"012345678\240\159abc"', bytes = 16 },
     { text = '"012345678\128abc"', bytes = 15 },
     { text = '"0123456789\128\128\128"', bytes = 15 },
-  }
-  for _, written in ipairs(texts) do
-    assert_bytes_as_written(written.text, written.bytes)
-    assert_formats_to_lines_without_line_breaks(written.text, SMALL_LIMITS)
-  end
-end)
-
-test("a raw line break inside a hidden item, between hidden items, or in the shown or the hidden part of a cut string gives with the small limits no line holding a line break", function()
-  for _, text in ipairs({
+  },
+  line_breaks = {
     '[1,2,3,"a\nb",5]',
     '[1,2,3,"a\r\nb",5]',
     "[1,2,3,4,\n5]",
@@ -3079,7 +3871,24 @@ test("a raw line break inside a hidden item, between hidden items, or in the sho
     '"01234\r56789abcdef"',
     '"0123456789ab\ncdef"',
     '"0123456789ab\r\ncdef"',
-  }) do
+  },
+}
+
+test("an array longer than the limit that never closes, ends in a comma, has a comma before its bracket or a closer of the wrong kind among its hidden items does not raise with the small limits", function()
+  for _, text in ipairs(texts_of_point_42.arrays) do
+    assert_formats_to_lines_without_line_breaks(text, SMALL_LIMITS)
+  end
+end)
+
+test("a string longer than the limit that never closes, whose cut meets a backslash or a \\u escape cut off by the end of the text, with a \\u escape of too few digits or with bytes that are not UTF-8 at the cut does not raise with the small limits", function()
+  for _, written in ipairs(texts_of_point_42.strings) do
+    assert_bytes_as_written(written.text, written.bytes)
+    assert_formats_to_lines_without_line_breaks(written.text, SMALL_LIMITS)
+  end
+end)
+
+test("a raw line break inside a hidden item, between hidden items, or in the shown or the hidden part of a cut string gives with the small limits no line holding a line break", function()
+  for _, text in ipairs(texts_of_point_42.line_breaks) do
     assert_formats_to_lines_without_line_breaks(text, SMALL_LIMITS)
   end
 end)
@@ -3104,6 +3913,1770 @@ test("the formatter loaded by path where the editor's global is absent trims a r
   local expected_lines, expected_trimmed_places = json_formatter.format(record_longer_than_the_default_limits, json_formatter.DEFAULT_LIMITS)
   assert_same_lines(lines, expected_lines, label)
   assert_eq(trimmed_places, expected_trimmed_places, label .. ", trimmed places:")
+end)
+
+--- Returns the spans of `line`, a line the formatter returns or a line of
+--- point 70, in the order they occur on the line, having checked that they
+--- are a list and that the kind of each is one the formatter lists (point
+--- 66); a failure names the line.
+---@param line string a line as the formatter returns it, or a line of point 70
+---@return JsonSpan[] spans
+local function spans_of_listed_kinds(line)
+  local spans = json_formatter.spans(line)
+  assert_eq(vim.islist(spans), true, vim.inspect(line) .. ", its spans are a list: " .. vim.inspect(spans))
+  assert_eq(vim.islist(json_formatter.TOKEN_KINDS), true, vim.inspect(line) .. ", the formatter's kinds to check its spans against are a list: " .. vim.inspect(json_formatter.TOKEN_KINDS))
+  for position, span in ipairs(spans) do
+    assert_eq(vim.list_contains(json_formatter.TOKEN_KINDS, span.kind), true, ("%s, span %d, its kind %s is one the formatter lists:"):format(vim.inspect(line), position, vim.inspect(span.kind)))
+  end
+  return spans
+end
+
+--- Asserts that `line`, a line the formatter returns or a line of point 70,
+--- classifies to exactly the spans `expected`, in the order they occur on
+--- the line; a failure names the line. Classification is given the line and
+--- nothing else.
+---@param line string a line as the formatter returns it, or a line of point 70
+---@param expected JsonSpan[] the spans classification must return, in order
+local function assert_spans(line, expected)
+  assert_deep_eq(spans_of_listed_kinds(line), expected, vim.inspect(line) .. ", spans:")
+end
+
+--- Asserts that the spans of `line`, a line the formatter returns, hold
+--- exactly the texts `span_texts`, in order, and leave exactly the texts
+--- `texts_outside_spans` before, between and after them; a failure names the
+--- line.
+---@param line string a line as the formatter returns it
+---@param span_texts string[] the text each span must hold, in order
+---@param texts_outside_spans string[] the text before the first span, between each two and after the last
+local function assert_texts_in_and_outside_spans(line, span_texts, texts_outside_spans)
+  ---@type string[]
+  local actual_span_texts = {}
+  ---@type string[]
+  local actual_texts_outside_spans = {}
+  local next_column = 0
+  for _, span in ipairs(spans_of_listed_kinds(line)) do
+    actual_span_texts[#actual_span_texts + 1] = line:sub(span.start_column + 1, span.end_column)
+    actual_texts_outside_spans[#actual_texts_outside_spans + 1] = line:sub(next_column + 1, span.start_column)
+    next_column = span.end_column
+  end
+  actual_texts_outside_spans[#actual_texts_outside_spans + 1] = line:sub(next_column + 1)
+  assert_deep_eq(actual_span_texts, span_texts, vim.inspect(line) .. ", the text of each span:")
+  assert_deep_eq(actual_texts_outside_spans, texts_outside_spans, vim.inspect(line) .. ", the text before, between and after the spans:")
+end
+
+--- Returns the spans of `line`, a line the formatter returns, whose kind
+--- is `kind`, in the order they occur on the line (points 54, 56, 58, 60,
+--- 61, 62, 63, 65, 66, 73 and 75).
+---@param line string a line as the formatter returns it
+---@param kind JsonTokenKind the kind of the spans to keep
+---@return JsonSpan[] spans_of_the_kind
+local function spans_of_kind(line, kind)
+  ---@type JsonSpan[]
+  local spans_of_the_kind = {}
+  for _, span in ipairs(spans_of_listed_kinds(line)) do
+    if span.kind == kind then
+      spans_of_the_kind[#spans_of_the_kind + 1] = span
+    end
+  end
+  return spans_of_the_kind
+end
+
+--- The spans of `  "name": "ada"` and of the same line with its comma
+--- (point 44).
+---@type JsonSpan[]
+local SPANS_OF_NAME_ADA = {
+  { start_column = 2, end_column = 8, kind = "key" },
+  { start_column = 10, end_column = 15, kind = "string" },
+}
+
+test('a member line with a string value, `  "name": "ada"`, has exactly two spans, key 2–8 then string 10–15, each a start column, an end column and a kind and nothing else', function()
+  assert_spans('  "name": "ada"', SPANS_OF_NAME_ADA)
+end)
+
+test("a member line with a string value that ends in the line's comma has the same two spans: the comma is in neither", function()
+  assert_spans('  "name": "ada",', SPANS_OF_NAME_ADA)
+end)
+
+test("the spans of a member line with a string value hold the key's and the string's quotes, and the indentation, the colon, the space after it and the line's comma are in no span", function()
+  assert_texts_in_and_outside_spans('  "name": "ada",', { '"name"', '"ada"' }, { "  ", ": ", "," })
+end)
+
+--- The spans of `  "n": 42` and of the same line with its comma (point 45).
+---@type JsonSpan[]
+local SPANS_OF_N_42 = {
+  { start_column = 2, end_column = 5, kind = "key" },
+  { start_column = 7, end_column = 9, kind = "number" },
+}
+
+--- The one span of `  7`, a number that is an item of an array, and of the
+--- same line with its comma (point 45).
+---@type JsonSpan[]
+local SPANS_OF_ITEM_7 = {
+  { start_column = 2, end_column = 3, kind = "number" },
+}
+
+test('a member line with a number value, `  "n": 42`, has exactly two spans, key 2–5 then number 7–9', function()
+  assert_spans('  "n": 42', SPANS_OF_N_42)
+end)
+
+test("a member line with a number value that ends in the line's comma has the same two spans: the comma is in neither", function()
+  assert_spans('  "n": 42,', SPANS_OF_N_42)
+end)
+
+test("an item of an array that is a number, `  7`, has exactly one span, number 2–3", function()
+  assert_spans("  7", SPANS_OF_ITEM_7)
+end)
+
+test("an item of an array that is a number, on a line that ends in the line's comma, `  7,`, has the same one span: the comma is in no span", function()
+  assert_spans("  7,", SPANS_OF_ITEM_7)
+end)
+
+test("a number that is the whole record, `42`, has exactly one span, number 0–2", function()
+  assert_spans("42", { { start_column = 0, end_column = 2, kind = "number" } })
+end)
+
+test('a member line with the value true and a comma, `  "b": true,`, has exactly two spans, key 2–5 then literal 7–11: the comma is in neither', function()
+  assert_spans('  "b": true,', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 11, kind = "literal" },
+  })
+end)
+
+test('a member line with the value false, `  "b": false`, has exactly two spans, key 2–5 then literal 7–12', function()
+  assert_spans('  "b": false', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 12, kind = "literal" },
+  })
+end)
+
+test('a member line with the value null, `  "b": null`, has exactly two spans, key 2–5 then literal 7–11', function()
+  assert_spans('  "b": null', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 11, kind = "literal" },
+  })
+end)
+
+test("an item of an array that is true, `  true`, has exactly one span, literal 2–6", function()
+  assert_spans("  true", { { start_column = 2, end_column = 6, kind = "literal" } })
+end)
+
+test("an item of an array that is null, on a line that ends in the line's comma, `  null,`, has exactly one span, literal 2–6: the comma is in no span", function()
+  assert_spans("  null,", { { start_column = 2, end_column = 6, kind = "literal" } })
+end)
+
+test("null as the whole record, `null`, has exactly one span, literal 0–4", function()
+  assert_spans("null", { { start_column = 0, end_column = 4, kind = "literal" } })
+end)
+
+test("false as the whole record, `false`, has exactly one span, literal 0–5", function()
+  assert_spans("false", { { start_column = 0, end_column = 5, kind = "literal" } })
+end)
+
+--- The one span of `  "item"`, a string that is an item of an array, and of
+--- the same line with its comma (point 47).
+---@type JsonSpan[]
+local SPANS_OF_STRING_ITEM = {
+  { start_column = 2, end_column = 8, kind = "string" },
+}
+
+test("an item of an array that is a string, on a line that ends in the line's comma, `  \"item\",`, has exactly one span, string 2–8, and no key span: the quotes are in the span and the comma is not", function()
+  assert_spans('  "item",', SPANS_OF_STRING_ITEM)
+end)
+
+test('an item of an array that is a string, `  "item"`, has the same one span, string 2–8, and no key span', function()
+  assert_spans('  "item"', SPANS_OF_STRING_ITEM)
+end)
+
+test('a string that is the whole record, `"whole"`, has exactly one span, string 0–7, holding its quotes, and no key span', function()
+  assert_spans('"whole"', { { start_column = 0, end_column = 7, kind = "string" } })
+end)
+
+test("a line holding only an opening or closing bracket or brace, `{`, `[`, `}` or `]`, has no spans: the result is a list with no elements, not nil", function()
+  for _, line in ipairs({ "{", "[", "}", "]" }) do
+    assert_spans(line, {})
+  end
+end)
+
+test("a closing brace or bracket that ends in the line's comma, `},` or `],`, has no spans", function()
+  for _, line in ipairs({ "},", "]," }) do
+    assert_spans(line, {})
+  end
+end)
+
+test("an empty object or array, `{}` or `[]`, has no spans, with the line's comma or without", function()
+  for _, line in ipairs({ "{}", "[]", "{},", "[]," }) do
+    assert_spans(line, {})
+  end
+end)
+
+test("a line holding only brackets or braces has no spans at any indentation: `    }`, `  ],`, `  {` and `    [],`", function()
+  for _, line in ipairs({ "    }", "  ],", "  {", "    []," }) do
+    assert_spans(line, {})
+  end
+end)
+
+--- The one span of a member line whose value opens an object or array, or
+--- is an empty one, with key `"a"` indented two spaces: `  "a": {`,
+--- `  "a": [`, `  "a": {}`, `  "a": []` and the last two with the line's
+--- comma (point 49).
+---@type JsonSpan[]
+local SPANS_OF_KEY_A_BEFORE_AN_OBJECT_OR_ARRAY = {
+  { start_column = 2, end_column = 5, kind = "key" },
+}
+
+test('a member line that opens an object or array, `  "a": {` or `  "a": [`, has exactly one span, key 2–5: the opening brace or bracket is in no span', function()
+  for _, line in ipairs({ '  "a": {', '  "a": [' }) do
+    assert_spans(line, SPANS_OF_KEY_A_BEFORE_AN_OBJECT_OR_ARRAY)
+  end
+end)
+
+test('a member line whose value is an empty object or array, `  "a": {}` or `  "a": []`, has exactly one span, key 2–5: the braces and brackets are in no span', function()
+  for _, line in ipairs({ '  "a": {}', '  "a": []' }) do
+    assert_spans(line, SPANS_OF_KEY_A_BEFORE_AN_OBJECT_OR_ARRAY)
+  end
+end)
+
+test("a member line whose value is an empty object or array that ends in the line's comma, `  \"a\": {},` or `  \"a\": [],`, has the same one span, key 2–5: the braces, brackets and comma are in no span", function()
+  for _, line in ipairs({ '  "a": {},', '  "a": [],' }) do
+    assert_spans(line, SPANS_OF_KEY_A_BEFORE_AN_OBJECT_OR_ARRAY)
+  end
+end)
+
+--- Lines holding nothing but spaces: one, two and four (point 50).
+---@type string[]
+local lines_of_only_spaces = { " ", "  ", "    " }
+--- Lines holding a tab: a tab alone, two tabs, a space before a tab, a tab
+--- before two spaces, a tab between spaces, and spaces and tabs in turn
+--- (point 50).
+---@type string[]
+local lines_holding_a_tab = { "\t", "\t\t", " \t", "\t  ", "  \t  ", " \t \t " }
+--- Every blank line: the empty line, the lines of only spaces and the lines
+--- holding a tab (point 50).
+---@type string[]
+local blank_lines = vim.list_extend(vim.list_extend({ "" }, lines_of_only_spaces), lines_holding_a_tab)
+
+test("the empty line has no spans: the result is a list with no elements, not nil", function()
+  assert_spans("", {})
+end)
+
+test("a line of only spaces, one, two or four of them, has no spans", function()
+  for _, line in ipairs(lines_of_only_spaces) do
+    assert_spans(line, {})
+  end
+end)
+
+test("a line holding a tab, or spaces and tabs, has no spans: a tab alone, two tabs, a space before a tab, a tab before spaces, a tab between spaces, and spaces and tabs in turn", function()
+  for _, line in ipairs(lines_holding_a_tab) do
+    assert_spans(line, {})
+  end
+end)
+
+test("classifying a blank line, empty or of only spaces and tabs, does not raise", function()
+  for _, line in ipairs(blank_lines) do
+    local has_returned, error_value = pcall(json_formatter.spans, line)
+    assert_eq(has_returned, true, vim.inspect(line) .. " raised: " .. tostring(error_value))
+  end
+end)
+
+--- The indentation of one level of nesting: two spaces (point 4).
+local INDENTATION_OF_ONE_LEVEL = "  "
+--- The deepest level at which point 51 writes point 44's member line.
+local DEEPEST_LEVEL = 10
+
+--- Returns point 44's member line, `"name": "ada"`, as the formatter writes
+--- it `depth` levels deep, with the line's comma or without (point 51).
+---@param depth integer the level of nesting, one for a member of the whole record
+---@param has_comma boolean whether the line ends in the line's comma
+---@return string line
+local function name_ada_line_at_depth(depth, has_comma)
+  return INDENTATION_OF_ONE_LEVEL:rep(depth) .. '"name": "ada"' .. (has_comma and "," or "")
+end
+
+--- Returns a copy of `spans` with every start and end column moved right by
+--- `bytes`, each kind unchanged (point 51).
+---@param spans JsonSpan[] the spans to move
+---@param bytes integer how many bytes to move each column right by
+---@return JsonSpan[] shifted_spans
+local function spans_shifted_by(spans, bytes)
+  ---@type JsonSpan[]
+  local shifted_spans = {}
+  for _, span in ipairs(spans) do
+    shifted_spans[#shifted_spans + 1] = { start_column = span.start_column + bytes, end_column = span.end_column + bytes, kind = span.kind }
+  end
+  return shifted_spans
+end
+
+test('a member line two levels deep, `    "name": "ada",`, has exactly two spans, key 4–10 then string 12–17', function()
+  assert_spans('    "name": "ada",', {
+    { start_column = 4, end_column = 10, kind = "key" },
+    { start_column = 12, end_column = 17, kind = "string" },
+  })
+end)
+
+test('a member line five levels deep, `          "name": "ada",`, has exactly two spans, key 10–16 then string 18–23', function()
+  assert_spans('          "name": "ada",', {
+    { start_column = 10, end_column = 16, kind = "key" },
+    { start_column = 18, end_column = 23, kind = "string" },
+  })
+end)
+
+test("the member line `\"name\": \"ada\"` written at each depth from one to ten, with the line's comma or without, has the kinds of depth one, each start and end moved right by exactly the bytes of indentation added", function()
+  for depth = 1, DEEPEST_LEVEL do
+    for _, has_comma in ipairs({ false, true }) do
+      local line = name_ada_line_at_depth(depth, has_comma)
+      assert_spans(line, spans_shifted_by(SPANS_OF_NAME_ADA, #INDENTATION_OF_ONE_LEVEL * (depth - 1)))
+    end
+  end
+end)
+
+test("on the member line `\"name\": \"ada\"` at each depth from one to ten, with the line's comma or without, no span starts before the first byte that is not a space: the indentation is in no span", function()
+  for depth = 1, DEEPEST_LEVEL do
+    for _, has_comma in ipairs({ false, true }) do
+      local line = name_ada_line_at_depth(depth, has_comma)
+      local first_non_space_column = line:find("[^ ]") - 1
+      for _, span in ipairs(spans_of_listed_kinds(line)) do
+        assert_eq(span.start_column >= first_non_space_column, true, ("%s, the %s span starts at %d, before the first byte that is not a space, at %d:"):format(vim.inspect(line), span.kind, span.start_column, first_non_space_column))
+      end
+    end
+  end
+end)
+
+test("an array's marker line two levels deep, `    … 2 more items`, has exactly one span, trimmed 4–20: it starts at the `…`, not at the indentation, and the count is no number span", function()
+  assert_spans("    … 2 more items", { { start_column = 4, end_column = 20, kind = "trimmed" } })
+end)
+
+test("an array's marker line one level deep, `  … 2 more items`, has exactly one span, trimmed 2–18", function()
+  assert_spans("  … 2 more items", { { start_column = 2, end_column = 18, kind = "trimmed" } })
+end)
+
+test("an array's marker line in the singular, `  … 1 more item`, has exactly one span, trimmed 2–17", function()
+  assert_spans("  … 1 more item", { { start_column = 2, end_column = 17, kind = "trimmed" } })
+end)
+
+--- Array marker lines as the formatter writes them, none of them one the
+--- first three cases of point 52 pin, each split into its indentation and
+--- its marker: three levels deep, a count of two digits, and the singular
+--- two levels deep (point 52).
+---@type { indentation: string, marker: string }[]
+local array_marker_lines = {
+  { indentation = "      ", marker = "… 2 more items" },
+  { indentation = "  ", marker = "… 12 more items" },
+  { indentation = "    ", marker = "… 1 more item" },
+}
+
+test("the one span of an array's marker line three levels deep, with a count of two digits, or in the singular two levels deep, is trimmed, holds the whole marker, the `…`, the count and the words, and ends at the line's byte length: only the indentation is outside it", function()
+  for _, marker_line in ipairs(array_marker_lines) do
+    local line = marker_line.indentation .. marker_line.marker
+    local spans = spans_of_listed_kinds(line)
+    assert_eq(#spans, 1, vim.inspect(line) .. ", how many spans:")
+    assert_eq(spans[1].kind, "trimmed", vim.inspect(line) .. ", the kind of the span:")
+    assert_eq(spans[1].end_column, #line, vim.inspect(line) .. ", the end of the trimmed span against the line's byte length:")
+    assert_eq(line:sub(spans[1].start_column + 1, spans[1].end_column), marker_line.marker, vim.inspect(line) .. ", the text of the trimmed span:")
+    assert_eq(line:sub(1, spans[1].start_column), marker_line.indentation, vim.inspect(line) .. ", the text before the trimmed span:")
+  end
+end)
+
+test('a member line whose string value was cut, `  "t": "0123456789",  … 3 more characters`, has exactly three spans, key 2–5, string 7–19 then trimmed 22–43: the comma and the two spaces before the marker are in no span', function()
+  assert_spans('  "t": "0123456789",  … 3 more characters', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 19, kind = "string" },
+    { start_column = 22, end_column = 43, kind = "trimmed" },
+  })
+end)
+
+test('a member line whose string value was cut, without the line\'s comma, `  "t": "0123456789"  … 3 more characters`, has exactly three spans, key 2–5, string 7–19 then trimmed 21–42', function()
+  assert_spans('  "t": "0123456789"  … 3 more characters', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 19, kind = "string" },
+    { start_column = 21, end_column = 42, kind = "trimmed" },
+  })
+end)
+
+test('a cut string that is an item of an array followed by a sibling, `  "0123456789",  … 3 more characters`, has exactly two spans, string 2–14 then trimmed 17–38: the line\'s comma is in neither', function()
+  assert_spans('  "0123456789",  … 3 more characters', {
+    { start_column = 2, end_column = 14, kind = "string" },
+    { start_column = 17, end_column = 38, kind = "trimmed" },
+  })
+end)
+
+test('a cut string that is the last item of an array, `  "0123456789"  … 3 more characters`, has exactly two spans, string 2–14 then trimmed 16–37', function()
+  assert_spans('  "0123456789"  … 3 more characters', {
+    { start_column = 2, end_column = 14, kind = "string" },
+    { start_column = 16, end_column = 37, kind = "trimmed" },
+  })
+end)
+
+test('a cut string that is the whole record, `"0123456789"  … 3 more characters`, has exactly two spans, string 0–12 then trimmed 14–35', function()
+  assert_spans('"0123456789"  … 3 more characters', {
+    { start_column = 0, end_column = 12, kind = "string" },
+    { start_column = 14, end_column = 35, kind = "trimmed" },
+  })
+end)
+
+--- The lines of point 53, a cut string and its marker as a member's value
+--- with the line's comma and without, as an item of an array with the
+--- line's comma and as its last item, and as the whole record; each with
+--- the text its spans must hold, in order, and the text it must leave
+--- before, between and after them.
+---@type { line: string, span_texts: string[], texts_outside_spans: string[] }[]
+local lines_of_a_cut_string_and_its_marker = {
+  { line = '  "t": "0123456789",  … 3 more characters', span_texts = { '"t"', '"0123456789"', "… 3 more characters" }, texts_outside_spans = { "  ", ": ", ",  ", "" } },
+  { line = '  "t": "0123456789"  … 3 more characters', span_texts = { '"t"', '"0123456789"', "… 3 more characters" }, texts_outside_spans = { "  ", ": ", "  ", "" } },
+  { line = '  "0123456789",  … 3 more characters', span_texts = { '"0123456789"', "… 3 more characters" }, texts_outside_spans = { "  ", ",  ", "" } },
+  { line = '  "0123456789"  … 3 more characters', span_texts = { '"0123456789"', "… 3 more characters" }, texts_outside_spans = { "  ", "  ", "" } },
+  { line = '"0123456789"  … 3 more characters', span_texts = { '"0123456789"', "… 3 more characters" }, texts_outside_spans = { "", "  ", "" } },
+}
+
+test("on every line of a cut string and its marker, the string span ends at the string's closing quote, the trimmed span runs from the `…` to the end of the line, and the line's comma and the two spaces before the marker are in no span", function()
+  for _, cut in ipairs(lines_of_a_cut_string_and_its_marker) do
+    assert_texts_in_and_outside_spans(cut.line, cut.span_texts, cut.texts_outside_spans)
+  end
+end)
+
+test('a member line whose key was cut and whose value is a number, `  "0123456789": 1,  … 6 more characters`, has exactly three spans, key 2–14, number 16–17 then trimmed 20–41: the cut key is still a key, and the line\'s comma and the two spaces before the marker are in no span', function()
+  assert_spans('  "0123456789": 1,  … 6 more characters', {
+    { start_column = 2, end_column = 14, kind = "key" },
+    { start_column = 16, end_column = 17, kind = "number" },
+    { start_column = 20, end_column = 41, kind = "trimmed" },
+  })
+end)
+
+test('a member line whose key was cut and whose value is a number, without the line\'s comma, `  "0123456789": 1  … 6 more characters`, has exactly three spans, key 2–14, number 16–17 then trimmed 19–40: the number ends at its last digit, not at the marker', function()
+  assert_spans('  "0123456789": 1  … 6 more characters', {
+    { start_column = 2, end_column = 14, kind = "key" },
+    { start_column = 16, end_column = 17, kind = "number" },
+    { start_column = 19, end_column = 40, kind = "trimmed" },
+  })
+end)
+
+test('a member line whose key was cut and whose value is null, `  "0123456789": null  … 6 more characters`, has exactly three spans, key 2–14, literal 16–20 then trimmed 22–43: the literal ends at its last letter, not at the marker', function()
+  assert_spans('  "0123456789": null  … 6 more characters', {
+    { start_column = 2, end_column = 14, kind = "key" },
+    { start_column = 16, end_column = 20, kind = "literal" },
+    { start_column = 22, end_column = 43, kind = "trimmed" },
+  })
+end)
+
+test('a member line whose key was cut and whose value is a short string, `  "0123456789": "v",  … 6 more characters`, has exactly three spans, key 2–14, string 16–19 then trimmed 22–43: the marker is the key\'s, not the string\'s', function()
+  assert_spans('  "0123456789": "v",  … 6 more characters', {
+    { start_column = 2, end_column = 14, kind = "key" },
+    { start_column = 16, end_column = 19, kind = "string" },
+    { start_column = 22, end_column = 43, kind = "trimmed" },
+  })
+end)
+
+--- The marker of the key `0123456789abcdef` cut to ten characters, which
+--- ends each line of points 54 and 55 and is the first of the two markers
+--- on each line of point 56.
+local MARKER_OF_THE_CUT_KEY = "… 6 more characters"
+
+--- The lines of point 54, a cut key with a value that is not cut: a
+--- number with the line's comma and without, null, and a short string,
+--- each ending in MARKER_OF_THE_CUT_KEY.
+---@type string[]
+local lines_of_a_cut_key_with_its_value = {
+  '  "0123456789": 1,  … 6 more characters',
+  '  "0123456789": 1  … 6 more characters',
+  '  "0123456789": null  … 6 more characters',
+  '  "0123456789": "v",  … 6 more characters',
+}
+
+test("each line of a cut key with a value that is not cut has exactly one trimmed span, which holds the key's whole marker and ends at the line's byte length", function()
+  for _, line in ipairs(lines_of_a_cut_key_with_its_value) do
+    local trimmed_spans = spans_of_kind(line, "trimmed")
+    assert_eq(#trimmed_spans, 1, vim.inspect(line) .. ", how many trimmed spans:")
+    assert_eq(trimmed_spans[1].end_column, #line, vim.inspect(line) .. ", the end of the trimmed span against the line's byte length:")
+    assert_eq(line:sub(trimmed_spans[1].start_column + 1, trimmed_spans[1].end_column), MARKER_OF_THE_CUT_KEY, vim.inspect(line) .. ", the text of the trimmed span:")
+  end
+end)
+
+test('a member line whose key was cut and whose value opens an array or object, `  "0123456789": [  … 6 more characters` or `  "0123456789": {  … 6 more characters`, has exactly two spans, key 2–14 then trimmed 19–40: the opening bracket or brace and the two spaces before the marker are in no span', function()
+  for _, line in ipairs({ '  "0123456789": [  … 6 more characters', '  "0123456789": {  … 6 more characters' }) do
+    assert_spans(line, {
+      { start_column = 2, end_column = 14, kind = "key" },
+      { start_column = 19, end_column = 40, kind = "trimmed" },
+    })
+  end
+end)
+
+test('a member line whose key was cut and whose value is an empty object or array that ends in the line\'s comma, `  "0123456789": {},  … 6 more characters` or `  "0123456789": [],  … 6 more characters`, has exactly two spans, key 2–14 then trimmed 21–42: the braces, brackets and comma are in no span', function()
+  for _, line in ipairs({ '  "0123456789": {},  … 6 more characters', '  "0123456789": [],  … 6 more characters' }) do
+    assert_spans(line, {
+      { start_column = 2, end_column = 14, kind = "key" },
+      { start_column = 21, end_column = 42, kind = "trimmed" },
+    })
+  end
+end)
+
+test('a member line whose key was cut and whose value is an empty array or object, without the line\'s comma, `  "0123456789": []  … 6 more characters` or `  "0123456789": {}  … 6 more characters`, has exactly two spans, key 2–14 then trimmed 20–41: the brackets and braces are in no span', function()
+  for _, line in ipairs({ '  "0123456789": []  … 6 more characters', '  "0123456789": {}  … 6 more characters' }) do
+    assert_spans(line, {
+      { start_column = 2, end_column = 14, kind = "key" },
+      { start_column = 20, end_column = 41, kind = "trimmed" },
+    })
+  end
+end)
+
+--- The lines of point 55, a cut key whose value opens an object or array
+--- or is an empty one, with the line's comma and without, each with the
+--- text it must leave before, between and after its two spans, the key
+--- and MARKER_OF_THE_CUT_KEY.
+---@type { line: string, texts_outside_spans: string[] }[]
+local lines_of_a_cut_key_before_an_object_or_array = {
+  { line = '  "0123456789": [  … 6 more characters', texts_outside_spans = { "  ", ": [  ", "" } },
+  { line = '  "0123456789": {  … 6 more characters', texts_outside_spans = { "  ", ": {  ", "" } },
+  { line = '  "0123456789": {},  … 6 more characters', texts_outside_spans = { "  ", ": {},  ", "" } },
+  { line = '  "0123456789": [],  … 6 more characters', texts_outside_spans = { "  ", ": [],  ", "" } },
+  { line = '  "0123456789": []  … 6 more characters', texts_outside_spans = { "  ", ": []  ", "" } },
+  { line = '  "0123456789": {}  … 6 more characters', texts_outside_spans = { "  ", ": {}  ", "" } },
+}
+
+test("on every line of a cut key whose value opens an object or array, or is an empty one, the spans hold the key and the key's whole marker, and every bracket, brace and comma is outside them", function()
+  for _, cut in ipairs(lines_of_a_cut_key_before_an_object_or_array) do
+    assert_texts_in_and_outside_spans(cut.line, { '"0123456789"', MARKER_OF_THE_CUT_KEY }, cut.texts_outside_spans)
+  end
+end)
+
+test('a member line whose key and string value were both cut, `  "0123456789": "0123456789",  … 6 more characters  … 3 more characters`, has exactly four spans, key 2–14, string 16–28, trimmed 31–52 then trimmed 54–75: each marker is a span of its own, the key\'s first', function()
+  assert_spans('  "0123456789": "0123456789",  … 6 more characters  … 3 more characters', {
+    { start_column = 2, end_column = 14, kind = "key" },
+    { start_column = 16, end_column = 28, kind = "string" },
+    { start_column = 31, end_column = 52, kind = "trimmed" },
+    { start_column = 54, end_column = 75, kind = "trimmed" },
+  })
+end)
+
+test('a member line whose key and string value were both cut, without the line\'s comma, `  "0123456789": "0123456789"  … 6 more characters  … 3 more characters`, has exactly four spans, key 2–14, string 16–28, trimmed 30–51 then trimmed 53–74', function()
+  assert_spans('  "0123456789": "0123456789"  … 6 more characters  … 3 more characters', {
+    { start_column = 2, end_column = 14, kind = "key" },
+    { start_column = 16, end_column = 28, kind = "string" },
+    { start_column = 30, end_column = 51, kind = "trimmed" },
+    { start_column = 53, end_column = 74, kind = "trimmed" },
+  })
+end)
+
+test("on a line with two markers, the first trimmed span ends where its marker's last word ends, the two spaces before the second marker are in no span, and the second trimmed span ends at the end of the line", function()
+  ---@type { line: string, texts_outside_spans: string[] }[]
+  local lines_with_two_markers = {
+    { line = '  "0123456789": "0123456789",  … 6 more characters  … 3 more characters', texts_outside_spans = { "  ", ": ", ",  ", "  ", "" } },
+    { line = '  "0123456789": "0123456789"  … 6 more characters  … 3 more characters', texts_outside_spans = { "  ", ": ", "  ", "  ", "" } },
+  }
+  for _, cut in ipairs(lines_with_two_markers) do
+    assert_texts_in_and_outside_spans(cut.line, { '"0123456789"', '"0123456789"', MARKER_OF_THE_CUT_KEY, "… 3 more characters" }, cut.texts_outside_spans)
+  end
+end)
+
+test('a record whose key and string value are both cut, `{"0123456789abcdef":"0123456789XYZ","b":2}`, formatted with the small limits, reports two trimmed places, and its lines hold two trimmed spans in all, one per trimmed place', function()
+  local text = '{"0123456789abcdef":"0123456789XYZ","b":2}'
+  local label = vim.inspect(text) .. " with small limits"
+  local lines, trimmed_places = json_formatter.format(text, SMALL_LIMITS)
+  assert_eq(trimmed_places, 2, label .. ", trimmed places:")
+  local trimmed_spans = 0
+  for _, line in ipairs(lines) do
+    trimmed_spans = trimmed_spans + #spans_of_kind(line, "trimmed")
+  end
+  assert_eq(trimmed_spans, trimmed_places, label .. ", trimmed spans in its lines against the trimmed places:")
+end)
+
+test("an array's marker line two levels deep whose count has a thousands separator, `    … 9,979 more items`, has exactly one span, trimmed 4–24: the comma of the count is not the line's comma, and its digits are no number span", function()
+  assert_spans("    … 9,979 more items", { { start_column = 4, end_column = 24, kind = "trimmed" } })
+end)
+
+test("an array's marker line whose count has two thousands separators, `  … 12,345,678 more items`, has exactly one span, trimmed 2–27: neither comma of the count ends it, and no group of its digits is a number span", function()
+  assert_spans("  … 12,345,678 more items", { { start_column = 2, end_column = 27, kind = "trimmed" } })
+end)
+
+test('a member line whose string value was cut with a count that has a thousands separator, `  "t": "0123456789",  … 37,907 more characters`, has exactly three spans, key 2–5, string 7–19 then trimmed 22–48: the line\'s comma is in no span, and the comma of the count is in the trimmed span', function()
+  assert_spans('  "t": "0123456789",  … 37,907 more characters', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 19, kind = "string" },
+    { start_column = 22, end_column = 48, kind = "trimmed" },
+  })
+end)
+
+test('a cut string that is the whole record with a count that has a thousands separator, `"0123456789"  … 37,907 more characters`, has exactly two spans, string 0–12 then trimmed 14–40', function()
+  assert_spans('"0123456789"  … 37,907 more characters', {
+    { start_column = 0, end_column = 12, kind = "string" },
+    { start_column = 14, end_column = 40, kind = "trimmed" },
+  })
+end)
+
+test("on every line whose marker has a count with thousands separators, no span is of kind number, and the trimmed span holds the whole marker, the count's commas and digits included, up to the end of the line", function()
+  ---@type { line: string, span_texts: string[], texts_outside_spans: string[] }[]
+  local lines_with_thousands_separators = {
+    { line = "    … 9,979 more items", span_texts = { "… 9,979 more items" }, texts_outside_spans = { "    ", "" } },
+    { line = "  … 12,345,678 more items", span_texts = { "… 12,345,678 more items" }, texts_outside_spans = { "  ", "" } },
+    { line = '  "t": "0123456789",  … 37,907 more characters', span_texts = { '"t"', '"0123456789"', "… 37,907 more characters" }, texts_outside_spans = { "  ", ": ", ",  ", "" } },
+    { line = '"0123456789"  … 37,907 more characters', span_texts = { '"0123456789"', "… 37,907 more characters" }, texts_outside_spans = { "", "  ", "" } },
+  }
+  for _, cut in ipairs(lines_with_thousands_separators) do
+    for _, span in ipairs(spans_of_listed_kinds(cut.line)) do
+      assert_eq(span.kind ~= "number", true, ("%s, a number span at %d–%d:"):format(vim.inspect(cut.line), span.start_column, span.end_column))
+    end
+    assert_texts_in_and_outside_spans(cut.line, cut.span_texts, cut.texts_outside_spans)
+  end
+end)
+
+test('a member line whose string value holds a colon, `  "k": "a: b"`, has exactly two spans, key 2–5 then string 7–13: the colon inside the value makes no key and does not split the string', function()
+  assert_spans('  "k": "a: b"', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 13, kind = "string" },
+  })
+end)
+
+test('a member line whose string value holds an escaped quote then a colon, `  "k": "x\\": y",`, has exactly two spans, key 2–5 then string 7–15: the string runs past the escaped quote to its own closing quote, and the line\'s comma is in neither', function()
+  assert_spans('  "k": "x\\": y",', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 15, kind = "string" },
+  })
+end)
+
+test('an item of an array that is a string holding a colon, `  "a: b",`, has exactly one span, string 2–8, and no key span', function()
+  assert_spans('  "a: b",', { { start_column = 2, end_column = 8, kind = "string" } })
+end)
+
+test('an item of an array that is a string holding an escaped quote then a colon, `  "x\\": y"`, has exactly one span, string 2–10, and no key span: the escaped quote followed by a colon does not end the string', function()
+  assert_spans('  "x\\": y"', { { start_column = 2, end_column = 10, kind = "string" } })
+end)
+
+test('a string holding a colon that is the whole record, `"a: b"`, has exactly one span, string 0–6, and no key span', function()
+  assert_spans('"a: b"', { { start_column = 0, end_column = 6, kind = "string" } })
+end)
+
+test("on every line whose value holds a colon, a member line has exactly one key span and an item of an array or the whole record none, and each string span holds the whole string, its colon included, up to its own closing quote", function()
+  ---@type { line: string, key_spans: integer, span_texts: string[], texts_outside_spans: string[] }[]
+  local lines_whose_value_holds_a_colon = {
+    { line = '  "k": "a: b"', key_spans = 1, span_texts = { '"k"', '"a: b"' }, texts_outside_spans = { "  ", ": ", "" } },
+    { line = '  "k": "x\\": y",', key_spans = 1, span_texts = { '"k"', '"x\\": y"' }, texts_outside_spans = { "  ", ": ", "," } },
+    { line = '  "a: b",', key_spans = 0, span_texts = { '"a: b"' }, texts_outside_spans = { "  ", "," } },
+    { line = '  "x\\": y"', key_spans = 0, span_texts = { '"x\\": y"' }, texts_outside_spans = { "  ", "" } },
+    { line = '"a: b"', key_spans = 0, span_texts = { '"a: b"' }, texts_outside_spans = { "", "" } },
+  }
+  for _, colon_line in ipairs(lines_whose_value_holds_a_colon) do
+    assert_eq(#spans_of_kind(colon_line.line, "key"), colon_line.key_spans, vim.inspect(colon_line.line) .. ", how many key spans:")
+    assert_texts_in_and_outside_spans(colon_line.line, colon_line.span_texts, colon_line.texts_outside_spans)
+  end
+end)
+
+test('a member line whose string value holds escaped quotes and a comma, `  "k": "say \\"hi\\", ok",`, has exactly two spans, key 2–5 then string 7–23: neither escaped quote ends the string, and the line\'s comma is in neither', function()
+  assert_spans('  "k": "say \\"hi\\", ok",', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 23, kind = "string" },
+  })
+end)
+
+test('a member line whose string value ends in an escaped backslash, `  "k": "a\\\\",`, has exactly two spans, key 2–5 then string 7–12: the escaped backslash does not stop the quote after it from ending the string', function()
+  assert_spans('  "k": "a\\\\",', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 12, kind = "string" },
+  })
+end)
+
+test('a member line whose key is an escaped backslash and whose value is an escaped backslash then an escaped quote, `  "\\\\": "\\\\\\""`, has exactly two spans, key 2–6 then string 8–14: the key ends at the quote after its escaped backslash, and the value\'s escaped quote does not end the value', function()
+  assert_spans('  "\\\\": "\\\\\\""', {
+    { start_column = 2, end_column = 6, kind = "key" },
+    { start_column = 8, end_column = 14, kind = "string" },
+  })
+end)
+
+test('a member line whose key holds two escaped quotes and a colon, `  "k\\": \\"": "v"`, has exactly two spans, key 2–11 then string 13–16: the escaped quote followed by a colon does not end the key', function()
+  assert_spans('  "k\\": \\"": "v"', {
+    { start_column = 2, end_column = 11, kind = "key" },
+    { start_column = 13, end_column = 16, kind = "string" },
+  })
+end)
+
+test("on every line whose key or string value holds escaped quotes or backslashes, each span starts on a quote and ends just after the quote that closes that string, and the line's comma, when it has one, is in no span", function()
+  ---@type { line: string, span_texts: string[], texts_outside_spans: string[] }[]
+  local lines_holding_escapes = {
+    { line = '  "k": "say \\"hi\\", ok",', span_texts = { '"k"', '"say \\"hi\\", ok"' }, texts_outside_spans = { "  ", ": ", "," } },
+    { line = '  "k": "a\\\\",', span_texts = { '"k"', '"a\\\\"' }, texts_outside_spans = { "  ", ": ", "," } },
+    { line = '  "\\\\": "\\\\\\""', span_texts = { '"\\\\"', '"\\\\\\""' }, texts_outside_spans = { "  ", ": ", "" } },
+    { line = '  "k\\": \\"": "v"', span_texts = { '"k\\": \\""', '"v"' }, texts_outside_spans = { "  ", ": ", "" } },
+  }
+  for _, line_holding_escapes in ipairs(lines_holding_escapes) do
+    assert_texts_in_and_outside_spans(line_holding_escapes.line, line_holding_escapes.span_texts, line_holding_escapes.texts_outside_spans)
+  end
+end)
+
+test('a member line whose string value holds `…`, `  "k": "a…b",`, has exactly two spans, key 2–5 then string 7–14: the `…` is part of the string and starts no trimmed span', function()
+  assert_spans('  "k": "a…b",', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 14, kind = "string" },
+  })
+end)
+
+test('an item of an array that is a string reading like an array\'s marker line, `  "… 3 more items",`, has exactly one span, string 2–20: a string that reads like a marker is a string', function()
+  assert_spans('  "… 3 more items",', { { start_column = 2, end_column = 20, kind = "string" } })
+end)
+
+test('a member line whose key holds `…`, `  "a…": "b",`, has exactly two spans, key 2–8 then string 10–13: the `…` is part of the key and starts no trimmed span', function()
+  assert_spans('  "a…": "b",', {
+    { start_column = 2, end_column = 8, kind = "key" },
+    { start_column = 10, end_column = 13, kind = "string" },
+  })
+end)
+
+test('an item of an array that is a string holding `…` after an escaped quote, `  "a\\"…",`, has exactly one span, string 2–10: the escaped quote does not end the string, so the `…` stays inside it', function()
+  assert_spans('  "a\\"…",', { { start_column = 2, end_column = 10, kind = "string" } })
+end)
+
+test('a member line whose cut string value holds `…` in its shown part, `  "t": "a…bcdefgh",  … 3 more characters`, has exactly three spans, key 2–5, string 7–20 then trimmed 23–44: the one trimmed span is the real marker', function()
+  assert_spans('  "t": "a…bcdefgh",  … 3 more characters', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 20, kind = "string" },
+    { start_column = 23, end_column = 44, kind = "trimmed" },
+  })
+end)
+
+test('the lines of `["a…b","…",3,4]`, formatted with the small limits, hold one trimmed span in all, on the line `  … 1 more item`, and its items `  "a…b",` and `  "…",` are string 2–9 and string 2–7', function()
+  local text = '["a…b","…",3,4]'
+  local label = vim.inspect(text) .. " with small limits"
+  local lines = json_formatter.format(text, SMALL_LIMITS)
+  ---@type string[]
+  local line_of_each_trimmed_span = {}
+  for _, line in ipairs(lines) do
+    for _ = 1, #spans_of_kind(line, "trimmed") do
+      line_of_each_trimmed_span[#line_of_each_trimmed_span + 1] = line
+    end
+  end
+  assert_deep_eq(line_of_each_trimmed_span, { "  … 1 more item" }, label .. ", the line of each trimmed span in its lines:")
+  assert_eq(lines[2], '  "a…b",', label .. ", line 2:")
+  assert_spans(lines[2], { { start_column = 2, end_column = 9, kind = "string" } })
+  assert_eq(lines[3], '  "…",', label .. ", line 3:")
+  assert_spans(lines[3], { { start_column = 2, end_column = 7, kind = "string" } })
+end)
+
+test("on every line whose string or key holds `…`, the `…` is inside that string's span: the four lines without a marker have no trimmed span, and the line of a cut string has exactly one, the real marker, from its `…` to the end of the line", function()
+  ---@type { line: string, trimmed_spans: integer, span_texts: string[], texts_outside_spans: string[] }[]
+  local lines_holding_ellipses_in_strings = {
+    { line = '  "k": "a…b",', trimmed_spans = 0, span_texts = { '"k"', '"a…b"' }, texts_outside_spans = { "  ", ": ", "," } },
+    { line = '  "… 3 more items",', trimmed_spans = 0, span_texts = { '"… 3 more items"' }, texts_outside_spans = { "  ", "," } },
+    { line = '  "a…": "b",', trimmed_spans = 0, span_texts = { '"a…"', '"b"' }, texts_outside_spans = { "  ", ": ", "," } },
+    { line = '  "a\\"…",', trimmed_spans = 0, span_texts = { '"a\\"…"' }, texts_outside_spans = { "  ", "," } },
+    { line = '  "t": "a…bcdefgh",  … 3 more characters', trimmed_spans = 1, span_texts = { '"t"', '"a…bcdefgh"', "… 3 more characters" }, texts_outside_spans = { "  ", ": ", ",  ", "" } },
+  }
+  for _, line_holding_ellipses in ipairs(lines_holding_ellipses_in_strings) do
+    assert_eq(#spans_of_kind(line_holding_ellipses.line, "trimmed"), line_holding_ellipses.trimmed_spans, vim.inspect(line_holding_ellipses.line) .. ", how many trimmed spans:")
+    assert_texts_in_and_outside_spans(line_holding_ellipses.line, line_holding_ellipses.span_texts, line_holding_ellipses.texts_outside_spans)
+  end
+end)
+
+test('an item of an array that is a string holding brackets and a comma, `  "[1,2]",`, has exactly one span, string 2–9: the brackets and the comma inside it do not end the string, and its digits are no number span', function()
+  assert_spans('  "[1,2]",', { { start_column = 2, end_column = 9, kind = "string" } })
+end)
+
+test('an item of an array that is a string holding a closing bracket, a comma and an opening bracket, `  "],[",`, has exactly one span, string 2–7: the closing bracket does not end the string, and only the comma after its closing quote is the line\'s', function()
+  assert_spans('  "],[",', { { start_column = 2, end_column = 7, kind = "string" } })
+end)
+
+test('a member line whose string value holds braces and a comma, `  "k": "{,}"`, has exactly two spans, key 2–5 then string 7–12: the braces and the comma are part of the string', function()
+  assert_spans('  "k": "{,}"', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 12, kind = "string" },
+  })
+end)
+
+test('a member line whose string value is a closing brace, `  "k": "}",`, has exactly two spans, key 2–5 then string 7–10: the brace inside the string is not the line\'s punctuation, and the line\'s comma is in neither', function()
+  assert_spans('  "k": "}",', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 10, kind = "string" },
+  })
+end)
+
+test("on every line whose string holds brackets, braces or commas, no span is of kind number, and each string span holds the whole string, the commas inside it included, up to its own closing quote, and the line's comma, when it has one, is in no span", function()
+  ---@type { line: string, span_texts: string[], texts_outside_spans: string[] }[]
+  local lines_holding_brackets_braces_or_commas = {
+    { line = '  "[1,2]",', span_texts = { '"[1,2]"' }, texts_outside_spans = { "  ", "," } },
+    { line = '  "],[",', span_texts = { '"],["' }, texts_outside_spans = { "  ", "," } },
+    { line = '  "k": "{,}"', span_texts = { '"k"', '"{,}"' }, texts_outside_spans = { "  ", ": ", "" } },
+    { line = '  "k": "}",', span_texts = { '"k"', '"}"' }, texts_outside_spans = { "  ", ": ", "," } },
+  }
+  for _, line_holding_brackets_braces_or_commas in ipairs(lines_holding_brackets_braces_or_commas) do
+    assert_eq(#spans_of_kind(line_holding_brackets_braces_or_commas.line, "number"), 0, vim.inspect(line_holding_brackets_braces_or_commas.line) .. ", how many number spans:")
+    assert_texts_in_and_outside_spans(line_holding_brackets_braces_or_commas.line, line_holding_brackets_braces_or_commas.span_texts, line_holding_brackets_braces_or_commas.texts_outside_spans)
+  end
+end)
+
+test('a member line whose value is a quoted number, `  "k": "1",`, has exactly two spans, key 2–5 then string 7–10: the quotes decide the kind, and the line has no number span', function()
+  assert_spans('  "k": "1",', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 10, kind = "string" },
+  })
+end)
+
+test('a member line whose value is a quoted number with a sign, a fraction and an exponent, `  "k": "-1.5e3"`, has exactly two spans, key 2–5 then string 7–15, and no number span', function()
+  assert_spans('  "k": "-1.5e3"', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 15, kind = "string" },
+  })
+end)
+
+test('an item of an array that is a string reading like a literal, `  "null"` or `  "true",`, has exactly one span, string 2–8, its quotes included, and no literal span', function()
+  for _, line in ipairs({ '  "null"', '  "true",' }) do
+    assert_spans(line, { { start_column = 2, end_column = 8, kind = "string" } })
+  end
+end)
+
+test('a string reading like a literal that is the whole record, `"false"`, has exactly one span, string 0–7, and no literal span', function()
+  assert_spans('"false"', { { start_column = 0, end_column = 7, kind = "string" } })
+end)
+
+test('a member line whose value is the number 1, `  "k": 1,`, and the same line with the value quoted, `  "k": "1",`, differ in their second span: number 7–8 for the first, string 7–10 for the second', function()
+  assert_spans('  "k": 1,', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 8, kind = "number" },
+  })
+  assert_spans('  "k": "1",', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 10, kind = "string" },
+  })
+end)
+
+test('an item of an array that is null, `  null`, and the same item quoted, `  "null"`, differ the same way: literal 2–6 for the first, string 2–8 for the second', function()
+  assert_spans("  null", { { start_column = 2, end_column = 6, kind = "literal" } })
+  assert_spans('  "null"', { { start_column = 2, end_column = 8, kind = "string" } })
+end)
+
+test("on every line whose string looks like a number or a literal, no span is of kind number or literal, each string span holds the whole string, its quotes included, and the line's comma, when it has one, is in no span", function()
+  ---@type { line: string, span_texts: string[], texts_outside_spans: string[] }[]
+  local lines_of_quoted_values = {
+    { line = '  "k": "1",', span_texts = { '"k"', '"1"' }, texts_outside_spans = { "  ", ": ", "," } },
+    { line = '  "k": "-1.5e3"', span_texts = { '"k"', '"-1.5e3"' }, texts_outside_spans = { "  ", ": ", "" } },
+    { line = '  "null"', span_texts = { '"null"' }, texts_outside_spans = { "  ", "" } },
+    { line = '  "true",', span_texts = { '"true"' }, texts_outside_spans = { "  ", "," } },
+    { line = '"false"', span_texts = { '"false"' }, texts_outside_spans = { "", "" } },
+  }
+  for _, line_of_quoted_value in ipairs(lines_of_quoted_values) do
+    assert_eq(#spans_of_kind(line_of_quoted_value.line, "number"), 0, vim.inspect(line_of_quoted_value.line) .. ", how many number spans:")
+    assert_eq(#spans_of_kind(line_of_quoted_value.line, "literal"), 0, vim.inspect(line_of_quoted_value.line) .. ", how many literal spans:")
+    assert_texts_in_and_outside_spans(line_of_quoted_value.line, line_of_quoted_value.span_texts, line_of_quoted_value.texts_outside_spans)
+  end
+end)
+
+test('a member line whose number value has a sign, a fraction and an exponent with its own sign, `  "n": -1.5e+10`, has exactly two spans, key 2–5 then number 7–15: the sign, the point and the exponent are all inside the one number span', function()
+  assert_spans('  "n": -1.5e+10', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 15, kind = "number" },
+  })
+end)
+
+test('a member line whose number value keeps a trailing zero, `  "n": 18.40,`, has exactly two spans, key 2–5 then number 7–12: the trailing zero is in the number span, and the line\'s comma is in neither', function()
+  assert_spans('  "n": 18.40,', {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 12, kind = "number" },
+  })
+end)
+
+test("an item of an array that is a number with an upper-case exponent with its own sign, `  1E+2`, has exactly one span, number 2–6", function()
+  assert_spans("  1E+2", { { start_column = 2, end_column = 6, kind = "number" } })
+end)
+
+test("an item of an array that is a number with a fraction and a negative exponent, `  1.2e-3`, has exactly one span, number 2–8", function()
+  assert_spans("  1.2e-3", { { start_column = 2, end_column = 8, kind = "number" } })
+end)
+
+test("an item of an array that is minus zero, `  -0,`, has exactly one span, number 2–4: the span starts at the minus sign, and the line's comma is in no span", function()
+  assert_spans("  -0,", { { start_column = 2, end_column = 4, kind = "number" } })
+end)
+
+test("an item of an array that is an integer of twenty digits, `  12345678901234567890,`, has exactly one span, number 2–22, over every digit as written, and the line's comma is in no span", function()
+  assert_spans("  12345678901234567890,", { { start_column = 2, end_column = 22, kind = "number" } })
+end)
+
+test("on every line whose number has a sign, a fraction, an exponent or twenty digits, exactly one span is of kind number and it holds the whole number as written, and the line's comma, when it has one, is in no span", function()
+  ---@type { line: string, span_texts: string[], texts_outside_spans: string[] }[]
+  local lines_of_numbers_as_written = {
+    { line = '  "n": -1.5e+10', span_texts = { '"n"', "-1.5e+10" }, texts_outside_spans = { "  ", ": ", "" } },
+    { line = '  "n": 18.40,', span_texts = { '"n"', "18.40" }, texts_outside_spans = { "  ", ": ", "," } },
+    { line = "  1E+2", span_texts = { "1E+2" }, texts_outside_spans = { "  ", "" } },
+    { line = "  1.2e-3", span_texts = { "1.2e-3" }, texts_outside_spans = { "  ", "" } },
+    { line = "  -0,", span_texts = { "-0" }, texts_outside_spans = { "  ", "," } },
+    { line = "  12345678901234567890,", span_texts = { "12345678901234567890" }, texts_outside_spans = { "  ", "," } },
+  }
+  for _, line_of_number in ipairs(lines_of_numbers_as_written) do
+    assert_eq(#spans_of_kind(line_of_number.line, "number"), 1, vim.inspect(line_of_number.line) .. ", how many number spans:")
+    assert_texts_in_and_outside_spans(line_of_number.line, line_of_number.span_texts, line_of_number.texts_outside_spans)
+  end
+end)
+
+test('a member line whose key and string value are both empty, `  "": ""`, has exactly two spans, key 2–4 then string 6–8: each holds its two quotes and nothing else, and the empty key is still a key', function()
+  assert_spans('  "": ""', {
+    { start_column = 2, end_column = 4, kind = "key" },
+    { start_column = 6, end_column = 8, kind = "string" },
+  })
+end)
+
+test('a member line whose key and string value are both empty, followed by the line\'s comma, `  "": "",`, has the same two spans, key 2–4 then string 6–8: the comma is in neither', function()
+  assert_spans('  "": "",', {
+    { start_column = 2, end_column = 4, kind = "key" },
+    { start_column = 6, end_column = 8, kind = "string" },
+  })
+end)
+
+test('an item of an array that is the empty string, `  "",`, has exactly one span, string 2–4, and no key span: the line\'s comma is in no span', function()
+  assert_spans('  "",', { { start_column = 2, end_column = 4, kind = "string" } })
+end)
+
+test('the empty string that is the whole record, `""`, has exactly one span, string 0–2', function()
+  assert_spans('""', { { start_column = 0, end_column = 2, kind = "string" } })
+end)
+
+test("on every line holding the empty string or the empty key, every span is two bytes long and holds exactly its two quotes, and the indentation, the colon, the space after it and the line's comma are in no span", function()
+  ---@type { line: string, span_texts: string[], texts_outside_spans: string[] }[]
+  local lines_holding_the_empty_string = {
+    { line = '  "": ""', span_texts = { '""', '""' }, texts_outside_spans = { "  ", ": ", "" } },
+    { line = '  "": "",', span_texts = { '""', '""' }, texts_outside_spans = { "  ", ": ", "," } },
+    { line = '  "",', span_texts = { '""' }, texts_outside_spans = { "  ", "," } },
+    { line = '""', span_texts = { '""' }, texts_outside_spans = { "", "" } },
+  }
+  for _, line_holding_the_empty_string in ipairs(lines_holding_the_empty_string) do
+    for position, span in ipairs(spans_of_listed_kinds(line_holding_the_empty_string.line)) do
+      assert_eq(span.end_column - span.start_column, 2, ("%s, span %d, its length in bytes:"):format(vim.inspect(line_holding_the_empty_string.line), position))
+    end
+    assert_texts_in_and_outside_spans(line_holding_the_empty_string.line, line_holding_the_empty_string.span_texts, line_holding_the_empty_string.texts_outside_spans)
+  end
+end)
+
+test('a member line whose key, string value and marker hold characters of more than one byte, `  "é": "ü",  … 3 more characters`, has exactly three spans, key 2–6, string 8–12 then trimmed 15–36: the columns count bytes, where counting characters would give key 2–5, string 7–10 then trimmed 13–32', function()
+  assert_spans('  "é": "ü",  … 3 more characters', {
+    { start_column = 2, end_column = 6, kind = "key" },
+    { start_column = 8, end_column = 12, kind = "string" },
+    { start_column = 15, end_column = 36, kind = "trimmed" },
+  })
+end)
+
+test('a member line whose key and string value hold characters of three and four bytes, `  "日本": "✓😀",`, has exactly two spans, key 2–10 then string 12–21: the columns count bytes, where counting characters would give key 2–6 then string 8–12', function()
+  assert_spans('  "日本": "✓😀",', {
+    { start_column = 2, end_column = 10, kind = "key" },
+    { start_column = 12, end_column = 21, kind = "string" },
+  })
+end)
+
+--- Lines whose keys, strings and marker hold characters of more than one
+--- byte, where byte columns and character columns differ: a cut string and
+--- its marker after the line's comma, and a member line with the line's
+--- comma and without; each with the token each span must hold, in order,
+--- and the text it must leave before, between and after them (point 65).
+---@type { line: string, span_texts: string[], texts_outside_spans: string[] }[]
+local lines_holding_multi_byte_characters = {
+  { line = '  "é": "ü",  … 3 more characters', span_texts = { '"é"', '"ü"', "… 3 more characters" }, texts_outside_spans = { "  ", ": ", ",  ", "" } },
+  { line = '  "日本": "✓😀",', span_texts = { '"日本"', '"✓😀"' }, texts_outside_spans = { "  ", ": ", "," } },
+  { line = '  "日本": "✓😀"', span_texts = { '"日本"', '"✓😀"' }, texts_outside_spans = { "  ", ": ", "" } },
+}
+
+test("on every line holding characters of more than one byte, the bytes from a span's start column up to, not including, its end column are exactly its token, and the end column minus the start column is the token's length in bytes", function()
+  for _, line_holding_multi_byte_characters in ipairs(lines_holding_multi_byte_characters) do
+    assert_texts_in_and_outside_spans(line_holding_multi_byte_characters.line, line_holding_multi_byte_characters.span_texts, line_holding_multi_byte_characters.texts_outside_spans)
+    for position, span in ipairs(spans_of_listed_kinds(line_holding_multi_byte_characters.line)) do
+      assert_eq(span.end_column - span.start_column, #line_holding_multi_byte_characters.span_texts[position], ("%s, span %d, its length in bytes:"):format(vim.inspect(line_holding_multi_byte_characters.line), position))
+    end
+  end
+end)
+
+test("the trimmed span of `  \"é\": \"ü\",  … 3 more characters` is 21 bytes long, the marker's length in bytes, although the marker has 19 characters: its `…` is three bytes", function()
+  local line = '  "é": "ü",  … 3 more characters'
+  local trimmed_spans = spans_of_kind(line, "trimmed")
+  assert_eq(#trimmed_spans, 1, vim.inspect(line) .. ", how many trimmed spans:")
+  assert_eq(trimmed_spans[1].end_column - trimmed_spans[1].start_column, 21, vim.inspect(line) .. ", the length of the trimmed span in bytes:")
+  assert_eq(vim.fn.strchars(line:sub(trimmed_spans[1].start_column + 1, trimmed_spans[1].end_column)), 19, vim.inspect(line) .. ", the characters of the trimmed span:")
+end)
+
+test("with the lines holding characters of more than one byte in a buffer, asking the editor for the text between each span's two columns returns that span's token", function()
+  ---@type string[]
+  local lines = {}
+  for _, line_holding_multi_byte_characters in ipairs(lines_holding_multi_byte_characters) do
+    lines[#lines + 1] = line_holding_multi_byte_characters.line
+  end
+  local buffer = vim.api.nvim_create_buf(false, true)
+  local has_returned, error_value = pcall(function()
+    vim.api.nvim_buf_set_lines(buffer, 0, -1, true, lines)
+    for line_number, line_holding_multi_byte_characters in ipairs(lines_holding_multi_byte_characters) do
+      local spans = spans_of_listed_kinds(line_holding_multi_byte_characters.line)
+      assert_eq(#spans, #line_holding_multi_byte_characters.span_texts, vim.inspect(line_holding_multi_byte_characters.line) .. ", how many spans:")
+      for position, span in ipairs(spans) do
+        local has_returned_text, text_in_buffer = pcall(vim.api.nvim_buf_get_text, buffer, line_number - 1, span.start_column, line_number - 1, span.end_column, {})
+        assert_eq(has_returned_text, true, ("%s, span %d, the editor raised getting the text between its columns: %s"):format(vim.inspect(line_holding_multi_byte_characters.line), position, tostring(text_in_buffer)))
+        assert_deep_eq(text_in_buffer, { line_holding_multi_byte_characters.span_texts[position] }, ("%s, span %d, the text the editor returns between its columns:"):format(vim.inspect(line_holding_multi_byte_characters.line), position))
+      end
+    end
+  end)
+  vim.api.nvim_buf_delete(buffer, { force = true }) -- finally: the buffer goes whether or not an assert raised
+  if not has_returned then
+    error(error_value, 0)
+  end
+end)
+
+test("on every line holding characters of more than one byte, no span ends beyond the line's byte length, and on a line that does not end in the line's comma the last span ends exactly there", function()
+  for _, line_holding_multi_byte_characters in ipairs(lines_holding_multi_byte_characters) do
+    local spans = spans_of_listed_kinds(line_holding_multi_byte_characters.line)
+    assert_eq(#spans, #line_holding_multi_byte_characters.span_texts, vim.inspect(line_holding_multi_byte_characters.line) .. ", how many spans:")
+    for position, span in ipairs(spans) do
+      assert_eq(span.end_column <= #line_holding_multi_byte_characters.line, true, ("%s, span %d ends at %d, beyond the line's byte length, %d:"):format(vim.inspect(line_holding_multi_byte_characters.line), position, span.end_column, #line_holding_multi_byte_characters.line))
+    end
+    if line_holding_multi_byte_characters.line:sub(-1) ~= "," then
+      assert_eq(spans[#spans].end_column, #line_holding_multi_byte_characters.line, vim.inspect(line_holding_multi_byte_characters.line) .. ", the end of the last span against the line's byte length:")
+    end
+  end
+end)
+
+test("the formatter exposes its kinds by name as one list holding exactly key, string, number, literal and trimmed, each once", function()
+  local kinds = json_formatter.TOKEN_KINDS
+  assert_eq(vim.islist(kinds), true, "the formatter's kinds are a list: " .. vim.inspect(kinds))
+  ---@type string[]
+  local sorted_kinds = vim.list_extend({}, kinds)
+  table.sort(sorted_kinds)
+  assert_deep_eq(sorted_kinds, { "key", "literal", "number", "string", "trimmed" }, "the formatter's kinds, sorted:")
+end)
+
+test("every kind the formatter lists is the kind of a span of some line: key and string on a member line with a string value, number on one with a number value, literal on one with true, and trimmed on an array's marker line", function()
+  ---@type table<string, string>
+  local line_of_kind = {
+    key = '  "name": "ada"',
+    string = '  "name": "ada"',
+    number = '  "n": 42',
+    literal = '  "b": true,',
+    trimmed = "  … 2 more items",
+  }
+  for _, kind in ipairs(json_formatter.TOKEN_KINDS) do
+    local line = line_of_kind[kind]
+    assert_eq(line ~= nil, true, ("the kind %s, a line in this case that returns a span of it:"):format(vim.inspect(kind)))
+    assert_eq(#spans_of_kind(line, kind), 1, ("%s, how many spans of kind %s:"):format(vim.inspect(line), kind))
+  end
+end)
+
+--- A record that, formatted with the small limits, gives lines holding spans
+--- of every kind: a key and its string value both cut, a cut string with its
+--- marker, a number with a sign and an exponent, true and null, a cut array,
+--- an object and an empty array as members' values (points 67 and 71).
+local record_of_every_span_kind = '{"0123456789abcdef":"0123456789XYZ","t":"0123456789abc","n":-1.5e+10,"b":true,"z":null,"list":[1,"two",3,4,5],"o":{"k":"v"},"e":[],"s":"short"}'
+
+test("classifying the same line twice returns equal spans, on every line of a record formatted with the small limits", function()
+  local label = vim.inspect(record_of_every_span_kind) .. " with small limits"
+  for position, line in ipairs((json_formatter.format(record_of_every_span_kind, SMALL_LIMITS))) do
+    local first_spans = spans_of_listed_kinds(line)
+    assert_deep_eq(spans_of_listed_kinds(line), first_spans, ("%s, line %d, %s, classified a second time:"):format(label, position, vim.inspect(line)))
+  end
+end)
+
+test("the lines of a record formatted with the small limits get the same spans classified in order, in reverse order, and each alone in a freshly loaded copy of the formatter", function()
+  local label = vim.inspect(record_of_every_span_kind) .. " with small limits"
+  local lines = json_formatter.format(record_of_every_span_kind, SMALL_LIMITS)
+  ---@type JsonSpan[][]
+  local spans_in_order = {}
+  for position, line in ipairs(lines) do
+    spans_in_order[position] = spans_of_listed_kinds(line)
+  end
+  ---@type JsonSpan[][]
+  local spans_in_reverse_order = {}
+  for position = #lines, 1, -1 do
+    spans_in_reverse_order[position] = spans_of_listed_kinds(lines[position])
+  end
+  ---@type table<string, boolean>
+  local is_kind_found = {}
+  for position, line in ipairs(lines) do
+    ---@module "andrew.jsonl.json_formatter"
+    local fresh_formatter = dofile(json_formatter_path)
+    local spans_alone = fresh_formatter.spans(line)
+    local line_label = ("%s, line %d, %s"):format(label, position, vim.inspect(line))
+    assert_deep_eq(spans_in_order[position], spans_alone, line_label .. ", classified in order against alone in a freshly loaded copy:")
+    assert_deep_eq(spans_in_reverse_order[position], spans_alone, line_label .. ", classified in reverse order against alone in a freshly loaded copy:")
+    for _, span in ipairs(spans_alone) do
+      is_kind_found[span.kind] = true
+    end
+  end
+  for _, kind in ipairs(json_formatter.TOKEN_KINDS) do
+    assert_eq(is_kind_found[kind], true, ("%s, a span of kind %s in its lines:"):format(label, kind))
+  end
+end)
+
+test('a freshly loaded copy of the formatter that has formatted nothing gives `  "name": "ada"`, `  "n": 42`, `  "b": true,`, a cut string with its marker and an array\'s marker line the spans points 44, 45, 46, 53 and 52 give them', function()
+  ---@type { line: string, spans: JsonSpan[] }[]
+  local lines_with_their_spans = {
+    { line = '  "name": "ada"', spans = SPANS_OF_NAME_ADA },
+    { line = '  "n": 42', spans = SPANS_OF_N_42 },
+    { line = '  "b": true,', spans = { { start_column = 2, end_column = 5, kind = "key" }, { start_column = 7, end_column = 11, kind = "literal" } } },
+    {
+      line = '  "t": "0123456789",  … 3 more characters',
+      spans = {
+        { start_column = 2, end_column = 5, kind = "key" },
+        { start_column = 7, end_column = 19, kind = "string" },
+        { start_column = 22, end_column = 43, kind = "trimmed" },
+      },
+    },
+    { line = "    … 2 more items", spans = { { start_column = 4, end_column = 20, kind = "trimmed" } } },
+  }
+  for _, line_with_its_spans in ipairs(lines_with_their_spans) do
+    ---@module "andrew.jsonl.json_formatter"
+    local fresh_formatter = dofile(json_formatter_path)
+    assert_deep_eq(fresh_formatter.spans(line_with_its_spans.line), line_with_its_spans.spans, vim.inspect(line_with_its_spans.line) .. ", spans from a freshly loaded copy that has formatted nothing:")
+  end
+end)
+
+test("classifying a record's lines between two format calls on the same text changes neither call's lines nor its trimmed places", function()
+  local label = vim.inspect(record_of_every_span_kind) .. " with small limits, formatted by a freshly loaded copy"
+  ---@module "andrew.jsonl.json_formatter"
+  local fresh_formatter = dofile(json_formatter_path)
+  local first_lines, first_trimmed_places = fresh_formatter.format(record_of_every_span_kind, SMALL_LIMITS)
+  local lines_before_classifying = vim.deepcopy(first_lines)
+  for _, line in ipairs(first_lines) do
+    fresh_formatter.spans(line)
+  end
+  local second_lines, second_trimmed_places = fresh_formatter.format(record_of_every_span_kind, SMALL_LIMITS)
+  assert_deep_eq(first_lines, lines_before_classifying, label .. ", the first call's lines after classifying them:")
+  assert_deep_eq(second_lines, lines_before_classifying, label .. ", the second call's lines against the first's:")
+  assert_eq(first_trimmed_places, 4, label .. ", the first call's trimmed places:")
+  assert_eq(second_trimmed_places, 4, label .. ", the second call's trimmed places:")
+end)
+
+test("each call returns a new list: changing a returned list or a span in it does not change what the next call returns for the same line", function()
+  for _, line in ipairs({ '  "t": "0123456789",  … 3 more characters', "    … 2 more items", "  },", "" }) do
+    local returned_spans = spans_of_listed_kinds(line)
+    local spans_as_returned = vim.deepcopy(returned_spans)
+    local next_spans = spans_of_listed_kinds(line)
+    for _, span in ipairs(returned_spans) do
+      span.start_column, span.end_column, span.kind = span.start_column + 100, span.end_column + 100, "number"
+    end
+    returned_spans[#returned_spans + 1] = { start_column = 0, end_column = 1, kind = "key" }
+    assert_deep_eq(next_spans, spans_as_returned, vim.inspect(line) .. ", what the next call returned, after the list the call before it returned was changed:")
+    assert_deep_eq(spans_of_listed_kinds(line), spans_as_returned, vim.inspect(line) .. ", classified again after the list an earlier call returned was changed:")
+  end
+end)
+
+test("classifying 100,000 different lines and dropping their spans leaves the heap, once collections stop shrinking it, within 64 KB of where it was: nothing is kept per line", function()
+  local LINES_TO_CLASSIFY = 100000
+  local KEPT_HEAP_BOUND_KILOBYTES = 64
+  ---@type string[]
+  local line_shapes = { '  "key %d": "value",', '  "n": %d,', '    "item %d"', '  "s%d": "0123456789",  … 3 more characters', '  "b%d": true' }
+  --- The heap once collections stop shrinking it: each collection gives back
+  --- only part of the buffers earlier cases grew, so one is not enough.
+  ---@return number heap_kilobytes
+  local function settled_heap_kilobytes()
+    local heap_kilobytes, previous_heap_kilobytes = collectgarbage("count"), math.huge
+    while heap_kilobytes < previous_heap_kilobytes do
+      collectgarbage("collect")
+      previous_heap_kilobytes, heap_kilobytes = heap_kilobytes, collectgarbage("count")
+    end
+    return heap_kilobytes
+  end
+  local heap_before = settled_heap_kilobytes()
+  for position = 1, LINES_TO_CLASSIFY do
+    json_formatter.spans(line_shapes[position % #line_shapes + 1]:format(position))
+  end
+  local heap_growth_kilobytes = settled_heap_kilobytes() - heap_before
+  assert_eq(heap_growth_kilobytes <= KEPT_HEAP_BOUND_KILOBYTES, true, ("heap growth after classifying %d different lines, dropping their spans and collecting until collections stop shrinking the heap: %.1f KB, against a bound of %d KB;"):format(LINES_TO_CLASSIFY, heap_growth_kilobytes, KEPT_HEAP_BOUND_KILOBYTES))
+end)
+
+test("a member line whose value is a string of 2,000 x followed by the line's comma and its marker, `… 37,907 more characters`, has exactly three spans, key 2–5, string 7–2,009 then trimmed 2,012–2,038: the string ends at its closing quote and the marker at the end of the line", function()
+  local line = '  "t": "' .. ("x"):rep(2000) .. '",  … 37,907 more characters'
+  local label = "the member line whose value is a string of 2,000 x followed by its marker"
+  assert_eq(#line, 2038, label .. ", its length in bytes:")
+  assert_deep_eq(json_formatter.spans(line), {
+    { start_column = 2, end_column = 5, kind = "key" },
+    { start_column = 7, end_column = 2009, kind = "string" },
+    { start_column = 2012, end_column = 2038, kind = "trimmed" },
+  }, label .. ", spans:")
+end)
+
+--- Two member lines whose string value has a megabyte between its quotes,
+--- 1,048,576 bytes, followed by the line's comma: one of plain characters,
+--- and one made only of `\n` escapes, 524,288 of them, whose end is found
+--- one escape at a time (point 68). Each has a name for a failure; the
+--- lines themselves are never printed.
+---@type { name: string, line: string }[]
+local member_lines_of_a_megabyte_string = {
+  { name = "the member line whose value is a string of 1,048,576 x", line = '  "t": "' .. ("x"):rep(1024 * 1024) .. '",' },
+  { name = "the member line whose value is a string of 524,288 \\n escapes", line = '  "t": "' .. ("\\n"):rep(512 * 1024) .. '",' },
+}
+
+test("a member line whose value is a string of a megabyte, of plain characters or only of \\n escapes, has exactly two spans, key 2–5 then string 7–1,048,585: the string span starts at its opening quote and ends just after its closing quote, before the line's comma", function()
+  for _, long_line in ipairs(member_lines_of_a_megabyte_string) do
+    assert_eq(#long_line.line, 1048586, long_line.name .. ", its length in bytes:")
+    assert_deep_eq(json_formatter.spans(long_line.line), {
+      { start_column = 2, end_column = 5, kind = "key" },
+      { start_column = 7, end_column = 1048585, kind = "string" },
+    }, long_line.name .. ", spans:")
+  end
+end)
+
+--- Asserts that classifying each line of `long_lines` returns and allocates
+--- at most 64 KB more than classifying `short_line`, which returns too, each
+--- heap growth measured as point 31's is (points 68 and 70). A long line is
+--- named in a failure by its name, never printed; a failure gives both
+--- growths and the bound.
+---@param short_line string the short line to compare with, printed in a failure
+---@param long_lines { name: string, line: string }[] the long lines, each with the name a failure gives it
+local function assert_long_lines_classified_without_copying(short_line, long_lines)
+  local GROWTH_BOUND_KILOBYTES = 64
+  local has_short_returned, short_error_text, short_growth = heap_growth_while(function()
+    json_formatter.spans(short_line)
+  end)
+  assert_eq(has_short_returned, true, vim.inspect(short_line) .. " raised: " .. short_error_text)
+  for _, long_line in ipairs(long_lines) do
+    local has_long_returned, long_error_text, long_growth = heap_growth_while(function()
+      json_formatter.spans(long_line.line)
+    end)
+    assert_eq(has_long_returned, true, long_line.name .. " raised: " .. long_error_text)
+    assert_eq(
+      long_growth - short_growth <= GROWTH_BOUND_KILOBYTES,
+      true,
+      ("heap growth classifying %s against %s: %.2f KB against %.2f KB, a bound of %d KB more;"):format(long_line.name, vim.inspect(short_line), long_growth, short_growth, GROWTH_BOUND_KILOBYTES)
+    )
+  end
+end
+
+test('classifying a member line whose value is a string of a megabyte, of plain characters or only of \\n escapes, allocates at most 64 KB more than classifying `  "t": "short",`: neither the line nor the string is copied', function()
+  assert_long_lines_classified_without_copying('  "t": "short",', member_lines_of_a_megabyte_string)
+end)
+
+--- Asserts that classifying `line`, which need not be a line the formatter
+--- returns, completes inside `pcall` within `INSTRUCTIONS_BEFORE_LOOPING`
+--- instructions and returns a list of spans a caller can apply as they are
+--- (point 69): each of a kind the formatter lists (point 66), starting at 0
+--- or later, ending after it starts and at or before the line's byte
+--- length, and starting at or after the end of the span before it. Which
+--- spans the line gets is not checked. A failure starts with `label`.
+---@param line string any line at all
+---@param label string names the line in a failure
+local function assert_spans_well_formed(line, label)
+  local has_returned, spans = pcall_before_looping(json_formatter.spans, line)
+  assert_eq(has_returned, true, label .. " raised: " .. tostring(spans))
+  assert_eq(vim.islist(spans), true, label .. ", its spans are a list: " .. vim.inspect(spans))
+  local previous_end_column = 0
+  for position, span in ipairs(spans) do
+    local span_label = ("%s, span %d, %s %s–%s,"):format(label, position, tostring(span.kind), tostring(span.start_column), tostring(span.end_column))
+    assert_eq(vim.list_contains(json_formatter.TOKEN_KINDS, span.kind), true, span_label .. " its kind is one the formatter lists:")
+    assert_eq(span.start_column >= 0, true, span_label .. " its start is at least 0:")
+    assert_eq(span.end_column > span.start_column, true, span_label .. " its end is after its start:")
+    assert_eq(span.end_column <= #line, true, ("%s its end is at most the line's byte length, %d:"):format(span_label, #line))
+    assert_eq(span.start_column >= previous_end_column, true, ("%s it starts at or after the end of the span before it, %d:"):format(span_label, previous_end_column))
+    previous_end_column = span.end_column
+  end
+end
+
+test("a line the formatter does not produce, of plain words, a string that never closes, a key with nothing after its colon, a colon or a comma alone, two strings in a row, a value followed by more words, with or without a … among them, }}}, a … alone, a lone backslash ending a string, only quotes or bytes that are not UTF-8, is classified without raising or looping to spans a caller can apply as they are", function()
+  for _, line in ipairs({
+    "only plain words and not JSON",
+    '  "a": "never closes',
+    '"never closes',
+    '  "a":',
+    '  "a": ',
+    '  "a": ,',
+    ":",
+    ",",
+    "  ,",
+    '"a" "b"',
+    '  "a" "b",',
+    '  "a": 1 more words',
+    '  "a": 1 more … words  … x',
+    "}}}",
+    "…",
+    '  "a": "ends in a lone backslash \\',
+    '"',
+    '"""',
+    '""""',
+    "\255\254",
+    '  "a\255": "\195"',
+    "\226\128",
+  }) do
+    assert_spans_well_formed(line, vim.inspect(line))
+  end
+end)
+
+test("every line the formatter returns for the texts of points 17 and 42, with the small limits and without, is classified without raising or looping to spans a caller can apply as they are", function()
+  ---@type string[]
+  local texts = vim.list_extend({}, texts_of_point_17)
+  vim.list_extend(texts, texts_of_point_42.arrays)
+  for _, written in ipairs(texts_of_point_42.strings) do
+    texts[#texts + 1] = written.text
+  end
+  vim.list_extend(texts, texts_of_point_42.line_breaks)
+  for _, text in ipairs(texts) do
+    for _, is_limited in ipairs({ true, false }) do
+      local lines = assert_formats_to_lines_without_line_breaks(text, is_limited and SMALL_LIMITS or nil)
+      for position, line in ipairs(lines) do
+        assert_spans_well_formed(line, ("%s%s, line %d, %s"):format(vim.inspect(text), is_limited and " with small limits" or "", position, vim.inspect(line)))
+      end
+    end
+  end
+end)
+
+test("a line of plain words, `hello world`, has no spans: a word that is not a number, `true`, `false` or `null` is not dressed up as data", function()
+  assert_spans("hello world", {})
+end)
+
+test("a word that is not exactly `true`, `false` or `null`, `nope`, `truthy,`, `tru`, `nul`, `nullx`, `True` or `NULL`, has no spans: a word that starts like a literal, holds one or is one in other letters is not a literal", function()
+  for _, line in ipairs({ "nope", "truthy,", "tru", "nul", "nullx", "True", "NULL" }) do
+    assert_spans(line, {})
+  end
+end)
+
+test("a word that is not a number as JSON writes one, `1e`, `-`, `1.`, `.5`, `+1`, `1x`, `0x10`, `NaN` or `Infinity`, has no spans: an exponent or a fraction with no digits, a minus alone, a plus sign, a letter after the digits, a hexadecimal number, NaN and Infinity are not numbers", function()
+  for _, line in ipairs({ "1e", "-", "1.", ".5", "+1", "1x", "0x10", "NaN", "Infinity" }) do
+    assert_spans(line, {})
+  end
+end)
+
+test("a colon alone, `:`, and a comma alone, `,`, have no spans: punctuation where a value would start is not a word", function()
+  for _, line in ipairs({ ":", "," }) do
+    assert_spans(line, {})
+  end
+end)
+
+test('a member line whose value is a word that is not a literal, `  "a": tru`, has exactly one span, key 2–5: the key keeps its span, and the word gets none', function()
+  assert_spans('  "a": tru', { { start_column = 2, end_column = 5, kind = "key" } })
+end)
+
+test('classifying a member line whose value is a word of a megabyte, a number of 1,048,576 digits or a word of 1,048,576 letters starting with `true`, gives its spans and allocates at most 64 KB more than classifying `  "n": 42,`: the word is checked where it lies in the line, and no piece of the line is copied', function()
+  ---@type { name: string, line: string, expected_spans: JsonSpan[] }[]
+  local long_lines = {
+    {
+      name = "the member line whose value is a number of 1,048,576 digits",
+      line = '  "n": ' .. ("1"):rep(1024 * 1024) .. ",",
+      expected_spans = { { start_column = 2, end_column = 5, kind = "key" }, { start_column = 7, end_column = 1048583, kind = "number" } },
+    },
+    {
+      name = "the member line whose value is a word of 1,048,576 letters starting with true",
+      line = '  "w": true' .. ("x"):rep(1024 * 1024 - 4) .. ",",
+      expected_spans = { { start_column = 2, end_column = 5, kind = "key" } },
+    },
+  }
+  for _, long_line in ipairs(long_lines) do
+    assert_deep_eq(json_formatter.spans(long_line.line), long_line.expected_spans, long_line.name .. ", spans:")
+  end
+  assert_long_lines_classified_without_copying('  "n": 42,', long_lines)
+end)
+
+--- Asserts that `spans_of_line`, the classification of a copy of the
+--- formatter loaded by path, gives every line of `record_of_every_span_kind`,
+--- formatted with the small limits by the spec's own copy into the 18
+--- expected lines, the spans written out here for it and the spans the
+--- spec's own copy gives it, as plain data: a list with no metatable of
+--- tables with no metatable, each holding exactly two numbers, its start and
+--- end columns, and a string, its kind, one the formatter lists. Between
+--- them the lines must return a span of every kind the formatter lists
+--- (point 71). Classifying a line must not raise. A failure starts with
+--- `environment_name` and names the line, or the kind, or how many lines
+--- the record gives when they are not 18.
+---@param spans_of_line fun(line: string): JsonSpan[] the classification of the copy loaded by path
+---@param environment_name string names the environment in a failure, e.g. "without the editor's global"
+local function assert_classifies_as_the_spec_copy_does(spans_of_line, environment_name)
+  ---@type { line: string, spans: JsonSpan[] }[]
+  local expected_lines_with_their_spans = {
+    { line = "{", spans = {} },
+    {
+      line = '  "0123456789": "0123456789",  … 6 more characters  … 3 more characters',
+      spans = {
+        { start_column = 2, end_column = 14, kind = "key" },
+        { start_column = 16, end_column = 28, kind = "string" },
+        { start_column = 31, end_column = 52, kind = "trimmed" },
+        { start_column = 54, end_column = 75, kind = "trimmed" },
+      },
+    },
+    {
+      line = '  "t": "0123456789",  … 3 more characters',
+      spans = {
+        { start_column = 2, end_column = 5, kind = "key" },
+        { start_column = 7, end_column = 19, kind = "string" },
+        { start_column = 22, end_column = 43, kind = "trimmed" },
+      },
+    },
+    { line = '  "n": -1.5e+10,', spans = { { start_column = 2, end_column = 5, kind = "key" }, { start_column = 7, end_column = 15, kind = "number" } } },
+    { line = '  "b": true,', spans = { { start_column = 2, end_column = 5, kind = "key" }, { start_column = 7, end_column = 11, kind = "literal" } } },
+    { line = '  "z": null,', spans = { { start_column = 2, end_column = 5, kind = "key" }, { start_column = 7, end_column = 11, kind = "literal" } } },
+    { line = '  "list": [', spans = { { start_column = 2, end_column = 8, kind = "key" } } },
+    { line = "    1,", spans = { { start_column = 4, end_column = 5, kind = "number" } } },
+    { line = '    "two",', spans = { { start_column = 4, end_column = 9, kind = "string" } } },
+    { line = "    3,", spans = { { start_column = 4, end_column = 5, kind = "number" } } },
+    { line = "    … 2 more items", spans = { { start_column = 4, end_column = 20, kind = "trimmed" } } },
+    { line = "  ],", spans = {} },
+    { line = '  "o": {', spans = { { start_column = 2, end_column = 5, kind = "key" } } },
+    { line = '    "k": "v"', spans = { { start_column = 4, end_column = 7, kind = "key" }, { start_column = 9, end_column = 12, kind = "string" } } },
+    { line = "  },", spans = {} },
+    { line = '  "e": [],', spans = { { start_column = 2, end_column = 5, kind = "key" } } },
+    { line = '  "s": "short"', spans = { { start_column = 2, end_column = 5, kind = "key" }, { start_column = 7, end_column = 14, kind = "string" } } },
+    { line = "}", spans = {} },
+  }
+  local lines = json_formatter.format(record_of_every_span_kind, SMALL_LIMITS)
+  assert_eq(#lines, #expected_lines_with_their_spans, environment_name .. ", how many lines the record gives with small limits:")
+  ---@type table<string, boolean>
+  local is_kind_returned = {}
+  for position, expected_line in ipairs(expected_lines_with_their_spans) do
+    local line = lines[position]
+    local label = ("%s, line %d, %s"):format(environment_name, position, vim.inspect(line))
+    assert_eq(line, expected_line.line, label .. ", its text:")
+    local is_classified, spans = pcall(spans_of_line, line)
+    assert_eq(is_classified, true, label .. ", classified without raising: " .. tostring(spans))
+    assert_eq(type(spans), "table", label .. ", the type of its spans:")
+    assert_nil(getmetatable(spans), label .. ", the metatable of its list of spans")
+    assert_eq(vim.islist(spans), true, label .. ", its spans are a list: " .. vim.inspect(spans))
+    for span_position, span in ipairs(spans) do
+      local span_label = ("%s, span %d"):format(label, span_position)
+      assert_eq(type(span), "table", span_label .. ", its type:")
+      assert_nil(getmetatable(span), span_label .. ", its metatable")
+      local field_count = 0
+      for _ in pairs(span) do
+        field_count = field_count + 1
+      end
+      assert_eq(field_count, 3, span_label .. ", how many fields it holds: " .. vim.inspect(span))
+      assert_eq(type(span.start_column), "number", span_label .. ", the type of its start column:")
+      assert_eq(type(span.end_column), "number", span_label .. ", the type of its end column:")
+      assert_eq(type(span.kind), "string", span_label .. ", the type of its kind:")
+      assert_eq(vim.list_contains(json_formatter.TOKEN_KINDS, span.kind), true, span_label .. ", its kind " .. vim.inspect(span.kind) .. " is one the formatter lists:")
+      is_kind_returned[span.kind] = true
+    end
+    assert_deep_eq(spans, expected_line.spans, label .. ", its spans:")
+    assert_deep_eq(spans, spans_of_listed_kinds(line), label .. ", its spans against the spec's own copy's:")
+  end
+  for _, kind in ipairs(json_formatter.TOKEN_KINDS) do
+    assert_eq(is_kind_returned[kind], true, ("%s, a span of kind %s in the lines:"):format(environment_name, kind))
+  end
+end
+
+test("the formatter loaded by path where the editor's global is absent classifies every line of a record formatted with the small limits to the expected spans, the spans the spec's own copy gives it, as plain data, a span of every kind among them", function()
+  local environment = copy_of_globals()
+  environment.vim = nil
+  ---@module "andrew.jsonl.json_formatter"
+  local formatter = setfenv(assert(loadfile(json_formatter_path)), environment)()
+  assert_classifies_as_the_spec_copy_does(formatter.spans, "without the editor's global")
+end)
+
+test("the formatter loaded by path where require can load no module classifies every line of a record formatted with the small limits to the expected spans, the spans the spec's own copy gives it, as plain data, a span of every kind among them", function()
+  local environment = copy_of_globals()
+  ---@param module_name string
+  environment.require = function(module_name)
+    error("the formatter requires " .. module_name)
+  end
+  ---@module "andrew.jsonl.json_formatter"
+  local formatter = setfenv(assert(loadfile(json_formatter_path)), environment)()
+  assert_classifies_as_the_spec_copy_does(formatter.spans, "without a module loader")
+end)
+
+--- The varied set the checks over formatted lines classify (points 72 to
+--- 75): point 38's records, `varied_records_with_ellipses`, and the two
+--- shapes they lack, a cut key before a number (point 25) and a cut string
+--- that is the last item a cut array shows (point 24).
+---@type string[]
+local varied_records_to_classify = vim.list_extend({}, varied_records_with_ellipses)
+vim.list_extend(varied_records_to_classify, { '{"0123456789abcdef":1,"b":2}', '["a","b","0123456789abcdef","d","e"]' })
+
+--- Formats every record of `varied_records_to_classify` with the small
+--- limits and without limits, and calls `check` with each line the formatter
+--- returns and a label naming the record, whether the small limits were
+--- given, and the line's number and text (points 72 to 75).
+---@param check fun(line: string, label: string)
+local function for_each_line_of_the_varied_set(check)
+  for _, text in ipairs(varied_records_to_classify) do
+    for _, is_limited in ipairs({ true, false }) do
+      local record_label = vim.inspect(text) .. (is_limited and " with small limits" or " without limits")
+      for position, line in ipairs((json_formatter.format(text, is_limited and SMALL_LIMITS or nil))) do
+        check(line, ("%s, line %d, %s"):format(record_label, position, vim.inspect(line)))
+      end
+    end
+  end
+end
+
+test("the varied set, formatted with the small limits, holds a cut string as a member's value, as an item and as the last item a cut array shows, a cut array, a cut key before a number, before an opening bracket and before a cut string, and strings holding `…`, colons, escaped quotes and brackets", function()
+  ---@type { shape: string, lines: string[] }[]
+  local shapes = {
+    { shape = "a cut string as a member's value, holding brackets, braces and a colon", lines = { '  "s": "a{b}[c],d:",  … 1 more character' } },
+    { shape = "a cut string as an item", lines = { '    "0123456789",  … 1 more character' } },
+    {
+      shape = "a cut string that is the last item a cut array shows, then the cut array's marker line",
+      lines = { '  "0123456789",  … 6 more characters', "  … 2 more items" },
+    },
+    { shape = "a cut key before a number", lines = { '  "0123456789": 1,  … 6 more characters' } },
+    { shape = "a cut key before an opening bracket", lines = { '  "0123456789": [  … 6 more characters' } },
+    {
+      shape = "a cut key before a cut string, both holding `…`, with a marker for each",
+      lines = { '  "0123…45678": "x…01234567"  … 4 more characters  … 3 more characters' },
+    },
+    {
+      shape = "a key holding braces and a colon before a cut string holding escaped quotes and a comma",
+      lines = { '  "{k:v}": "\\"q\\", and"  … 3 more characters' },
+    },
+    { shape = "a string holding `…` between escaped quotes", lines = { '  "\\"…\\"",' } },
+  }
+  ---@type string[][]
+  local lines_of_records = {}
+  for _, text in ipairs(varied_records_to_classify) do
+    lines_of_records[#lines_of_records + 1] = json_formatter.format(text, SMALL_LIMITS)
+  end
+  for _, shape in ipairs(shapes) do
+    local is_found = false
+    for _, lines in ipairs(lines_of_records) do
+      for first = 1, #lines - #shape.lines + 1 do
+        local is_match = true
+        for offset, expected_line in ipairs(shape.lines) do
+          is_match = is_match and lines[first + offset - 1] == expected_line
+        end
+        is_found = is_found or is_match
+      end
+    end
+    assert_eq(is_found, true, ("%s, the lines %s in a record of the varied set with small limits:"):format(shape.shape, vim.inspect(shape.lines)))
+  end
+end)
+
+test("on every line of the varied set, formatted with the small limits and without limits, each span starts at 0 or later, ends after it starts and at or before the line's byte length, and starts at or after the end of the span before it", function()
+  for_each_line_of_the_varied_set(assert_spans_well_formed)
+end)
+
+test("on every line of the varied set, formatted with the small limits and without limits, there is at most one key span, then at most one span that is a string, a number or a literal, then at most two trimmed spans, so no line has more than four spans", function()
+  --- Where a span of each kind stands on a line: the key first, then the
+  --- value, then the markers.
+  ---@type table<JsonTokenKind, integer>
+  local place_of_kind = { key = 1, string = 2, number = 2, literal = 2, trimmed = 3 }
+  ---@param line string
+  ---@param label string
+  for_each_line_of_the_varied_set(function(line, label)
+    ---@type integer[]
+    local spans_in_place = { 0, 0, 0 }
+    local previous_place = 1
+    for position, span in ipairs(spans_of_listed_kinds(line)) do
+      local place = place_of_kind[span.kind]
+      assert_eq(place ~= nil, true, ("%s, span %d, its kind %s, a place on the line in this case:"):format(label, position, vim.inspect(span.kind)))
+      assert_eq(place >= previous_place, true, ("%s, span %d, %s %d–%d, is of a kind that does not go before the kind of the span before it:"):format(label, position, span.kind, span.start_column, span.end_column))
+      spans_in_place[place] = spans_in_place[place] + 1
+      previous_place = place
+    end
+    assert_eq(spans_in_place[1] <= 1, true, ("%s, %d key spans, at most one:"):format(label, spans_in_place[1]))
+    assert_eq(spans_in_place[2] <= 1, true, ("%s, %d spans that are a string, a number or a literal, at most one:"):format(label, spans_in_place[2]))
+    assert_eq(spans_in_place[3] <= 2, true, ("%s, %d trimmed spans, at most two:"):format(label, spans_in_place[3]))
+  end)
+end)
+
+test("on every line of the varied set, formatted with the small limits and without limits, each `…` outside a string is the first bytes of a trimmed span, each trimmed span begins with `…`, and the line has as many trimmed spans as `…` outside strings", function()
+  local ellipses_found = 0
+  ---@param line string
+  ---@param label string
+  for_each_line_of_the_varied_set(function(line, label)
+    local trimmed_spans = spans_of_kind(line, "trimmed")
+    local ellipsis_positions = ellipses_outside_strings(line)
+    for _, ellipsis_at in ipairs(ellipsis_positions) do
+      ellipses_found = ellipses_found + 1
+      local is_start_of_a_trimmed_span = false
+      for _, span in ipairs(trimmed_spans) do
+        is_start_of_a_trimmed_span = is_start_of_a_trimmed_span or span.start_column == ellipsis_at - 1
+      end
+      assert_eq(is_start_of_a_trimmed_span, true, ("%s, the `…` outside a string at column %d is the first bytes of a trimmed span:"):format(label, ellipsis_at - 1))
+    end
+    for position, span in ipairs(trimmed_spans) do
+      assert_eq(line:sub(span.start_column + 1, span.start_column + #"…"), "…", ("%s, trimmed span %d, %d–%d, its first bytes:"):format(label, position, span.start_column, span.end_column))
+    end
+    assert_eq(#trimmed_spans, #ellipsis_positions, label .. ", trimmed spans against the `…` outside strings:")
+  end)
+  assert_eq(ellipses_found > 0, true, "the varied set, formatted with the small limits and without limits, has `…` outside strings:")
+end)
+
+test("on every line of the varied set, formatted with the small limits and without limits, no `…` inside a string or a key is in a trimmed span", function()
+  local ellipses_found = 0
+  ---@param line string
+  ---@param label string
+  for_each_line_of_the_varied_set(function(line, label)
+    local trimmed_spans = spans_of_kind(line, "trimmed")
+    local ellipsis_positions = ellipses_outside_strings(line)
+    local search_from = 1
+    while true do
+      local ellipsis_at = line:find("…", search_from, true)
+      if not ellipsis_at then
+        break
+      end
+      if not vim.list_contains(ellipsis_positions, ellipsis_at) then
+        ellipses_found = ellipses_found + 1
+        for position, span in ipairs(trimmed_spans) do
+          assert_eq(span.end_column <= ellipsis_at - 1 or span.start_column >= ellipsis_at - 1 + #"…", true, ("%s, trimmed span %d, %d–%d, ends at or before the `…` inside a string at column %d, or starts after it:"):format(label, position, span.start_column, span.end_column, ellipsis_at - 1))
+        end
+      end
+      search_from = ellipsis_at + #"…"
+    end
+  end)
+  assert_eq(ellipses_found > 0, true, "the varied set has `…` inside strings:")
+end)
+
+test("each record of the varied set, formatted with the small limits, has as many trimmed spans in its lines as the trimmed places it reports", function()
+  local all_trimmed_places = 0
+  for _, text in ipairs(varied_records_to_classify) do
+    local lines, trimmed_places = json_formatter.format(text, SMALL_LIMITS)
+    local trimmed_spans = 0
+    for _, line in ipairs(lines) do
+      trimmed_spans = trimmed_spans + #spans_of_kind(line, "trimmed")
+    end
+    assert_eq(trimmed_spans, trimmed_places, vim.inspect(text) .. " with small limits, trimmed spans in its lines against the trimmed places:")
+    all_trimmed_places = all_trimmed_places + trimmed_places
+  end
+  assert_eq(all_trimmed_places > 0, true, "the varied set has trimmed places with small limits:")
+end)
+
+test("without limits, no line of the varied set has a trimmed span", function()
+  for _, text in ipairs(varied_records_to_classify) do
+    for position, line in ipairs((json_formatter.format(text))) do
+      assert_deep_eq(spans_of_kind(line, "trimmed"), {}, ("%s without limits, line %d, %s, its trimmed spans:"):format(vim.inspect(text), position, vim.inspect(line)))
+    end
+  end
+end)
+
+test("on every line of the varied set, formatted with the small limits and without limits, every byte in no span is a space, a bracket, a brace, a comma or a colon, so no token is missed and no span stops short of its token's end", function()
+  ---@param line string
+  ---@param label string
+  for_each_line_of_the_varied_set(function(line, label)
+    local spans = spans_of_listed_kinds(line)
+    for column = 0, #line - 1 do
+      local is_in_a_span = false
+      for _, span in ipairs(spans) do
+        is_in_a_span = is_in_a_span or (span.start_column <= column and column < span.end_column)
+      end
+      if not is_in_a_span then
+        local byte = line:sub(column + 1, column + 1)
+        assert_eq(byte:find("^[ %[%]{},:]$") ~= nil, true, ("%s, the byte %d at column %d, in no span, is a space, a bracket, a brace, a comma or a colon:"):format(label, line:byte(column + 1), column))
+      end
+    end
+  end)
+end)
+
+test("on every line of the varied set, formatted with the small limits and without limits, no span begins or ends with a space", function()
+  ---@param line string
+  ---@param label string
+  for_each_line_of_the_varied_set(function(line, label)
+    for position, span in ipairs(spans_of_listed_kinds(line)) do
+      local span_label = ("%s, span %d, %s %d–%d,"):format(label, position, span.kind, span.start_column, span.end_column)
+      assert_eq(line:sub(span.start_column + 1, span.start_column + 1) == " ", false, span_label .. " begins with a space:")
+      assert_eq(line:sub(span.end_column, span.end_column) == " ", false, span_label .. " ends with a space:")
+    end
+  end)
+end)
+
+test("on every line of the varied set, formatted with the small limits and without limits, a line holding only brackets, braces and a comma has no spans, and every other line has at least one", function()
+  local lines_of_only_brackets, other_lines = 0, 0
+  ---@param line string
+  ---@param label string
+  for_each_line_of_the_varied_set(function(line, label)
+    local spans = spans_of_listed_kinds(line)
+    if line:find("^ *[%[%]{},]+$") then
+      lines_of_only_brackets = lines_of_only_brackets + 1
+      assert_deep_eq(spans, {}, label .. ", a line holding only brackets, braces and a comma, its spans:")
+    else
+      other_lines = other_lines + 1
+      assert_eq(#spans > 0, true, label .. ", a line holding more than brackets, braces and a comma, has at least one span:")
+    end
+  end)
+  assert_eq(lines_of_only_brackets > 0, true, "the varied set has lines holding only brackets, braces and a comma:")
+  assert_eq(other_lines > 0, true, "the varied set has lines holding more than brackets, braces and a comma:")
+end)
+
+test("on every line of the varied set, formatted with the small limits and without limits, the text of every key span and every string span starts with a quote and ends with the first quote after it that is not part of an escape", function()
+  local keys_checked, strings_checked = 0, 0
+  ---@param line string
+  ---@param label string
+  for_each_line_of_the_varied_set(function(line, label)
+    for position, span in ipairs(spans_of_listed_kinds(line)) do
+      if span.kind == "key" or span.kind == "string" then
+        keys_checked = keys_checked + (span.kind == "key" and 1 or 0)
+        strings_checked = strings_checked + (span.kind == "string" and 1 or 0)
+        local span_label = ("%s, span %d, %s %d–%d,"):format(label, position, span.kind, span.start_column, span.end_column)
+        assert_eq(line:sub(span.start_column + 1, span.start_column + 1), '"', span_label .. " its first byte:")
+        local closing_quote_at = closing_quote_of_string(line, span.start_column + 1)
+        assert_eq(span.end_column, closing_quote_at, span_label .. " its end column, just after the first quote after its opening one that is not part of an escape:")
+      end
+    end
+  end)
+  assert_eq(keys_checked > 0 and strings_checked > 0, true, ("the varied set has key spans and string spans: %d and %d:"):format(keys_checked, strings_checked))
+end)
+
+test("on every line of the varied set, formatted with the small limits and without limits, the byte after every key span is a colon and the byte after every string span is not", function()
+  local keys_checked, strings_checked = 0, 0
+  ---@param line string
+  ---@param label string
+  for_each_line_of_the_varied_set(function(line, label)
+    for position, span in ipairs(spans_of_listed_kinds(line)) do
+      if span.kind == "key" or span.kind == "string" then
+        keys_checked = keys_checked + (span.kind == "key" and 1 or 0)
+        strings_checked = strings_checked + (span.kind == "string" and 1 or 0)
+        local byte_after = line:sub(span.end_column + 1, span.end_column + 1)
+        assert_eq(byte_after == ":", span.kind == "key", ("%s, span %d, %s %d–%d, the byte after it, %s, is a colon exactly when the span is a key:"):format(label, position, span.kind, span.start_column, span.end_column, vim.inspect(byte_after)))
+      end
+    end
+  end)
+  assert_eq(keys_checked > 0 and strings_checked > 0, true, ("the varied set has key spans and string spans: %d and %d:"):format(keys_checked, strings_checked))
+end)
+
+test("on every line of the varied set, formatted with the small limits and without limits, the text of every number span is a number the built-in JSON decoder accepts", function()
+  local numbers_checked = 0
+  ---@param line string
+  ---@param label string
+  for_each_line_of_the_varied_set(function(line, label)
+    for position, span in ipairs(spans_of_kind(line, "number")) do
+      numbers_checked = numbers_checked + 1
+      local text = line:sub(span.start_column + 1, span.end_column)
+      local is_decoded, value = pcall(vim.json.decode, text)
+      assert_eq(is_decoded and type(value) == "number", true, ("%s, number span %d, %d–%d, its text %s decodes to a number, not %s:"):format(label, position, span.start_column, span.end_column, vim.inspect(text), vim.inspect(value)))
+    end
+  end)
+  assert_eq(numbers_checked > 0, true, "the varied set has number spans:")
+end)
+
+test("on every line of the varied set, formatted with the small limits and without limits, the text of every literal span is exactly true, false or null", function()
+  ---@type table<string, integer>
+  local literals_seen = { ["true"] = 0, ["false"] = 0, ["null"] = 0 }
+  ---@param line string
+  ---@param label string
+  for_each_line_of_the_varied_set(function(line, label)
+    for position, span in ipairs(spans_of_kind(line, "literal")) do
+      local text = line:sub(span.start_column + 1, span.end_column)
+      assert_eq(literals_seen[text] ~= nil, true, ("%s, literal span %d, %d–%d, its text %s is true, false or null:"):format(label, position, span.start_column, span.end_column, vim.inspect(text)))
+      literals_seen[text] = literals_seen[text] + 1
+    end
+  end)
+  for _, word in ipairs({ "true", "false", "null" }) do
+    assert_eq(literals_seen[word] > 0, true, ("the varied set has a literal span holding %s:"):format(word))
+  end
+end)
+
+test("on every line of the varied set, formatted with the small limits and without limits, the text of every trimmed span is `…`, one space, a count, and ` more item`, ` more items`, ` more character` or ` more characters`", function()
+  ---@type table<string, integer>
+  local units_seen = { item = 0, items = 0, character = 0, characters = 0 }
+  ---@param line string
+  ---@param label string
+  for_each_line_of_the_varied_set(function(line, label)
+    for position, span in ipairs(spans_of_kind(line, "trimmed")) do
+      local text = line:sub(span.start_column + 1, span.end_column)
+      local count, unit = text:match("^… (%d[%d,]*) more (%a+)$")
+      assert_eq(count ~= nil and units_seen[unit] ~= nil, true, ("%s, trimmed span %d, %d–%d, its text %s is `…`, one space, a count, and ` more item`, ` more items`, ` more character` or ` more characters`:"):format(label, position, span.start_column, span.end_column, vim.inspect(text)))
+      units_seen[unit] = units_seen[unit] + 1
+    end
+  end)
+  for _, unit in ipairs({ "item", "items", "character", "characters" }) do
+    assert_eq(units_seen[unit] > 0, true, ("the varied set has a trimmed span ending in ` more %s`:"):format(unit))
+  end
+end)
+
+test("the key spans of nested records of the varied set, formatted without limits, hold each record's keys as written, in the order the record has them, at every depth", function()
+  -- The keys are listed by hand: decoding a record loses their order.
+  ---@type { text: string, keys: string[] }[]
+  local records = {
+    { text = '{"a":[{"b":{"c":[[{"d":{"e":[1,{"f":"ten levels deep"}]}}]]}}]}', keys = { '"a"', '"b"', '"c"', '"d"', '"e"', '"f"' } },
+    { text = '{"integers":[0,42,-7,12345678901234567890],"decimals":[18.40,-0.5,3.14],"exponents":[1.2e-3,1E+2,-6.02E23],"minus zero":-0}', keys = { '"integers"', '"decimals"', '"exponents"', '"minus zero"' } },
+    { text = '{"é ü ñ":"✓ 漢字 😀","emoji":["😀","\\ud83d\\ude00"],"escaped":"\\u00e9\\n\\t\\/\\b\\f\\r"}', keys = { '"é ü ñ"', '"emoji"', '"escaped"' } },
+    { text = unevenly_spaced_record, keys = { '"a"', '"b"', '"c"', '"d"' } },
+  }
+  for _, record in ipairs(records) do
+    assert_eq(vim.list_contains(varied_records_to_classify, record.text), true, vim.inspect(record.text) .. " is a record of the varied set:")
+    ---@type string[]
+    local key_texts = {}
+    for _, line in ipairs((json_formatter.format(record.text))) do
+      for _, span in ipairs(spans_of_kind(line, "key")) do
+        key_texts[#key_texts + 1] = line:sub(span.start_column + 1, span.end_column)
+      end
+    end
+    assert_deep_eq(key_texts, record.keys, vim.inspect(record.text) .. " without limits, the texts of its key spans, in order:")
+  end
+end)
+
+test("classifying lines leaves the formatter's kinds holding the same five names, in the same order, they held when the spec loaded the formatter", function()
+  assert_deep_eq(json_formatter.TOKEN_KINDS, token_kinds_as_loaded, "the formatter's kinds after the span cases before this one:")
+  for _, line in ipairs({ '  "t": "0123456789",  … 3 more characters', '  "n": 42', '  "b": true,', "  … 2 more items", "}", "" }) do
+    json_formatter.spans(line)
+    assert_deep_eq(json_formatter.TOKEN_KINDS, token_kinds_as_loaded, vim.inspect(line) .. ", the formatter's kinds after classifying it:")
+  end
 end)
 
 _H.finish()

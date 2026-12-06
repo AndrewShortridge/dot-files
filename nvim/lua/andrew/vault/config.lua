@@ -351,13 +351,17 @@ M.tag_tree = {
 -- Vault index
 -- ---------------------------------------------------------------------------
 M.index = {
-  -- Directories to skip during filesystem traversal and watching.
+  -- Directories to skip during filesystem traversal and watching. Matched by
+  -- directory name at any depth. `trash` holds notes the owner has deleted by
+  -- hand (Obsidian's own trash is `.trash`); it is kept out so its notes never
+  -- answer a link or a search.
   skip_dirs = {
     [".obsidian"] = true,
     [".git"] = true,
     [".trash"] = true,
     [".vault-index"] = true,
     ["node_modules"] = true,
+    ["trash"] = true,
   },
 
   -- Batch size for background parsing (files per vim.schedule tick).
@@ -494,12 +498,14 @@ M.search = {
   -- broken links inside them. So they stay indexed and are filtered out of search
   -- results only. `.obsidian` appears in BOTH lists: skip_dirs keeps it out of the
   -- index (it holds no .md files), this keeps its JSON/CSS/JS out of file pickers.
+  -- `.zennotes` is ZenNotes' own directory (the app's marker of a vault); like
+  -- `.obsidian` it is app state, not notes, so searches leave it out too.
   --
   -- Case-insensitivity is load-bearing: user_templates.dir says "templates" while
   -- the folder on disk is "Templates".
   --
   -- Set to {} to search everything.
-  exclude_dirs = { ".obsidian", "Templates" },
+  exclude_dirs = { ".obsidian", "Templates", ".zennotes" },
 
   -- Known field names shown in completion (auto-extended from vault index).
   -- These are recognized by the tokenizer as field prefixes for field:value
@@ -535,7 +541,8 @@ M.search = {
     max_entries = 200,       -- maximum stored queries
   },
 
-  -- Show result statistics (match count, file count, timing) in search results.
+  -- Show the result summary ("N matches in M files", truncation warning) on
+  -- the advanced search pickers' info line. The time is shown either way.
   show_stats = true,
 
   -- Field name correction: suggest similar field names on typos.
@@ -606,7 +613,7 @@ M.graph = {
   max_nodes = 50,         -- safety cap for multi-hop collection
   bfs_batch_size = 100,    -- nodes per yield in async BFS
   default_depth = 1,      -- initial depth when opening graph
-  show_filter_bar = true, -- show the filter status + keybinding hints
+  show_filter_bar = true, -- show the "Filters:" status line (the key hints always show)
   -- Float dimensions (fraction of screen).
   float_width_ratio = 0.8,
   float_height_ratio = 0.6,
@@ -927,8 +934,6 @@ M.cache = {
   image_path_max = 500,
   fold_state_max = 500,
   file_content_max = 100,
-  query_result_max = 64,
-  query_ast_max = 128,   -- Max cached DQL ASTs (content-keyed, generation-independent)
 
   -- Memory-weighted byte budgets (total: 15 MB)
   file_content_bytes = 5 * 1024 * 1024,       -- 5 MB

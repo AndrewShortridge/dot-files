@@ -14,6 +14,12 @@
 --   * `!$omp end critical` must not mirror the tabstop that carries the
 --     `hint(...)` clause: `hint` is legal on `critical` and illegal on
 --     `end critical`, and the mirror reproduced it.
+--   * Every body writes code in the lowercase house style: outside string
+--     literals and comments, no all-capitals word of two or more letters
+--     except an MPI name (`MPI_COMM_WORLD` is the library's own spelling).
+--     Directive lines (`!\$omp`, `!dir$`) count as code. Fails if a body
+--     inserts `DO`, `REAL`, `.TRUE.`, `SQRT` or a `!dir$ IVDEP` choice list
+--     in capitals (verified by restoring the old `!dir$ NOVECTOR,...` list).
 --
 -- Run with: nvim --headless -u NONE -l tests/audit_fortran_snippets_spec.lua
 
@@ -164,6 +170,24 @@ test("end critical does not mirror the hint tabstop", function()
   assert_true(open_line:find("${1:", 1, true) ~= nil, "open line no longer owns tabstop 1:")
   assert_true(end_line:find("${1:", 1, true) == nil,
     "end critical mirrors tabstop 1 and so reproduces the hint clause:")
+end)
+
+test("every body writes code in lowercase", function()
+  for _, f in ipairs(contributed_files()) do
+    local base = vim.fn.fnamemodify(f.path, ":t")
+    for name, snip in pairs(read_json(f.path) --[[@as table<string, AuditFortranSnippetsDef>]]) do
+      for line in body_text(snip.body):gmatch("[^\n]+") do
+        local code = line:gsub("'[^']*'", "''"):gsub('"[^"]*"', '""')
+        -- A directive sentinel is code; any other `!` starts a comment.
+        local sentinel = code:match("^%s*!\\?%$()") or code:match("^%s*![Dd][Ii][Rr]%$()")
+        code = sentinel and code:sub(sentinel) or code:gsub("!.*", "")
+        for word in code:gmatch("%f[%w_][%a_][%w_]*") do
+          assert_true(word ~= word:upper() or not word:find("%u%u") or word:find("^MPI_") ~= nil,
+            ("%s/%s inserts %q in capitals: %s"):format(base, name, word, line))
+        end
+      end
+    end
+  end
 end)
 
 test("snippet prefix and definition counts are stable", function()

@@ -9,19 +9,183 @@
 # -----------------------------------------------------------------------------
 # Language Server: fortls (Fortran Language Server)
 # -----------------------------------------------------------------------------
+# Mirrors the nvim setup (~/.config/nvim/lua/andrew/plugins/lsp/lspconfig.lua).
+# fortls 3.2.2 ignores initializationOptions and didChangeConfiguration, so every
+# option is a CLI flag (per-project settings go in a .fortls JSON file).
+#
+# Diagnostics: like basedpyright beside ty and ruff, fortls reports ONLY the
+# check nothing else here has. fortls cannot switch its checks off one by one,
+# so it runs behind servers/lsp-diagnostic-filter.py, which passes everything
+# through and keeps only the diagnostics a `--keep` pattern matches.
+#   Kept:    Variable "x" masks variable in parent scope   (a local hiding a
+#            host-associated variable; no gfortran or fortitude equivalent)
+#   Dropped, reported elsewhere:
+#     scope/END errors, procedure before CONTAINS, declared twice, IMPORT
+#     outside an interface, USE after IMPLICIT, INTENT name not an argument,
+#     argument without a declaration, deferred procedure not implemented,
+#     object not found in scope, statement outside a scope -> compiler errors
+#     line / comment line too long                     -> fortitude S001
+#     module not found in project                      -> compiler fatal error
 [language-server.fortls]
-command = "fortls"
+command = "/home/andrew/miniconda3/bin/python3"
 args = [
-    "--lowercase_intrinsics",
-    "--hover_signature", 
-    "--notify_init",
+    "/home/andrew/.config/helix/servers/lsp-diagnostic-filter.py",
+    "--keep", "masks variable in parent scope",
+    "--",
+    "/home/andrew/miniconda3/bin/fortls",
+    # Must stay: without it `initialize` blocks on a pypi.org request when offline.
+    "--disable_autoupdate",
+    "--hover_signature",
     "--variable_hover",
+    "--autocomplete_no_prefix",
+    "--use_signature_help",
     "--enable_code_actions",
-    "--max_line_length", "120",
-    "--max_comment_line_length", "80"
+    "--incremental_sync",
+    "--notify_init",
+    "--lowercase_intrinsics",
+    "--max_line_length", "132",
+    "--max_comment_line_length", "132",
+    "--pp_suffixes", ".h",
+    # Where mpif.h lives. nvim discovers this at startup
+    # (andrew.fortran.mpi.include_dirs()); here it is fixed, so update it if the
+    # MPI installation moves.
+    "--include_dirs", "/usr/lib/x86_64-linux-gnu/openmpi/include",
 ]
-required-root-patterns = []
-config = { lowercase_intrinsics = true, hover_signature = true, hover_language = "fortran90", disable_diagnostics = false, variable_hover = true, keywords_autocomplete = true }
+
+# -----------------------------------------------------------------------------
+# Language Server: fortran-extras (MPI / OpenMP / keyword docs and completion)
+# -----------------------------------------------------------------------------
+# The nvim config's own Fortran server, run as a process by a headless nvim
+# (~/.config/nvim/lua/andrew/fortran/lsp_stdio.lua). It answers only what
+# fortls cannot: hover, completion and diagnostics for MPI, OpenMP and the
+# Fortran keywords, argument-name inlay hints, document highlight.
+# `fortls = true` tells it fortls runs beside it, so it leaves the intrinsics
+# fortls documents to fortls.
+#
+# Its diagnostics are the checks neither the compiler nor fortitude has:
+# OpenMP regions without default(none), unnamed critical sections, a file not
+# named after its module, your own MPI_/PMPI_ names, and the naming
+# convention below (doc: ~/.config/nvim/doc/fortran-extras.md).
+[language-server.fortran-extras]
+command = "/home/andrew/.local/bin/nvim"
+args = ["--headless", "-u", "NONE", "-i", "NONE", "-l", "/home/andrew/.config/nvim/scripts/fortran-extras-stdio.lua"]
+
+[language-server.fortran-extras.config]
+fortls = true
+
+# Lua patterns a lowercased name must match (any one of them): module `x_mod`,
+# type `x_t`, kind parameters sp/dp/qp and i1/i2/i4/i8 -- the default of
+# ~/fortran-style-research/README.md §5. Remove a field to stop checking it.
+# Neovim checks the same table (andrew.fortran.NAMING in ~/.config/nvim);
+# ~/.config/nvim/tests/lsp_server_config_spec.lua fails when they differ.
+[language-server.fortran-extras.config.naming]
+module = ["_mod$"]
+type = ["_t$"]
+kind = ["^[sdq]p$", "^i[1248]$"]
+
+# -----------------------------------------------------------------------------
+# Strict checking: the compiler is ty, fortitude is ruff, fortls is basedpyright
+# -----------------------------------------------------------------------------
+# One job per tool, no check reported twice:
+#   fortran-compiler -> what the compiler finds (type and argument mismatches,
+#                       undeclared names, unused variables, implicit procedures,
+#                       conversions), on open and on every save
+#   fortitude        -> lint and its fixes (implicit none, intent, obsolescent and
+#                       non-portable features, standard conformance), as you type
+#   fortls           -> ONLY what neither has: a local variable masking a
+#                       host variable (the filter list in [language-server.fortls])
+#   fortran-extras   -> the style-guide checks no tool has (default(none),
+#                       named critical sections, file = module name, naming
+#                       convention, reserved MPI_ names), on open and on save
+# Overlaps are switched off on the compiler side: tabs (fortitude PORT031),
+# `use` without `only` (C121), and -pedantic / -std (PORT021 star-kind, OB061
+# old character syntax report the same lines).
+
+# -----------------------------------------------------------------------------
+# fortran-compiler (~/.config/helix/servers/fortran-compiler.py)
+# -----------------------------------------------------------------------------
+# The first of `compilers` that runs is used: Intel MPI's mpiifx, then gfortran
+# through the MPI wrapper (mpifort supplies mpif.h and a matching mpi.mod), then
+# bare gfortran. `flags` are the strictness flags of each family; the server
+# adds -fsyntax-only / -syntax-only and a module cache outside the project.
+# Which compiler it picked: the server's log line in ~/.cache/helix/helix.log.
+[language-server.fortran-compiler]
+command = "/home/andrew/miniconda3/bin/python3"
+args = ["/home/andrew/.config/helix/servers/fortran-compiler.py"]
+
+[language-server.fortran-compiler.config]
+compilers = ["mpiifx", "mpifort", "gfortran"]
+
+[language-server.fortran-compiler.config.flags]
+gnu = [
+    "-Wall",
+    "-Wextra",                  # unused parameters and dummies, compare-reals
+    "-Wconversion",             # implicit narrowing (REAL -> INTEGER, REAL(8) -> REAL(4))
+    # Widening and mixed-mode too: a kindless `1.0` (or 3.14159265358979) in a
+    # real(dp) expression, and real(dp) * integer without an explicit real(n, dp).
+    "-Wconversion-extra",
+    # An allocatable assigned without bounds (`a = b`) that the compiler must be
+    # ready to reallocate (CP2K forbids it; ECMWF rule L8).
+    "-Wrealloc-lhs",
+    "-Wimplicit-procedure",     # call to a procedure with no interface and no EXTERNAL (a typo'd name)
+    "-Wcharacter-truncation",
+    "-Wsurprising",
+    "-Wintrinsic-shadow",
+    "-Wno-tabs",                # fortitude PORT031
+    # gfortran checks DO-loop subscript ranges without the IF guards inside the
+    # loop: false positives only (measured in the nvim config, linting.lua).
+    "-Wno-do-subscript",
+    "-fopenmp",                 # check !$omp directives instead of skipping them as comments
+    # F77 MPI calls are typeless (MPI_BCAST takes any buffer); without this
+    # every second MPI call is a hard error.
+    "-fallow-argument-mismatch",
+]
+# Not verified here: no Intel compiler on this machine. ifx has no counterpart
+# of -Wconversion-extra or -Wrealloc-lhs.
+intel = [
+    "-warn", "all,nodeclarations",  # declarations: fortitude C001 implicit-typing
+    "-qopenmp",
+]
+
+# -----------------------------------------------------------------------------
+# fortitude
+# -----------------------------------------------------------------------------
+# Fortitude's default rules plus every non-style category, preview rules
+# included: the ruff `extendSelect` of the Python setup. Layout style is
+# fprettify's job; the S rules listed below are structural, not layout. Syntax
+# errors come from the compiler, as ruff leaves them to ty. A project's own
+# fortitude.toml / fpm.toml wins (filesystemFirst). Neovim runs exactly these
+# settings; its tests/lsp_server_config_spec.lua fails on any difference.
+[language-server.fortitude]
+command = "/home/andrew/miniconda3/bin/fortitude"
+args = ["server"]
+
+[language-server.fortitude.config.settings]
+configurationPreference = "filesystemFirst"
+# The standard's free-form limit and fortls's. gfortran accepts longer lines
+# (GNU default), so this is the only check on line length.
+lineLength = 132
+
+[language-server.fortitude.config.settings.check]
+preview = true
+extendSelect = [
+    "C", "OB", "MOD", "PORT", "FORT",
+    "S211", "S212",             # one module per file; no program beside a module
+    "S221",                     # functions declare a `result` variable
+    "S901", "S902",             # too complex / too many arguments (thresholds below)
+    "S251", "S252", "S253", "S254", "S255",  # useless `return`; `else` after return/cycle/exit/stop
+    "S082",                     # one statement per line
+    "S263",                     # arrays as `a(:)`, never `dimension(:) :: a` (below)
+]
+ignore = ["E001"]
+
+# Rule options fortitude only reads from a fortitude.toml-shaped table.
+[language-server.fortitude.config.settings.configuration.check.complexity]
+max-complexity = 10             # McCabe's threshold, fortitude's default
+max-args = 5                    # ruff's PLR0913 default; group the rest in a derived type (ECMWF)
+
+[language-server.fortitude.config.settings.configuration.check.inconsistent-dimensions]
+prefer-attribute = "never"      # stdlib: "Don't use dimension attribute to declare arrays"
 
 # -----------------------------------------------------------------------------
 # Fortran Language Definition
@@ -32,17 +196,27 @@ scope = "source.fortran"
 injection-regex = "fortran"
 file-types = ["f", "for", "f90", "f95", "f03", "f08", "f18", "F", "F90", "F95", "F03", "F08", "F18"]
 
-# Don't require root markers - allow LSP to start anywhere
-roots = []
+# Same project-root markers as nvim (.git is implicit in Helix). None is
+# required: without one the server starts in the workspace directory.
+roots = [".fortls", "code"]
 
 comment-token = "!"
-indent = { tab-width = 4, unit = "    "}
-language-servers = ["fortls"]
+indent = { tab-width = 2, unit = "  " }
+# fortls first: where both servers answer (signature help for an omp_lib
+# call), its answer is the one listed first.
+language-servers = ["fortls", "fortran-extras", "fortitude", "fortran-compiler"]
 
 # Show all diagnostics including hints and info
 diagnostic-severity = "hint"
 
-formatter = { command = "fprettify", args = ["-", "-i", "4"] }
+# --case 1 1 1 1 lowercases, in order: keywords, intrinsic procedures/modules
+# (`SIZE`, `ISO_FORTRAN_ENV`), operators and logical constants (`.GT.`,
+# `.TRUE.`), and intrinsic constants (`REAL64`, the `E`/`D` of `1.0E5`, `0.0D0`).
+# Your own names, strings, comments, #define macros and !$OMP directives are
+# left as written.
+# Matches fortitude's S233, which requires lowercase keywords; fprettify does
+# not touch intent values, so `intent(IN)` is left to S233's quick fix.
+formatter = { command = "fprettify", args = ["-", "-i", "2", "--case", "1", "1", "1", "1"] }
 
 # -----------------------------------------------------------------------------
 # Tasks
@@ -177,4 +351,354 @@ kind = "all_symbols"
 [[language]]
 name = "rust"
 auto-format = true
+# rustfmt indents by ~/.config/rustfmt/rustfmt.toml (tab_spaces = 2) unless
+# the project has its own rustfmt.toml -- the helix fork does, and keeps 4.
+indent = { tab-width = 2, unit = "  " }
 language-servers = ["rust-analyzer"]
+
+# =============================================================================
+# Python configuration
+# =============================================================================
+# One job per tool, no check reported twice:
+#   ty           -> type checking (stricter rule set below) and every editor
+#                   feature: completion, hover, goto, references, rename,
+#                   signature help, inlay hints (types, return types, argument names)
+#   ruff         -> imports, linting, formatting (`ruff format` on save)
+#   basedpyright -> ONLY the checks ty and ruff cannot do, listed in its
+#                   diagnosticSeverityOverrides
+# Rule mapping between the three:
+#   https://docs.astral.sh/ty/coming-from-mypy-or-pyright/
+# ty and ruff come from nvim's Mason dir, as in nvim (conda ships older ones).
+# Install: :MasonInstall ty ruff; pip install -U basedpyright
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# ty
+# -----------------------------------------------------------------------------
+# ty's "even stricter" configuration from the page above, minus the three rules
+# it warns have many false positives (division-by-zero,
+# possibly-missing-attribute, possibly-missing-import). These inline settings
+# override a project's own [tool.ty] / ty.toml.
+[language-server.ty]
+command = "/home/andrew/.local/share/nvim/mason/bin/ty"
+args = ["server"]
+
+[language-server.ty.config.ty.configuration.rules]
+blanket-ignore-comment = "error"
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+possibly-unresolved-reference = "warn"
+unsound-assignment = "error"
+unsound-return = "error"
+unsound-yield = "error"
+unsupported-dynamic-base = "warn"
+# Off by default; these two cover basedpyright's reportImplicitOverride and
+# reportInvalidCast, so basedpyright does not have to.
+missing-override-decorator = "warn"
+disjoint-cast = "error"
+
+[language-server.ty.config.ty.configuration.analysis]
+strict-equality-semantics = true
+strict-generic-narrowing = true
+# Infer return types of unannotated functions. Off, every call to one is
+# Unknown and nothing downstream of it is checked.
+return-type-inference = "always"
+
+# -----------------------------------------------------------------------------
+# ruff
+# -----------------------------------------------------------------------------
+# Added to ruff's default rules: I (import sorting), ANN (missing annotations,
+# ANN401 explicit Any), PYI (typing hygiene), PGH003 (blanket `type: ignore`);
+# the ty docs' strict pairing. A project's own ruff config wins
+# (filesystemFirst); these apply where it has none.
+[language-server.ruff]
+command = "/home/andrew/.local/share/nvim/mason/bin/ruff"
+args = ["server"]
+
+[language-server.ruff.config.settings]
+configurationPreference = "filesystemFirst"
+# ty reports syntax errors already.
+showSyntaxErrors = false
+
+[language-server.ruff.config.settings.lint]
+preview = true
+extendSelect = ["I", "ANN", "PYI", "PGH003"]
+
+# -----------------------------------------------------------------------------
+# basedpyright
+# -----------------------------------------------------------------------------
+# Every rule is off (typeCheckingMode = "off") except the ones with no ty or ruff
+# equivalent. A project with its own pyrightconfig.json or [tool.basedpyright]
+# replaces these settings.
+[language-server.basedpyright]
+command = "/home/andrew/miniconda3/bin/basedpyright-langserver"
+args = ["--stdio"]
+
+[language-server.basedpyright.config.basedpyright]
+# Its greyed-out unused/deprecated hints repeat ruff F401/F841 and ty's
+# `deprecated`; ruff organizes imports.
+disableTaggedHints = true
+disableOrganizeImports = true
+
+[language-server.basedpyright.config.basedpyright.analysis]
+typeCheckingMode = "off"
+diagnosticMode = "openFilesOnly"
+
+# ty issue numbers are where ty tracks adding the check. Not here:
+# reportUnreachable, as ty already greys out unreachable code.
+[language-server.basedpyright.config.basedpyright.analysis.diagnosticSeverityOverrides]
+reportMatchNotExhaustive = "error"             # ty #1060
+reportUninitializedInstanceVariable = "warning" # ty #2954
+reportTypedDictNotRequiredAccess = "error"     # ty #2810
+reportPropertyTypeMismatch = "error"           # ty #3633
+reportInconsistentConstructor = "error"        # ty #3651
+reportUnhashable = "error"                     # ty #3781
+reportOverlappingOverload = "error"            # ty #103
+reportInvalidTypeVarUse = "warning"            # ty #1017
+reportPrivateImportUsage = "error"             # ty #200 (runtime files)
+reportPrivateLocalImportUsage = "error"        # basedpyright-only
+reportImplicitRelativeImport = "error"         # basedpyright-only
+reportImplicitAbstractClass = "error"          # basedpyright-only
+reportInvalidAbstractMethod = "error"          # basedpyright-only
+reportEmptyAbstractUsage = "error"             # basedpyright-only
+reportUnusedClass = "warning"                  # no ty/ruff rule
+reportUnusedFunction = "warning"               # no ty/ruff rule
+
+# -----------------------------------------------------------------------------
+# Python Language Definition
+# -----------------------------------------------------------------------------
+[[language]]
+name = "python"
+# ty first: it answers every single-answer request (hover, goto, signature
+# help). basedpyright is held to its diagnostics and the ignore-comment quick
+# fixes for them.
+language-servers = [
+    "ty",
+    "ruff",
+    { name = "basedpyright", only-features = ["diagnostics", "code-action"] },
+]
+# conform's ruff_format: same command, run on save.
+# Indent width from ~/.config/ruff/ruff.toml (indent-width = 2) unless the
+# project has its own ruff config.
+formatter = { command = "/home/andrew/.local/share/nvim/mason/bin/ruff", args = ["format", "--stdin-filename", "%{buffer_name}", "-"] }
+auto-format = true
+indent = { tab-width = 2, unit = "  " }
+
+# =============================================================================
+# Glimmer (gjs, gts)
+# =============================================================================
+# typescript-language-server ignores a document whose language id is not one of
+# javascript / javascriptreact / typescript / typescriptreact (it only corrects
+# the id from a .js/.ts-family extension), and Helix sends the language name,
+# "gjs" / "gts", by default. The file was never opened in the server, so every
+# request for it came back empty. With these ids the server serves the
+# JavaScript / TypeScript of the file; it does not understand what is inside
+# <template>, which needs Glint.
+[[language]]
+name = "gjs"
+language-id = "javascript"
+
+[[language]]
+name = "gts"
+language-id = "typescript"
+
+# =============================================================================
+# Indentation: 2 spaces
+# =============================================================================
+# Helix has no global indent setting, so every language the runtime indents
+# with 4 spaces gets 2 here (python, rust and fortran above). The width only
+# applies where Helix cannot detect one: an existing file keeps the indent it
+# is written in. Languages indented with tabs (go, make) or by a fixed rule
+# (ada 3, nasm 8) are left alone. Formatters read their own defaults:
+# ~/.config/ruff/ruff.toml, ~/.config/rustfmt/rustfmt.toml and
+# ~/.config/stylua/stylua.toml, each overridden by a project's own config.
+#
+# Lua is formatted by stylua, as in nvim (conform): lua-language-server's own
+# formatter would indent by 4.
+[[language]]
+name = "lua"
+formatter = { command = "stylua", args = ["--search-parent-directories", "--stdin-filepath", "%{buffer_name}", "-"] }
+
+[[language]]
+name = "sway"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "fish"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "mojo"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "json5"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "php"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "php-only"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "julia"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "smali"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "ledger"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "nestedtext"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "zig"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "glsl"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "wesl"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "wgsl"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "git-commit"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "git-notes"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "elm"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "erlang"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "kotlin"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "solidity"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "ron"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "sql"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "cairo"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "edoc"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "starlark"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "dot"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "slint"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "xit"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "d"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "qml"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "mermaid"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "sage"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "prql"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "smithy"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "hdl"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "just"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "blueprint"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "fsharp"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "jjdescription"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "unison"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "tact"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "fidl"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "powershell"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "move"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "pest"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "circom"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "cylc"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "spade"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "amber"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "vento"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "nginx"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "gren"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "tera"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "caddyfile"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "doxyfile"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "cython"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "haxe"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "freebasic"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "ripple"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "chuck"
+indent = { tab-width = 2, unit = "  " }
+[[language]]
+name = "klog"
+indent = { tab-width = 2, unit = "  " }

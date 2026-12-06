@@ -119,16 +119,16 @@ test("Fortran completion still works, through the LSP source", function()
   local found ---@type lsp.CompletionItem?
   -- C.items() is declared `table[]`; its entries are LSP completion items.
   for _, it in ipairs(C.items(line, #line, {}) --[[@as lsp.CompletionItem[] ]]) do
-    if it.label == "PRIVATE(…)" then
+    if it.label == "private(…)" then
       found = it
     end
   end
   assert_true(found ~= nil, "the clause the old source could not offer in context:")
   ---@cast found -nil
   -- A snippet, so the closing paren is written too and the cursor lands inside
-  -- it (autopairs never sees an LSP textEdit, so a bare `PRIVATE(` stayed open).
+  -- it (autopairs never sees an LSP textEdit, so a bare `private(` stayed open).
   -- `.newText` would raise on a missing textEdit anyway; assert names the cause.
-  assert_eq(assert(found.textEdit).newText, "PRIVATE($1)", "...and what accepting it now inserts (A-F2):")
+  assert_eq(assert(found.textEdit).newText, "private($1)", "...and what accepting it now inserts (A-F2):")
   assert_eq(found.insertTextFormat, 2, "inserted as a snippet, not plain text:")
 end)
 

@@ -196,18 +196,6 @@ palette.register_keymap("<leader>vtQ", "Template: quarterly review", "Templates"
 palette.register_keymap("<leader>vtY", "Template: yearly review", "Templates", function() M.run_template("Yearly Review") end)
 
 -- ===========================================================================
--- Lazy query access (loaded on first use)
--- ===========================================================================
-setmetatable(M, {
-  __index = function(self, key)
-    if key == "query" then
-      self.query = require("andrew.vault.query")
-      return self.query
-    end
-  end,
-})
-
--- ===========================================================================
 -- Deferred setup: all vault modules load on first markdown buffer
 -- ===========================================================================
 -- Reduces startup from ~40 synchronous require+setup calls to ~5 core
@@ -742,39 +730,6 @@ palette.register_command("VaultFootnoteToggle", "Vault: toggle footnote virtual 
 palette.register_command("VaultFootnoteOrphans", "Vault: find orphaned footnote refs/defs", "Embed", function() _footnotes().orphans() end)
 palette.register_keymap("<leader>mj", "Footnote: jump ref/def", "Embed", function() _footnotes().jump() end, true)
 palette.register_keymap("<leader>mn", "Footnote: list all", "Embed", function() _footnotes().list() end, true)
-
--- Query (dataview-style) blocks
-local _query = lazy_mod("andrew.vault.query")
-vim.api.nvim_create_user_command("VaultQuery", function()
-  _query().render_block()
-end, { desc = "Render vault query under cursor" })
-vim.api.nvim_create_user_command("VaultQueryAll", function()
-  _query().render_all()
-end, { desc = "Render all vault queries in buffer" })
-vim.api.nvim_create_user_command("VaultQueryClear", function()
-  _query().clear_block()
-end, { desc = "Clear rendered output under cursor" })
-vim.api.nvim_create_user_command("VaultQueryClearAll", function()
-  _query().clear_all()
-end, { desc = "Clear all rendered output in buffer" })
-vim.api.nvim_create_user_command("VaultQueryToggle", function()
-  _query().toggle_block()
-end, { desc = "Toggle vault query output under cursor" })
-vim.api.nvim_create_user_command("VaultQueryRebuild", function()
-  _query().rebuild_index()
-end, { desc = "Rebuild vault query index" })
-keymap("n", "<leader>vqr", function() _query().render_block() end, opts("Query: render"))
-keymap("n", "<leader>vqa", function() _query().render_all() end, opts("Query: render all"))
-keymap("n", "<leader>vqc", function() _query().clear_block() end, opts("Query: clear output"))
-keymap("n", "<leader>vqx", function() _query().clear_all() end, opts("Query: clear all"))
-keymap("n", "<leader>vqq", function() _query().toggle_block() end, opts("Query: toggle"))
-keymap("n", "<leader>vqi", function() _query().rebuild_index() end, opts("Query: rebuild index"))
-palette.register_command("VaultQuery", "Render vault query under cursor", "Search", function() _query().render_block() end, "<leader>vqr")
-palette.register_command("VaultQueryAll", "Render all vault queries in buffer", "Search", function() _query().render_all() end, "<leader>vqa")
-palette.register_command("VaultQueryClear", "Clear rendered output under cursor", "Search", function() _query().clear_block() end, "<leader>vqc")
-palette.register_command("VaultQueryClearAll", "Clear all rendered output in buffer", "Search", function() _query().clear_all() end, "<leader>vqx")
-palette.register_command("VaultQueryToggle", "Toggle vault query output under cursor", "Search", function() _query().toggle_block() end, "<leader>vqq")
-palette.register_command("VaultQueryRebuild", "Rebuild vault query index", "Search", function() _query().rebuild_index() end, "<leader>vqi")
 
 -- Vault switcher
 vim.api.nvim_create_user_command("VaultSwitch", function()

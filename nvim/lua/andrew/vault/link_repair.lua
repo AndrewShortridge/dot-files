@@ -14,6 +14,10 @@ local link_utils = require("andrew.vault.link_utils")
 local linkdiag = require("andrew.vault.linkdiag")
 local notify = require("andrew.vault.notify")
 local pat = require("andrew.vault.patterns")
+local header = require("andrew.vault.picker_header")
+local jump = require("andrew.vault.picker_jump")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
 local vault_index = require("andrew.vault.vault_index")
 
 local M = {}
@@ -196,49 +200,110 @@ local function collect_buffer_repairs(bufnr)
   return repairs
 end
 
+-- ---------------------------------------------------------------------------
+-- Picker rows
+-- ---------------------------------------------------------------------------
+
+--- Widest candidate list in a row, in display columns.
+local CANDIDATES_WIDTH = 60
+
+--- The candidates of a repair as one plain line: names (or #headings), moved
+--- notes marked, cut to CANDIDATES_WIDTH.
+---@param repair table repair entry with type and candidates
+---@return string
+local function candidates_text(repair)
+  local labels = {} ---@type string[]
+  for _, candidate in ipairs(repair.candidates) do
+    if repair.type == "note" then
+      labels[#labels + 1] = candidate.name .. (candidate.moved and " (moved)" or "")
+    else
+      labels[#labels + 1] = "#" .. candidate.heading
+    end
+  end
+  if #labels == 0 then
+    return "no suggestions"
+  end
+  return rows.truncate(table.concat(labels, ", "), CANDIDATES_WIDTH)
+end
+
+--- The candidates of a repair painted for a row: suggestion glyph, muted text.
+---@param repair table
+---@return string
+local function painted_candidates(repair)
+  return rows.paint("muted", rows.ICONS.suggestion .. " " .. candidates_text(repair))
+end
+
+--- The "auto-fixable" badge text (plain), shared by both pickers.
+local AUTO_FIX_BADGE = rows.ICONS.fix .. " auto-fixable"
+
+-- ---------------------------------------------------------------------------
+-- Buffer repair picker
+-- ---------------------------------------------------------------------------
+
 --- Show the repair picker for a buffer.
 ---@param bufnr number
 ---@param repairs table[]
-local function show_repair_picker(bufnr, repairs)
+---@param started integer picker_speed.start() mark of the request
+local function show_repair_picker(bufnr, repairs, started)
   local ok, fzf = pcall(require, "fzf-lua")
   if not ok then
     notify.warn("fzf-lua required for link repair picker")
     return
   end
 
-  local entries = {}
-  local entry_map = {}
-
-  for _, r in ipairs(repairs) do
-    local d = r.diag
-    local suggestions = {}
-    if r.type == "note" then
-      for _, c in ipairs(r.candidates) do
-        local label = c.name .. " (dist=" .. c.dist .. ")"
-        if c.moved then label = label .. " [moved]" end
-        suggestions[#suggestions + 1] = label
-      end
-    elseif r.type == "heading" then
-      for _, c in ipairs(r.candidates) do
-        suggestions[#suggestions + 1] = "#" .. c.heading .. " (dist=" .. c.dist .. ")"
-      end
-    end
-
-    local auto_tag = r.auto_fix and " [auto-fixable]" or ""
-    local sug_str = #suggestions > 0
-      and " -> " .. table.concat(suggestions, " | ")
-      or " (no suggestions)"
-    local entry = string.format("L%d:%d  %s%s%s",
-      d.lnum + 1, d.col + 1, d.message, auto_tag, sug_str)
-    entries[#entries + 1] = entry
-    entry_map[entry] = r
+  local locations = {} ---@type string[]
+  local location_width = 0
+  for index, r in ipairs(repairs) do
+    locations[index] = (r.diag.lnum + 1) .. ":" .. (r.diag.col + 1)
+    location_width = math.max(location_width, rows.width(locations[index]))
   end
 
-  fzf.fzf_exec(entries, fzf_look.titled("Link repair (" .. #repairs .. " broken)", {
-    actions = {
-      ["default"] = function(selected)
-        if not selected or not selected[1] then return end
-        local r = entry_map[selected[1]]
+  ---@type VaultPickerCell[][]
+  local cells = {}
+  for index, r in ipairs(repairs) do
+    cells[index] = {
+      { rows.ICONS.link_broken, "link_broken" },
+      { rows.pad_left(locations[index], location_width), "line_nr" },
+      { r.diag.message:match("%[%[.-%]%]") or r.diag.message, "link_broken" },
+      { r.auto_fix and AUTO_FIX_BADGE or "", "ok" },
+      painted_candidates(r),
+    }
+  end
+  local entries = {} ---@type string[]
+  local auto_count = 0
+  for _, r in ipairs(repairs) do
+    if r.auto_fix then auto_count = auto_count + 1 end
+  end
+  for index, line in ipairs(rows.columns(cells)) do
+    entries[index] = rows.keyed(index, line)
+  end
+
+  --- The repair a picker row stands for.
+  ---@param selected string[]|nil
+  ---@return table|nil
+  local function selected_repair(selected)
+    return repairs[tonumber(rows.key_of(selected and selected[1]))]
+  end
+
+  --- The place a picker row stands for (picker_jump locate).
+  ---@param selected string[]
+  ---@return integer|nil line
+  ---@return integer|nil column
+  local function repair_location(selected)
+    local r = selected_repair(selected)
+    if not r then return nil end
+    return r.diag.lnum + 1, r.diag.col
+  end
+
+  fzf.fzf_exec(entries, header.apply(fzf_look.titled("Link repair (" .. #repairs .. " broken)", {
+    fzf_opts = speed.fzf_opts(
+      speed.since(started),
+      auto_count > 0 and (auto_count .. " auto-fixable") or nil,
+      rows.keyed_fzf_opts()
+    ),
+    actions = vim.tbl_extend("force", jump.actions(bufnr, repair_location), {
+      ["default"] = header.action(function(selected)
+        local r = selected_repair(selected)
         if not r then return end
 
         if r.type == "note" and #r.candidates > 0 then
@@ -246,13 +311,13 @@ local function show_repair_picker(bufnr, repairs)
             local items = {}
             for _, c in ipairs(r.candidates) do
               items[#items + 1] = {
-                title = "[[" .. c.name .. "]]" .. (c.moved and " [moved]" or ""),
+                title = "[[" .. c.name .. "]]" .. (c.moved and " (moved)" or ""),
                 _replacement = c.name,
               }
             end
             vim.ui.select(items, {
               prompt = "Choose fix for " .. r.diag.message,
-              format_item = function(item) return item.title end,
+              format_item = function(item) return rows.ICONS.suggestion .. " " .. item.title end,
             }, function(choice)
               if choice then
                 r.auto_fix = choice._replacement
@@ -272,7 +337,7 @@ local function show_repair_picker(bufnr, repairs)
             end
             vim.ui.select(items, {
               prompt = "Choose heading fix",
-              format_item = function(item) return item.title end,
+              format_item = function(item) return rows.ICONS.suggestion .. " " .. item.title end,
             }, function(choice)
               if choice then
                 r.auto_fix = choice._replacement
@@ -285,8 +350,8 @@ local function show_repair_picker(bufnr, repairs)
           -- No suggestions: jump to location
           vim.api.nvim_win_set_cursor(0, { r.diag.lnum + 1, r.diag.col })
         end
-      end,
-      ["ctrl-a"] = function()
+      end, "fix"),
+      ["ctrl-a"] = header.action(function()
         -- Apply all auto-fixable repairs
         local sorted = {}
         for _, r in ipairs(repairs) do
@@ -303,21 +368,21 @@ local function show_repair_picker(bufnr, repairs)
         end
         notify.links_auto_fixed(fixed)
         vim.schedule(function() linkdiag.validate(bufnr) end)
-      end,
-      ["ctrl-j"] = function(selected)
-        if not selected or not selected[1] then return end
-        local lnum = tonumber(selected[1]:match("^L(%d+):"))
-        if lnum then
-          vim.api.nvim_win_set_cursor(0, { lnum, 0 })
+      end, "fix all", { destructive = true }),
+      ["ctrl-j"] = header.action(function(selected)
+        local r = selected_repair(selected)
+        if r then
+          vim.api.nvim_win_set_cursor(0, { r.diag.lnum + 1, 0 })
         end
-      end,
-    },
-  }))
+      end, "jump"),
+    }),
+  })))
 end
 
 --- Repair broken links in the current buffer.
 ---@param opts? { auto_fix_all?: boolean }
 function M.repair_buffer(opts)
+  local started = speed.start()
   opts = opts or {}
   local bufnr = vim.api.nvim_get_current_buf()
   linkdiag.validate(bufnr)
@@ -353,7 +418,7 @@ function M.repair_buffer(opts)
     return
   end
 
-  show_repair_picker(bufnr, repairs)
+  show_repair_picker(bufnr, repairs, started)
 end
 
 -- ---------------------------------------------------------------------------
@@ -410,6 +475,7 @@ end
 --- Repair broken links across the entire vault.
 ---@param opts? { auto_fix_all?: boolean }
 function M.repair_vault(opts)
+  local started = speed.start()
   opts = opts or {}
 
   notify.info("scanning vault for broken links...")
@@ -510,59 +576,62 @@ function M.repair_vault(opts)
       return
     end
 
-    local entries = {}
-    local entry_map = {}
-    for _, vr in ipairs(vault_repairs) do
-      local rel = engine.vault_relative(vr.file) or vr.file
-      local suggestions = {}
-      if vr.type == "note" then
-        for _, c in ipairs(vr.candidates) do
-          suggestions[#suggestions + 1] = c.name .. "(d=" .. c.dist .. ")"
-        end
-      elseif vr.type == "heading" then
-        for _, c in ipairs(vr.candidates) do
-          suggestions[#suggestions + 1] = "#" .. c.heading .. "(d=" .. c.dist .. ")"
-        end
-      end
-      local auto_tag = vr.auto_fix and " *" or ""
-      local sug_str = #suggestions > 0 and " -> " .. suggestions[1] or ""
-      local entry = string.format("%s:%d %s%s%s", rel, vr.lnum, vr.message, auto_tag, sug_str)
-      entries[#entries + 1] = entry
-      entry_map[entry] = vr
-    end
-
     local auto_count = 0
     for _, vr in ipairs(vault_repairs) do
       if vr.auto_fix then auto_count = auto_count + 1 end
     end
+    local auto_fix_badge = rows.paint("ok", AUTO_FIX_BADGE)
+    local no_auto_fix_badge = string.rep(" ", rows.width(AUTO_FIX_BADGE))
 
-    fzf.fzf_exec(entries, fzf_look.titled(
+    local entries = {} ---@type string[]
+    local note_files = {} ---@type table<string, true>
+    for _, vr in ipairs(vault_repairs) do
+      note_files[vr.file] = true
+      local link_text = "[[" .. vr.target .. (vr.heading and ("#" .. vr.heading) or "") .. "]]"
+      entries[#entries + 1] = rows.file_row({
+        icon = rows.ICONS.link_broken,
+        icon_role = "link_broken",
+        badges = auto_count > 0 and { vr.auto_fix and auto_fix_badge or no_auto_fix_badge } or nil,
+        path = rows.relative(vr.file, engine.vault_path),
+        line = vr.lnum,
+        col = vr.col,
+        text = rows.paint("link_broken", link_text) .. "  " .. painted_candidates(vr),
+      })
+    end
+
+    --- Open the file of the selected row at its line.
+    ---@param selected string[]
+    ---@param picker_opts table the picker's fzf-lua options (its `cwd` resolves the path)
+    ---@param should_center boolean
+    local function open_selected(selected, picker_opts, should_center)
+      if not selected or not selected[1] then return end
+      local entry = require("fzf-lua.path").entry_to_file(selected[1], picker_opts)
+      if not entry.path or entry.path == "" then return end
+      vim.cmd("edit " .. vim.fn.fnameescape(entry.path))
+      vim.api.nvim_win_set_cursor(0, { math.max(entry.line, 1), math.max(entry.col - 1, 0) })
+      if should_center then
+        vim.cmd("normal! zz")
+      end
+    end
+
+    local note_count = vim.tbl_count(note_files)
+    fzf.fzf_exec(entries, header.apply(fzf_look.titled(
       string.format("Vault repair (%d broken, %d auto-fixable)", #vault_repairs, auto_count), {
+      fzf_opts = speed.fzf_opts(speed.since(started), "in " .. note_count .. (note_count == 1 and " note" or " notes")),
       previewer = "builtin",
       cwd = engine.vault_path,
-      actions = {
-        ["default"] = function(selected)
-          if not selected or not selected[1] then return end
-          local vr = entry_map[selected[1]]
-          if vr then
-            vim.cmd("edit " .. vim.fn.fnameescape(vr.file))
-            vim.api.nvim_win_set_cursor(0, { vr.lnum, (vr.col or 1) - 1 })
-            vim.cmd("normal! zz")
-          end
-        end,
-        ["ctrl-a"] = function()
+      actions = vim.tbl_extend("force", engine.vault_fzf_actions(), {
+        ["default"] = header.action(function(selected, picker_opts)
+          open_selected(selected, picker_opts, true)
+        end, "open"),
+        ["ctrl-a"] = header.action(function()
           M.repair_vault({ auto_fix_all = true })
-        end,
-        ["ctrl-j"] = function(selected)
-          if not selected or not selected[1] then return end
-          local vr = entry_map[selected[1]]
-          if vr then
-            vim.cmd("edit " .. vim.fn.fnameescape(vr.file))
-            vim.api.nvim_win_set_cursor(0, { vr.lnum, (vr.col or 1) - 1 })
-          end
-        end,
-      },
-    }))
+        end, "fix all", { destructive = true }),
+        ["ctrl-j"] = header.action(function(selected, picker_opts)
+          open_selected(selected, picker_opts, false)
+        end, "open uncentered"),
+      }),
+    })))
   end)
 end
 

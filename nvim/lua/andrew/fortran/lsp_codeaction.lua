@@ -367,17 +367,21 @@ function M.actions(params, cb)
     end
   end
 
-  -- `use mpi_f08` makes the trailing `ierror` OPTIONAL, so there is no missing
-  -- argument to add there -- and a stale mpiArgumentCount forwarded by the
-  -- client must not resurrect the offer.
-  local f08 = D.mpi_binding(lines) == "mpi_f08"
+  -- Only the F77 binding has an `ierror` to add: `use mpi_f08` makes it
+  -- OPTIONAL, and under `use mpi` the compiler owns the report. A stale
+  -- mpiArgumentCount forwarded by the client must not resurrect the offer in
+  -- either scope.
+  local scopes = D.mpi_scopes(buf_scan.masked, buf_scan.defs)
+  ierror_diags = vim.tbl_filter(function(d)
+    return scopes[d.range.start.line + 1] == "mpif.h"
+  end, ierror_diags)
 
   --- Build the answer once every diagnostic input is in hand.
   local function finish(sigs)
     local out = {}
     local target, header = M.insert_point(lines, buf_scan)
     omp_diags = dedupe(omp_diags)
-    ierror_diags = f08 and {} or dedupe(ierror_diags)
+    ierror_diags = dedupe(ierror_diags)
 
     if M.has_omp_directive(lines, fixed) and not M.has_omp_lib(lines) then
       local indent = M.indent_for(lines, target, header, fixed)
@@ -422,7 +426,7 @@ function M.actions(params, cb)
     cb(nil, out)
   end
 
-  if #ierror_diags > 0 and not f08 then
+  if #ierror_diags > 0 then
     -- The client already told us what is wrong; the signature index is only
     -- needed to pick the status name, and call_sites over a seeded MPI table
     -- answers that without touching ripgrep.

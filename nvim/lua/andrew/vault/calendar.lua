@@ -433,12 +433,6 @@ local function render_calendar(year, month, deadlines)
     end
   end
 
-  -- Footer with navigation hints
-  lines[#lines + 1] = ""
-  local footer = " h/l: month  H/L: year  <CR>: open  q: close"
-  lines[#lines + 1] = footer
-  highlights[#highlights + 1] = { "VaultCalendarDim", #lines - 1, 0, #footer }
-
   return {
     lines = lines,
     highlights = highlights,
@@ -464,8 +458,77 @@ local function day_at_cursor(day_positions, cursor_row, cursor_col, num_days)
 end
 
 -- =============================================================================
+-- Day Actions
+-- =============================================================================
+
+--- Open the daily log for a given date string. Creates from template if missing.
+---@param date string YYYY-MM-DD
+local function open_or_create_log(date)
+  local path = engine.vault_path .. "/Log/" .. date .. ".md"
+  if vim.fn.filereadable(path) == 1 then
+    vim.cmd("edit " .. vim.fn.fnameescape(path))
+  else
+    local daily_log = require("andrew.vault.templates.daily_log")
+    local content = daily_log.generate(engine, date)
+    engine.run(function()
+      engine.write_note(config.dirs.log .. "/" .. date, content)
+    end)
+  end
+end
+
+--- Show date-bearing items on a given date in an fzf-lua picker.
+---@param date string YYYY-MM-DD
+---@param tasks table[] list of {text, file, abs_file, line, kind}
+local function show_deadline_tasks(date, tasks)
+  local speed = require("andrew.vault.picker_speed")
+  local started = speed.start()
+  local fzf = require("fzf-lua")
+  local rows = require("andrew.vault.picker_rows")
+  local header = require("andrew.vault.picker_header")
+
+  -- File rows: the item's kind as a glyph, then "file:line:col: text".
+  local entries = {} ---@type string[]
+  local notes = {} ---@type table<string, boolean>
+  local note_count = 0
+  for _, task in ipairs(tasks) do
+    if not notes[task.file] then
+      notes[task.file] = true
+      note_count = note_count + 1
+    end
+    local icon, icon_role = rows.ICONS.day, "muted"
+    if (task.kind or "due") == "due" then
+      if date < engine.today() then
+        icon, icon_role = rows.ICONS.overdue, "error"
+      else
+        icon, icon_role = rows.ICONS.due_today, "warn"
+      end
+    elseif task.kind == "scheduled" then
+      icon, icon_role = rows.ICONS.scheduled, "info"
+    end
+    entries[#entries + 1] = rows.file_row({
+      icon = icon,
+      icon_role = icon_role,
+      path = task.file,
+      line = task.line,
+      text = task.text,
+    })
+  end
+
+  local summary = "in " .. note_count .. (note_count == 1 and " note" or " notes")
+  fzf.fzf_exec(entries, header.apply(require("andrew.utils.fzf_look").titled(date, {
+    cwd = engine.vault_path,
+    previewer = "builtin",
+    fzf_opts = speed.fzf_opts(speed.since(started), summary),
+    actions = engine.vault_fzf_actions(),
+  })))
+end
+
+-- =============================================================================
 -- Calendar Floating Window
 -- =============================================================================
+
+--- Width of the calendar float when its key hint fits in it.
+local CALENDAR_WIDTH = 34
 
 --- Open the calendar floating window.
 function M.calendar()
@@ -483,22 +546,6 @@ function M.calendar()
     num_days = 0,
     deadlines = deadlines,
   }
-
-  -- Create floating window via shared UI module
-  local float = ui.create_float_display({
-    title = "Vault Calendar",
-    lines = {},
-    width = 34,
-    height = 18,
-    cursor_line = false,
-  })
-  state.buf = float.buf
-  state.win = float.win
-
-  -- Calendar-specific window options
-  vim.wo[state.win].number = false
-  vim.wo[state.win].relativenumber = false
-  vim.wo[state.win].signcolumn = "no"
 
   local ns = vim.api.nvim_create_namespace("vault_calendar")
 
@@ -532,14 +579,13 @@ function M.calendar()
     end
   end
 
-  redraw()
-
   --- Close the calendar window.
   local function close()
     cleanup.close_win(state.win)
   end
 
   --- Navigate months by offset.
+  ---@param offset integer
   local function shift_month(offset)
     state.month = state.month + offset
     -- Normalize month/year
@@ -555,71 +601,10 @@ function M.calendar()
   end
 
   --- Navigate years by offset.
+  ---@param offset integer
   local function shift_year(offset)
     state.year = state.year + offset
     redraw()
-  end
-
-  --- Open the daily log for a given date string. Creates from template if missing.
-  ---@param date string YYYY-MM-DD
-  local function open_or_create_log(date)
-    local path = engine.vault_path .. "/Log/" .. date .. ".md"
-    if vim.fn.filereadable(path) == 1 then
-      vim.cmd("edit " .. vim.fn.fnameescape(path))
-    else
-      local daily_log = require("andrew.vault.templates.daily_log")
-      local content = daily_log.generate(engine, date)
-      engine.run(function()
-        engine.write_note(config.dirs.log .. "/" .. date, content)
-      end)
-    end
-  end
-
-  --- Show date-bearing items on a given date in an fzf-lua picker.
-  ---@param date string YYYY-MM-DD
-  ---@param tasks table[] list of {text, file, abs_file, line, kind}
-  local function show_deadline_tasks(date, tasks)
-    local fzf = require("fzf-lua")
-
-    -- Build display entries: "[kind] file:line: task text"
-    local entries = {}
-    local entry_map = {}
-    for _, task in ipairs(tasks) do
-      local kind_prefix = task.kind and ("[" .. task.kind .. "] ") or ""
-      local label = kind_prefix .. task.file .. ":" .. task.line .. ": " .. task.text
-      entries[#entries + 1] = label
-      entry_map[label] = task
-    end
-
-    fzf.fzf_exec(entries, require("andrew.utils.fzf_look").titled(date, {
-      previewer = "builtin",
-      actions = {
-        ["default"] = function(selected)
-          if selected and selected[1] then
-            local task = entry_map[selected[1]]
-            if task then
-              vim.cmd("edit +" .. task.line .. " " .. vim.fn.fnameescape(task.abs_file))
-            end
-          end
-        end,
-        ["ctrl-s"] = function(selected)
-          if selected and selected[1] then
-            local task = entry_map[selected[1]]
-            if task then
-              vim.cmd("split +" .. task.line .. " " .. vim.fn.fnameescape(task.abs_file))
-            end
-          end
-        end,
-        ["ctrl-v"] = function(selected)
-          if selected and selected[1] then
-            local task = entry_map[selected[1]]
-            if task then
-              vim.cmd("vsplit +" .. task.line .. " " .. vim.fn.fnameescape(task.abs_file))
-            end
-          end
-        end,
-      },
-    }))
   end
 
   --- Open (or create) the daily log for the day under cursor.
@@ -690,19 +675,8 @@ function M.calendar()
     end)
   end
 
-  -- -------------------------------------------------------------------------
-  -- Key mappings (buffer-local to the calendar buffer)
-  -- -------------------------------------------------------------------------
-  local kopts = { buffer = state.buf, nowait = true, silent = true }
-
-  -- q and <Esc> are already mapped by ui.create_float_display()
-  vim.keymap.set("n", "<CR>", open_day, kopts)
-  vim.keymap.set("n", "l", function() shift_month(1) end, kopts)
-  vim.keymap.set("n", "h", function() shift_month(-1) end, kopts)
-  vim.keymap.set("n", "L", function() shift_year(1) end, kopts)
-  vim.keymap.set("n", "H", function() shift_year(-1) end, kopts)
-
-  -- Also support arrow-key navigation within the grid
+  --- Move the cursor `direction` weeks within the grid.
+  ---@param direction integer
   local function move_week(direction)
     local cursor = vim.api.nvim_win_get_cursor(state.win)
     local crow = cursor[1] - 1
@@ -717,8 +691,49 @@ function M.calendar()
     end
   end
 
-  vim.keymap.set("n", "j", function() move_week(1) end, kopts)
-  vim.keymap.set("n", "k", function() move_week(-1) end, kopts)
+  -- One table binds the keys and draws the key hint.
+  ---@type VaultFloatKey[]
+  local keys = {
+    { hint = "open", bindings = {
+      { key = "<CR>", run = open_day, desc = "Vault: calendar open the day's log or items" },
+    } },
+    { hint = "month", secondary = true, bindings = {
+      { key = "h", run = function() shift_month(-1) end, desc = "Vault: calendar previous month" },
+      { key = "l", run = function() shift_month(1) end, desc = "Vault: calendar next month" },
+    } },
+    { hint = "year", secondary = true, bindings = {
+      { key = "H", run = function() shift_year(-1) end, desc = "Vault: calendar previous year" },
+      { key = "L", run = function() shift_year(1) end, desc = "Vault: calendar next year" },
+    } },
+    { hint = "week", secondary = true, bindings = {
+      { key = "j", run = function() move_week(1) end, desc = "Vault: calendar next week" },
+      { key = "k", run = function() move_week(-1) end, desc = "Vault: calendar previous week" },
+    } },
+    { hint = "close", secondary = true, bindings = {
+      { key = "q", run = close, desc = "Vault: calendar close" },
+      { key = "<Esc>", run = close, desc = "Vault: calendar close" },
+    } },
+  }
+
+  -- Create floating window via shared UI module, wide enough for the key hint
+  local float = ui.create_float_display({
+    title = "Vault Calendar",
+    lines = {},
+    width = math.max(CALENDAR_WIDTH, ui.float_key_hint_width(keys)),
+    height = 18,
+    cursor_line = false,
+    close_keymaps = false, -- q / <Esc> are in the key table
+  })
+  state.buf = float.buf
+  state.win = float.win
+
+  -- Calendar-specific window options
+  vim.wo[state.win].number = false
+  vim.wo[state.win].relativenumber = false
+  vim.wo[state.win].signcolumn = "no"
+
+  redraw()
+  ui.float_keys(float, keys)
 
   -- Close on BufLeave so the float doesn't linger
   vim.api.nvim_create_autocmd("BufLeave", {

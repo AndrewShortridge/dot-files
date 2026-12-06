@@ -85,7 +85,6 @@ return {
 
         -- LSP servers (enabled in lspconfig.lua; rust-analyzer by rustaceanvim)
         "lua-language-server",     -- lua_ls
-        "python-lsp-server",       -- pylsp
         "rust-analyzer",           -- rust_analyzer
         "ctags-lsp",               -- ctags_lsp (C/C++)
         "emmet-ls",                -- emmet_ls

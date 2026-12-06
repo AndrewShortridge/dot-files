@@ -1,5 +1,5 @@
 -- Spec for lua/andrew/fortran/scan.lua -- the Fortran source scanner behind the
--- symbol picker and the capitalization rule.
+-- symbol picker and the lowercase name rule.
 --
 -- WHAT IT PINS
 --
@@ -226,12 +226,6 @@ test("identifiers tokenizes a line once, skipping literal exponents", function()
   end
   _H.assert_deep_eq(got, { "if@3", "x1@7", "and@20", "y2_z@25", "then@37" },
     "`e5` and `d0` are parts of numeric literals, not identifiers:")
-end)
-
-test("prev_nonspace skips whitespace to find the real preceding byte", function()
-  assert_eq(scan.prev_nonspace("obj % count", 7), "%")
-  assert_eq(scan.prev_nonspace("obj%count", 5), "%")
-  assert_eq(scan.prev_nonspace("   count", 4), "", "start of line:")
 end)
 
 test("project_root terminates at a fixed point instead of hanging", function()

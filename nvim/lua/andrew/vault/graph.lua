@@ -73,10 +73,11 @@ function M.local_graph()
   if link_count == 0 then
     content_height = 7 -- includes the "(no connections)" line
   end
-  -- Add lines for filter status bar
+  -- Add the row of the key hint, and one for the filter status bar
+  content_height = content_height + ui.KEY_HINT_ROWS
   local show_filter_bar = config.graph.show_filter_bar
   if show_filter_bar then
-    content_height = content_height + 2
+    content_height = content_height + 1
   end
   local max_height = math.floor(screen.height * config.graph.float_height_ratio)
   local win_height = math.min(content_height, max_height)
@@ -90,10 +91,6 @@ function M.local_graph()
     local status_line = "  Filters: " .. filter_status
     rendered_lines[#rendered_lines + 1] = status_line
     highlights[#highlights + 1] = { #rendered_lines - 1, 0, #status_line, "VaultGraphCount" }
-
-    local hints_line = "  [f] filter  [u] unresolved  [+/-] depth  [r] reset  [p] presets  [s] search  [?] help"
-    rendered_lines[#rendered_lines + 1] = hints_line
-    highlights[#highlights + 1] = { #rendered_lines - 1, 0, #hints_line, "VaultGraphDivider" }
   end
 
   -- Create floating display via shared UI module
@@ -103,6 +100,7 @@ function M.local_graph()
     width = total_width,
     height = win_height,
     cursor_line = true,
+    close_keymaps = false, -- q / <Esc> are in the key table below
   })
   local buf = float.buf
   local win = float.win
@@ -186,107 +184,95 @@ function M.local_graph()
     end
   end
 
-  -- <CR>: navigate to the note on the current line, or create if unresolved
-  vim.keymap.set("n", "<CR>", function()
+  local function follow_link()
     local path, unresolved_name = target_from_cursor()
     navigate_to(path, unresolved_name)
-  end, {
-    buffer = buf,
-    nowait = true,
-    silent = true,
-    desc = "Follow graph link (create if unresolved)",
-  })
-
-  -- gf: same as <CR>
-  vim.keymap.set("n", "gf", function()
-    local path, unresolved_name = target_from_cursor()
-    navigate_to(path, unresolved_name)
-  end, {
-    buffer = buf,
-    nowait = true,
-    silent = true,
-    desc = "Follow graph link (create if unresolved)",
-  })
-
-  -- f: open filter panel
-  vim.keymap.set("n", "f", function()
-    graph_filter.open_filter_ui(function()
-      float.close()
-      M.local_graph()
-    end)
-  end, { buffer = buf, nowait = true, silent = true, desc = "Open filter panel" })
-
-  -- +: increase depth
-  vim.keymap.set("n", "+", function()
-    state.depth = math.min(state.depth + 1, config.graph.max_depth)
-    float.close()
-    M.local_graph()
-  end, { buffer = buf, nowait = true, silent = true, desc = "Increase depth" })
-
-  -- -: decrease depth
-  vim.keymap.set("n", "-", function()
-    state.depth = math.max(state.depth - 1, 1)
-    float.close()
-    M.local_graph()
-  end, { buffer = buf, nowait = true, silent = true, desc = "Decrease depth" })
-
-  -- r: reset filters
-  vim.keymap.set("n", "r", function()
-    graph_filter.state = graph_filter.default_state()
-    float.close()
-    M.local_graph()
-  end, { buffer = buf, nowait = true, silent = true, desc = "Reset filters" })
-
-  -- p: load preset
-  vim.keymap.set("n", "p", function()
-    graph_filter.open_preset_picker(function()
-      float.close()
-      M.local_graph()
-    end)
-  end, { buffer = buf, nowait = true, silent = true, desc = "Load preset" })
-
-  -- P: save preset
-  vim.keymap.set("n", "P", function()
-    graph_filter.save_preset_prompt()
-  end, { buffer = buf, nowait = true, silent = true, desc = "Save preset" })
-
-  -- u: toggle unresolved link visibility
-  vim.keymap.set("n", "u", function()
-    state.show_unresolved = not state.show_unresolved
-    float.close()
-    M.local_graph()
-  end, { buffer = buf, nowait = true, silent = true, desc = "Toggle unresolved links" })
-
-  -- ?: show help
-  vim.keymap.set("n", "?", function()
-    graph_filter.show_help()
-  end, { buffer = buf, nowait = true, silent = true, desc = "Show help" })
-
-  -- s: search within graph nodes
-  if config.graph.graph_to_search then
-    vim.keymap.set("n", "s", function()
-      -- Collect all file paths visible in the current graph
-      local paths = {}
-      local seen = {}
-      for _, entry in pairs(graph_ctx.line_to_note) do
-        if entry.backlink and not seen[entry.backlink] then
-          seen[entry.backlink] = true
-          paths[#paths + 1] = entry.backlink
-        end
-        if entry.forward and not seen[entry.forward] then
-          seen[entry.forward] = true
-          paths[#paths + 1] = entry.forward
-        end
-      end
-      -- Include center note
-      if graph_ctx.source_buf_name and not seen[graph_ctx.source_buf_name] then
-        paths[#paths + 1] = graph_ctx.source_buf_name
-      end
-
-      float.close()
-      require("andrew.vault.search").search_in_files(paths)
-    end, { buffer = buf, nowait = true, silent = true, desc = "Search within graph nodes" })
   end
+
+  --- Reopen the graph (after its filter state changed).
+  local function reopen()
+    float.close()
+    M.local_graph()
+  end
+
+  --- Change the link depth by `offset`, within 1 .. max_depth.
+  ---@param offset integer
+  local function change_depth(offset)
+    state.depth = math.max(1, math.min(state.depth + offset, config.graph.max_depth))
+    reopen()
+  end
+
+  local function search_graph_notes()
+    -- Collect all file paths visible in the current graph
+    local paths = {}
+    local seen = {}
+    for _, entry in pairs(graph_ctx.line_to_note) do
+      if entry.backlink and not seen[entry.backlink] then
+        seen[entry.backlink] = true
+        paths[#paths + 1] = entry.backlink
+      end
+      if entry.forward and not seen[entry.forward] then
+        seen[entry.forward] = true
+        paths[#paths + 1] = entry.forward
+      end
+    end
+    -- Include center note
+    if graph_ctx.source_buf_name and not seen[graph_ctx.source_buf_name] then
+      paths[#paths + 1] = graph_ctx.source_buf_name
+    end
+
+    float.close()
+    require("andrew.vault.search").search_in_files(paths)
+  end
+
+  -- One table binds the keys and draws the key hint.
+  ---@type VaultFloatKey[]
+  local keys = {
+    { hint = "open", bindings = {
+      { key = "<CR>", run = follow_link, desc = "Follow graph link (create if unresolved)" },
+    } },
+    { hint = "open", bindings = {
+      { key = "gf", run = follow_link, desc = "Follow graph link (create if unresolved)" },
+    } },
+    { hint = "filter", bindings = {
+      { key = "f", run = function() graph_filter.open_filter_ui(reopen) end, desc = "Open filter panel" },
+    } },
+    { hint = "depth", bindings = {
+      { key = "+", run = function() change_depth(1) end, desc = "Increase depth" },
+      { key = "-", run = function() change_depth(-1) end, desc = "Decrease depth" },
+    } },
+    { hint = "reset", bindings = {
+      { key = "r", run = function()
+        graph_filter.state = graph_filter.default_state()
+        reopen()
+      end, desc = "Reset filters" },
+    } },
+    { hint = "presets", bindings = {
+      { key = "p", run = function() graph_filter.open_preset_picker(reopen) end, desc = "Load preset" },
+    } },
+    { hint = "save preset", bindings = {
+      { key = "P", run = function() graph_filter.save_preset_prompt() end, desc = "Save preset" },
+    } },
+    { hint = "unresolved", bindings = {
+      { key = "u", run = function()
+        state.show_unresolved = not state.show_unresolved
+        reopen()
+      end, desc = "Toggle unresolved links" },
+    } },
+    { hint = "help", bindings = {
+      { key = "?", run = function() graph_filter.show_help() end, desc = "Show help" },
+    } },
+    { hint = "close", secondary = true, bindings = {
+      { key = "q", run = float.close, desc = "Close graph" },
+      { key = "<Esc>", run = float.close, desc = "Close graph" },
+    } },
+  }
+  if config.graph.graph_to_search then
+    keys[#keys + 1] = { hint = "search", bindings = {
+      { key = "s", run = search_graph_notes, desc = "Search within graph nodes" },
+    } }
+  end
+  ui.float_keys(float, keys)
   end -- render_graph_with_links
 
   if state.depth <= 1 then

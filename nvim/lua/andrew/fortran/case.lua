@@ -1,50 +1,55 @@
 -- =============================================================================
--- Fortran procedure-name capitalization rule
+-- Fortran name-case rule
 -- =============================================================================
--- House style: every intrinsic procedure and every procedure the project
--- defines is written in FULL CAPITALS -- `SQRT(x)`, `CALL HEATING(t)`,
--- `SUBROUTINE HEATING(t)`. Fortran is case-insensitive, so this is purely a
--- readability convention and rewriting to it can never change semantics.
+-- House style: Fortran is written in lowercase -- `sqrt(x)`, `call heating(t)`,
+-- `subroutine heating(t)`, `use physics`, `a .and. b`. Fortran is
+-- case-insensitive, so this is purely a readability convention and rewriting
+-- to it can never change semantics.
+--
+-- The rule checks only what no other tool checks. fortitude (the Fortran
+-- linter, run as an LSP server) already reports the rest, and a name reported
+-- twice is noise:
+--
+--   fortitude S233   language keywords (`if`, `do`, `end`, `subroutine`,
+--                    `call`, `contains`, `write`, ...), type specifiers
+--                    (`real`, `integer`, `logical`), the `intent(in/out/inout)`
+--                    arguments and the logical literals `.true.` / `.false.`
+--   fortitude MOD021 `.eq. .ne. .lt. .le. .gt. .ge.`, which its fix rewrites
+--                    to `== /= < <= > >=` rather than re-casing them
+--
+-- S233 does not look at procedure, module or type names, nor at the dotted
+-- logical operators, so those are this rule's.
 --
 -- Reported as diagnostics in a namespace of its own, so the rule coexists with
 -- the compiler diagnostics from nvim-lint instead of competing for the same
 -- namespace (:FortranCaseClear wipes only these).
 --
 -- WHAT IS CHECKED
---   NAME(              invocation position, NAME an intrinsic or a defined
+--   name(              invocation position, name an intrinsic or a defined
 --                      procedure. Fortran spells calls and array indexing
---                      identically, so an unknown NAME is never flagged.
---   CALL NAME          any amount of whitespace between the two, tabs included
---   SUBROUTINE NAME    the definition and its END terminator, so a renamed
---   END SUBROUTINE NAME   procedure does not end up half-capitalized
---   DO IF SELECT CASE  language keywords, by class -- see
---                      andrew.fortran.keywords for the lists and for what is
---                      deliberately left out of them
---   USE PHYSICS        module, submodule, program and derived-type NAMES,
---   TYPE(STATE)        wherever they appear next to the keyword that
+--                      identically, so an unknown name is never flagged.
+--   call name          any amount of whitespace between the two, tabs included
+--   subroutine name    the definition and its end terminator, so a renamed
+--   end subroutine name   procedure does not end up half-converted
+--   use physics        module, submodule, program and derived-type NAMES,
+--   type(state)        wherever they appear next to the keyword that
 --                      introduces or references them
---   .AND. .TRUE.       logical operators and literals -- matched by their
---                      dots, so the letters are rewritten and the dots are not
---
--- KEYWORDS ARE NOT RESERVED in Fortran: `integer :: if` is legal, so every
--- keyword is also a possible variable name. Uppercasing one either way is
--- semantically free, but capitalizing a variable is noise, so three positional
--- guards suppress the shapes in which a variable of that name gets written:
---
---   right of a `::`   the entity-declaration list is variable names
---   after a `%`       `obj%count` is a component reference
---   followed by `=`   `format = '(A)'`, `iostat=ios`, `p => x`, `type == 3`.
---                     A keyword introduces or terminates a statement, so it is
---                     never followed by `=` in any form.
+--   only: / public ::  procedure names in import and access lists
+--   .and. .or. .not.   the dotted logical operators, `.eqv.` and `.neqv.`
+--                      too -- matched by their dots, so the letters are
+--                      rewritten and the dots are not
 --
 -- WHAT IS NOT
 --   Type specifications. `real(8) :: x` is a declaration and `y = real(i)` is
 --   an intrinsic call, and they are the same six characters -- the difference
 --   is context. Names that are both a type keyword and an intrinsic (real,
 --   integer, character, logical, len, int, char, ...) are skipped in
---   declaration position; see is_type_spec_context.
+--   declaration position; see is_type_spec_context. The type keyword itself
+--   is S233's.
 --   Statements that look like calls: write, read, allocate, if, ... are
 --   keywords, not procedures, and are absent from the intrinsic list.
+--   Variables. Only names the project defines or the language provides are
+--   ever reported; `X = ...` is nobody's business.
 --
 -- CONFIGURATION (all optional, read live so :lua vim.g.x = y takes effect)
 --   vim.g.fortran_case_check       = false  -- disable the on-save check
@@ -55,15 +60,13 @@
 --   vim.g.fortran_case_all_calls   = true   -- also require CALL targets the
 --                                              project does not define (MPI,
 --                                              BLAS and other external libs)
---   vim.g.fortran_case_keywords    = false  -- stop checking language keywords
---                                  = { "control", "unit" }  -- or name the
---                                     classes to check; see andrew.fortran.keywords
 --   vim.g.fortran_case_units       = false  -- stop checking module / type /
 --                                              program / submodule NAMES
+--   vim.g.fortran_case_operators   = false  -- stop checking .and. .or. .not.
+--                                              .eqv. .neqv.
 
 local scan = require("andrew.fortran.scan")
 local intrinsics = require("andrew.fortran.intrinsics")
-local keywords = require("andrew.fortran.keywords")
 
 local M = {}
 
@@ -73,33 +76,10 @@ M.ns = vim.api.nvim_create_namespace("fortran_case")
 -- Options
 -- ---------------------------------------------------------------------------
 
---- Resolve vim.g.fortran_case_keywords into the set of keywords to check.
---- `false` disables the rule, a list names the classes, anything else (nil or
---- true) means every class.
----@return table<string, string> lowercase keyword -> class name
-function M.keyword_set()
-  local setting = vim.g.fortran_case_keywords
-  if setting == false then
-    return {}
-  end
-  if type(setting) == "table" then
-    return keywords.set(setting)
-  end
-  return keywords.set(nil)
-end
-
---- The dotted half of the same setting: `.AND.`, `.TRUE.`.
----@return table<string, string> lowercase undotted word -> label
-function M.dotted_set()
-  local setting = vim.g.fortran_case_keywords
-  if setting == false then
-    return {}
-  end
-  if type(setting) == "table" then
-    return keywords.dotted_set(setting)
-  end
-  return keywords.dotted_set(nil)
-end
+-- The dotted logical operators, stored without their dots: the scan matches
+-- the dots and rewrites only the letters between them. `.true.` / `.false.`
+-- are S233's and the relational `.eq.` family is MOD021's, so neither is here.
+local DOTTED_OPERATORS = { ["and"] = true, ["or"] = true, ["not"] = true, eqv = true, neqv = true }
 
 ---@class fortran.case.Options
 ---@field enabled boolean
@@ -109,8 +89,7 @@ end
 ---@field documented boolean
 ---@field all_calls boolean
 ---@field units boolean
----@field keyword_set table<string, string>
----@field dotted_set table<string, string>
+---@field operators boolean
 ---@field fixed? boolean fixed-form masking; set per buffer or per file by the entry points
 ---@field unit_names? table<string, string> lowercase unit name -> kind, from M.known_units
 
@@ -125,8 +104,7 @@ function M.options()
     documented = vim.g.fortran_case_documented == true,
     all_calls = vim.g.fortran_case_all_calls == true,
     units = vim.g.fortran_case_units ~= false,
-    keyword_set = M.keyword_set(),
-    dotted_set = M.dotted_set(),
+    operators = vim.g.fortran_case_operators ~= false,
   }
 end
 
@@ -153,7 +131,7 @@ local UNIT_REF_KEYWORDS = {
 -- Statements whose `::` entity list NAMES existing procedures rather than
 -- declaring new variables. The distinction matters: in `real :: heating` the
 -- name is a new variable and must be left alone, while in
--- `public :: Heating` it is the procedure and must be capitalized.
+-- `public :: Heating` it is the procedure and must be lowercased.
 local NAME_LIST_STATEMENTS = {
   public = true, private = true, protected = true,
   external = true, intrinsic = true, import = true,
@@ -256,39 +234,6 @@ function M.is_type_spec_context(masked, col, name)
   return false
 end
 
---- True when a keyword-shaped token is being used as a variable name.
----
---- Fortran reserves nothing, so each of these positions is legal for a
---- variable called `if`, `count` or `status`, and none of them is a position a
---- genuine keyword is ever written in.
----@param masked string
----@param tok { lname: string, col: integer }
----@param dcol integer|nil column of the line's `::`, if any
----@return boolean
-function M.is_variable_position(masked, tok, dcol)
-  -- Right of a `::`: the entity-declaration list, i.e. names being declared.
-  if dcol and tok.col > dcol then
-    return true
-  end
-
-  -- After a `%`: a derived-type component reference.
-  if scan.prev_nonspace(masked, tok.col) == "%" then
-    return true
-  end
-
-  -- Followed by `=`: an assignment (`format = '(A)'`), a keyword argument
-  -- (`iostat=ios`), a pointer assignment (`p => x`) or a comparison
-  -- (`if (type == 3)`). A genuine keyword is never followed by `=` in any of
-  -- those forms -- keywords introduce or terminate statements -- so the test
-  -- needs no exception for `==`, and adding one only lets variable names
-  -- through on the comparison side.
-  if masked:match("^%s*=", tok.col + #tok.lname) then
-    return true
-  end
-
-  return false
-end
-
 -- ---------------------------------------------------------------------------
 -- Line scanning
 -- ---------------------------------------------------------------------------
@@ -297,7 +242,7 @@ end
 -- `SUBROUTINE Foo` and `END SUBROUTINE Foo` position.
 local NAMED_UNIT_KEYWORDS = { "subroutine", "function" }
 
---- Every capitalization violation on one line.
+--- Every case violation on one line.
 ---@param raw string
 ---@param masked string
 ---@param lnum integer 1-based
@@ -315,7 +260,7 @@ function M.scan_line(raw, masked, lnum, known, opts, out)
       return
     end
     local actual = raw:sub(col, col + #lname - 1)
-    if actual == actual:upper() then
+    if actual == lname then
       return
     end
     seen[col] = true
@@ -323,7 +268,7 @@ function M.scan_line(raw, masked, lnum, known, opts, out)
       lnum = lnum,
       col = col,
       name = actual,
-      upper = actual:upper(),
+      want = lname,
       source = source,
     }
   end
@@ -363,30 +308,7 @@ function M.scan_line(raw, masked, lnum, known, opts, out)
     end
   end
 
-  -- 4. Language keywords: DO, IF, SELECT CASE, END SUBROUTINE, ...
-  --
-  -- One identifier pass over the line and a hash lookup per token, rather than
-  -- a whole-line search per keyword -- there are well over a hundred of them.
-  local kwset = opts.keyword_set
-  if kwset and next(kwset) ~= nil then
-    local dcol = masked:find("::", 1, true)
-    for _, tok in ipairs(scan.identifiers(masked)) do
-      if kwset[tok.lname] and not M.is_variable_position(masked, tok, dcol) then
-        consider(tok.lname, tok.col, "keyword")
-
-        -- `intent(in)`. IN / OUT / INOUT are keywords only inside these
-        -- parentheses; everywhere else they are ordinary variable names.
-        if tok.lname == "intent" then
-          local _, _, acol, arg = masked:find("^%s*%(%s*()([%a_]+)", tok.col + #tok.lname)
-          if arg and keywords.intent_arguments[arg] then
-            consider(arg, acol, "keyword")
-          end
-        end
-      end
-    end
-  end
-
-  -- 5. Module / submodule / program / derived-type NAMES.
+  -- 4. Module / submodule / program / derived-type NAMES.
   --
   -- These are not procedures, so nothing above finds them: `type(State)` puts
   -- the name inside parentheses that belong to the `type` KEYWORD, and
@@ -407,10 +329,10 @@ function M.scan_line(raw, masked, lnum, known, opts, out)
     end
   end
 
-  -- 6. Import and access lists: `use m, only: Heating`, `public :: Heating`.
+  -- 5. Import and access lists: `use m, only: Heating`, `public :: Heating`.
   --
   -- These name procedures with no parentheses and no `call`, so nothing above
-  -- reaches them -- and without this rule a procedure's calls get capitalized
+  -- reaches them -- and without this rule a procedure's calls get lowercased
   -- while the line that exports it does not.
   local list_from = nil
   local os_, oe = scan._find_word(masked, "only")
@@ -433,23 +355,20 @@ function M.scan_line(raw, masked, lnum, known, opts, out)
     end
   end
 
-  -- 7. Dotted logical operators and literals: .AND., .TRUE.
+  -- 6. Dotted logical operators: .AND., .OR., .NOT., .EQV., .NEQV.
   --
-  -- Matched by their dots rather than as identifiers, because `and` and `true`
-  -- are legal variable names but `.and.` cannot be anything else. None of the
-  -- variable-position guards apply for the same reason -- and applying the
-  -- `::` guard here would wrongly skip `logical :: flag = .true.`.
-  local dotted = opts.dotted_set
-  if dotted and next(dotted) ~= nil then
+  -- Matched by their dots rather than as identifiers, because `and` and `not`
+  -- are legal variable names but `.and.` cannot be anything else -- which is
+  -- also why the `::` of `logical :: flag = .not. done` does not hide it.
+  if opts.operators then
     local init = 1
     while true do
       local s, e, col, word = masked:find("%.()(%a+)%.", init)
       if not s then
         break
       end
-      local label = dotted[word]
-      if label then
-        consider(word, col, label)
+      if DOTTED_OPERATORS[word] then
+        consider(word, col, "operator")
       end
       init = e --[[@as integer]]
     end
@@ -477,11 +396,11 @@ function M.unit_name_after(masked, from)
   return nil, nil
 end
 
---- Every capitalization violation in a list of lines.
+--- Every case violation in a list of lines.
 ---@param lines string[]
 ---@param known table<string, string>
 ---@param opts table|nil
----@return table[] occurrences with lnum (1-based), col (1-based), name, upper, source
+---@return table[] occurrences with lnum (1-based), col (1-based), name (as written), want (lowercase), source
 function M.scan_lines(lines, known, opts)
   opts = opts or M.options()
   local out = {}
@@ -490,7 +409,7 @@ function M.scan_lines(lines, known, opts)
     M.scan_line(raw, scan.mask(raw, fixed), lnum, known, opts, out)
   end
 
-  -- The four rules run in rule order, not column order, so a line can emit
+  -- The rules run in rule order, not column order, so a line can emit
   -- `Heating` before the `call` in front of it. Nothing downstream depends on
   -- the order -- replacements are the same width as what they replace -- but
   -- diagnostics and the quickfix list read as source order, so sort.
@@ -520,8 +439,8 @@ function M.to_diagnostics(occurrences, severity)
       end_col = occ.col - 1 + #occ.name,
       severity = severity,
       source = "fortran-case",
-      code = "uppercase",
-      message = string.format("%s '%s' should be '%s'", occ.source, occ.name, occ.upper),
+      code = "lowercase",
+      message = string.format("%s '%s' should be '%s'", occ.source, occ.name, occ.want),
     }
   end
   return diags
@@ -573,7 +492,7 @@ function M.check(bufnr, cb)
   end)
 end
 
---- Uppercase every flagged name in `bufnr`.
+--- Lowercase every flagged name in `bufnr`.
 ---
 --- Replacements are the same byte length as what they replace, so columns
 --- stay valid and the edits can be applied in any order.
@@ -590,7 +509,7 @@ function M.fix(bufnr, cb)
     local occurrences = M.scan_lines(lines, known, opts)
     for _, occ in ipairs(occurrences) do
       vim.api.nvim_buf_set_text(
-        bufnr, occ.lnum - 1, occ.col - 1, occ.lnum - 1, occ.col - 1 + #occ.name, { occ.upper }
+        bufnr, occ.lnum - 1, occ.col - 1, occ.lnum - 1, occ.col - 1 + #occ.name, { occ.want }
       )
     end
     vim.diagnostic.set(M.ns, bufnr, {})
@@ -638,8 +557,8 @@ end
 --- Fixed- or free-form masking for a file read off disk.
 ---
 --- The workspace passes never set `opts.fixed` at all, so every `.f` / `.for`
---- source was masked as free form -- and `fix_workspace` then UPPERCASED names
---- it found inside `C`-in-column-1 comments, rewriting the file on disk.
+--- source was masked as free form -- and `fix_workspace` then rewrote names
+--- it found inside `C`-in-column-1 comments, on disk.
 ---@param path string
 ---@return boolean
 local function fixed_for_path(path)
@@ -677,7 +596,7 @@ function M.check_workspace(cb, wopts)
             filename = path,
             lnum = occ.lnum,
             col = occ.col,
-            text = string.format("%s '%s' should be '%s'", occ.source, occ.name, occ.upper),
+            text = string.format("%s '%s' should be '%s'", occ.source, occ.name, occ.want),
             type = "W",
           }
         end
@@ -725,14 +644,14 @@ function M.fix_workspace(cb)
       if bufnr ~= -1 and vim.api.nvim_buf_is_loaded(bufnr) then
         for _, occ in ipairs(occurrences) do
           vim.api.nvim_buf_set_text(
-            bufnr, occ.lnum - 1, occ.col - 1, occ.lnum - 1, occ.col - 1 + #occ.name, { occ.upper }
+            bufnr, occ.lnum - 1, occ.col - 1, occ.lnum - 1, occ.col - 1 + #occ.name, { occ.want }
           )
         end
         vim.diagnostic.set(M.ns, bufnr, {})
       else
         for _, occ in ipairs(occurrences) do
           local line = lines[occ.lnum]
-          lines[occ.lnum] = line:sub(1, occ.col - 1) .. occ.upper .. line:sub(occ.col + #occ.name)
+          lines[occ.lnum] = line:sub(1, occ.col - 1) .. occ.want .. line:sub(occ.col + #occ.name)
         end
         vim.fn.writefile(lines, path)
       end

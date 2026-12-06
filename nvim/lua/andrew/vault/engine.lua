@@ -328,13 +328,11 @@ function M.cache_debug()
 end
 
 -- Available vaults (name -> path)
--- NOTE: "Main" previously pointed at ~/Documents/Obsidian-Vault/Obsidian-Vault,
--- which exists but holds ZERO notes; the real note collection lives in
--- ~/Documents/Personal-Vault-Copy-02. The old ~/Desktop/Personal Vault entry
--- did not exist at all and has been dropped.
+-- "Main" is the live vault, the one Obsidian and ZenNotes also open.
+-- "Copy" is the older snapshot of it that Main pointed at until 2026-11-28.
 M.vaults = {
-  ["Main"] = vim.fn.expand("~/Documents/Personal-Vault-Copy-02"),
-  ["Obsidian"] = vim.fn.expand("~/Documents/Obsidian-Vault/Obsidian-Vault"),
+  ["Main"] = vim.fn.expand("~/Documents/Obsidian-Vault"),
+  ["Copy"] = vim.fn.expand("~/Documents/Personal-Vault-Copy-02"),
 }
 
 -- Active vault (default to Main)

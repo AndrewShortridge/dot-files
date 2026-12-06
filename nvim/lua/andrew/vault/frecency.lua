@@ -2,6 +2,9 @@ local engine = require("andrew.vault.engine")
 local vault_index = require("andrew.vault.vault_index")
 local notify = require("andrew.vault.notify")
 local pat = require("andrew.vault.patterns")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
 
 local M = {}
 
@@ -152,32 +155,54 @@ function M.frequent_files()
   return result
 end
 
---- Open fzf-lua with all vault files sorted by frecency.
+--- Open fzf-lua with all vault files sorted by frecency. Files in the frecency
+--- database get the recent glyph, the rest the note glyph.
 function M.files()
+  local started = speed.start()
   local ranked = M.ranked_files()
   if #ranked == 0 then
     notify.info("no files found")
     return
   end
+  local is_tracked = {} ---@type table<string, boolean>
+  local tracked_count = 0
+  for _, rel_path in ipairs(M.frequent_files()) do
+    is_tracked[rel_path] = true
+    tracked_count = tracked_count + 1
+  end
+  local file_rows = {} ---@type string[]
+  for _, rel_path in ipairs(ranked) do
+    file_rows[#file_rows + 1] = rows.file_row({
+      icon = is_tracked[rel_path] and rows.ICONS.recent or rows.ICONS.note,
+      path = rel_path,
+    })
+  end
   local fzf = require("fzf-lua")
-  fzf.fzf_exec(ranked, engine.vault_fzf_opts("Vault files", {
+  fzf.fzf_exec(file_rows, header.apply(engine.vault_fzf_opts("Vault files", {
     previewer = "builtin",
     actions = engine.vault_fzf_actions(),
-  }))
+    fzf_opts = speed.fzf_opts(speed.since(started), tracked_count .. " in history"),
+  })))
 end
 
 --- Open fzf-lua with only tracked files, sorted by frecency.
 function M.frequent()
+  local started = speed.start()
   local files = M.frequent_files()
   if #files == 0 then
     notify.info("no recent notes in frecency database")
     return
   end
+  local file_rows = {} ---@type string[]
+  for _, rel_path in ipairs(files) do
+    file_rows[#file_rows + 1] = rows.file_row({ icon = rows.ICONS.frequent, path = rel_path })
+  end
   local fzf = require("fzf-lua")
-  fzf.fzf_exec(files, engine.vault_fzf_opts("Recent vault notes", {
+  fzf.fzf_exec(file_rows, header.apply(engine.vault_fzf_opts("Recent vault notes", {
     previewer = "builtin",
     actions = engine.vault_fzf_actions(),
-  }))
+    fzf_opts = speed.fzf_opts(speed.since(started)),
+  })))
 end
 
 function M.setup()

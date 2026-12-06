@@ -29,7 +29,8 @@
 --   <leader>gV   review tab on a commit picked from the log
 --   <leader>gw   review tab on a git worktree picked from the list
 --   <leader>gt   history of this file     (his dh) -- t for "timeline"
---   <leader>gT   history of the repo      (his dH)
+--   <leader>gT   history of the repo      (his dH); <CR> on a commit opens
+--                it in the review tab (utils/codediff_history.lua)
 --
 -- gV and gw are not his: both are an fzf-lua picker whose Enter opens the
 -- review tab on what was picked (utils/codediff_pickers.lua).
@@ -77,6 +78,12 @@ return {
       require("codediff.core.installer.watcher").ensure(function() end)
     end,
   },
+
+  -- Autocmds only (on CodeDiff's own User events), so registering them does
+  -- not load the plugin.
+  init = function()
+    require("andrew.utils.codediff_history").setup()
+  end,
 
   -- =============================================================================
   -- Keybindings

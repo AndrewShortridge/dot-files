@@ -142,7 +142,7 @@ test("completion offers no OpenMP clause on an OpenACC line", function()
   local omp_items = completion.items("!$omp parallel do pri", 21, { trigger_kind = 2 })
   local found = false
   for _, it in ipairs(omp_items) do
-    found = found or it.label == "PRIVATE(…)"
+    found = found or it.label == "private(…)"
   end
   assert_true(found, "OpenMP itself must still offer its clauses:")
 end)

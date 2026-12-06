@@ -4,6 +4,9 @@ local notify = require("andrew.vault.notify")
 local log = require("andrew.vault.vault_log").scope("tasks")
 local task_utils = require("andrew.vault.task_utils")
 local pat = require("andrew.vault.patterns")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
 
 local M = {}
 
@@ -155,10 +158,180 @@ function M.cycle_task(direction)
   return true
 end
 
+-- ============================================================================
+-- Task picker rows
+-- ============================================================================
+
+--- Inline fields a task row shows as badges, so they are dropped from its text.
+local BADGE_FIELDS = { due = true, priority = true }
+
+--- Checkbox marks of finished tasks: their text and due date are dimmed.
+local FINISHED_MARKS = { x = true, X = true, ["-"] = true }
+
+--- Task text for a picker row: without the inline fields shown as badges.
+---@param text string|nil raw task text (after "- [x] ")
+---@return string
+function M.row_text(text)
+  ---@param whole string
+  ---@param key string
+  ---@return string
+  local function drop_badge_field(whole, key)
+    return BADGE_FIELDS[key:lower()] and "" or whole
+  end
+  local result = (text or ""):gsub("(%[%s*([%w_%-]+)%s*::[^%]]*%])", drop_badge_field)
+  result = result:gsub("(%(%s*([%w_%-]+)%s*::[^%)]*%))", drop_badge_field)
+  result = result:gsub("%s%s+", " ")
+  return vim.trim(result)
+end
+
+--- Priority badge: flag glyph and level; level 1 in the error colour, 2 in the
+--- warning colour, lower priorities muted. "" without a priority.
+---@param priority number|nil
+---@return string
+function M.priority_badge(priority)
+  if not priority then
+    return ""
+  end
+  local role = priority <= 1 and "error" or priority == 2 and "warn" or "muted"
+  return rows.paint(role, rows.ICONS.priority .. " " .. priority)
+end
+
+--- Due-date badge: overdue, due today or upcoming by glyph and colour; muted
+--- for a finished task. "" without a due date.
+---@param due string|nil YYYY-MM-DD
+---@param status string|nil checkbox mark
+---@param today string YYYY-MM-DD
+---@return string
+function M.due_badge(due, status, today)
+  if not due or due == "" then
+    return ""
+  end
+  local glyph, role = rows.ICONS.scheduled, "info"
+  if FINISHED_MARKS[status or " "] then
+    role = "muted"
+  elseif due < today then
+    glyph, role = rows.ICONS.overdue, "error"
+  elseif due == today then
+    glyph, role = rows.ICONS.due_today, "warn"
+  end
+  return rows.paint(role, glyph .. " " .. due)
+end
+
+---@class VaultTaskPickerRow
+---@field status string|nil checkbox mark
+---@field text string task text, plain
+---@field path string vault-relative path of the note
+---@field line integer line of the task
+---@field badges string[] painted badge per column, "" where this task has none
+
+--- File rows for tasks: status glyph, badge columns padded to their widest
+--- cell so the paths line up (a column no task fills is left out), then
+--- `path:line:col: text`.
+---@param task_rows VaultTaskPickerRow[]
+---@return string[]
+function M.file_rows(task_rows)
+  local column_widths = {} ---@type integer[]
+  for _, task_row in ipairs(task_rows) do
+    for column, badge in ipairs(task_row.badges) do
+      column_widths[column] = math.max(column_widths[column] or 0, rows.width(badge))
+    end
+  end
+  local lines = {} ---@type string[]
+  for _, task_row in ipairs(task_rows) do
+    local badges = {} ---@type string[]
+    for column, badge in ipairs(task_row.badges) do
+      if column_widths[column] > 0 then
+        badges[#badges + 1] = rows.pad(badge, column_widths[column])
+      end
+    end
+    local icon, icon_role = rows.task_icon(task_row.status)
+    lines[#lines + 1] = rows.file_row({
+      icon = icon,
+      icon_role = icon_role,
+      badges = badges,
+      path = task_row.path,
+      line = task_row.line,
+      text = task_row.text,
+      text_role = FINISHED_MARKS[task_row.status or " "] and "muted" or nil,
+    })
+  end
+  return lines
+end
+
+--- Sort order of raw task items: checkbox state (config.task_states order),
+--- then due date, then priority (both missing last), then path and line.
+---@param items table[] entries of task_utils.get_raw_tasks()
+local function sort_task_items(items)
+  local state_rank = {} ---@type table<string, integer>
+  for rank, state in ipairs(config.task_states) do
+    state_rank[state.mark] = rank
+  end
+  local last = math.huge
+  table.sort(items, function(a, b)
+    local task_a, task_b = a.task, b.task
+    local rank_a, rank_b = state_rank[task_a.status] or last, state_rank[task_b.status] or last
+    if rank_a ~= rank_b then
+      return rank_a < rank_b
+    end
+    local due_a, due_b = task_a.due or "9999-99-99", task_b.due or "9999-99-99"
+    if due_a ~= due_b then
+      return due_a < due_b
+    end
+    local priority_a, priority_b = task_a.priority or last, task_b.priority or last
+    if priority_a ~= priority_b then
+      return priority_a < priority_b
+    end
+    if a.rel_path ~= b.rel_path then
+      return a.rel_path < b.rel_path
+    end
+    return task_a.line < task_b.line
+  end)
+end
+
+--- Info-line summary of a task picker: the number of notes the tasks are in
+--- and, with `by_state`, a count per checkbox state (status glyph, count) in
+--- config.task_states order when the tasks are in more than one state.
+---@param task_rows VaultTaskPickerRow[]
+---@param by_state boolean
+---@return string
+function M.speed_summary(task_rows, by_state)
+  local notes = {} ---@type table<string, boolean>
+  local note_count = 0
+  local state_counts = {} ---@type table<string, integer>
+  for _, task_row in ipairs(task_rows) do
+    if not notes[task_row.path] then
+      notes[task_row.path] = true
+      note_count = note_count + 1
+    end
+    local mark = task_row.status or " "
+    state_counts[mark] = (state_counts[mark] or 0) + 1
+  end
+  local summary = "in " .. note_count .. (note_count == 1 and " note" or " notes")
+  if not by_state then
+    return summary
+  end
+  local marks = {} ---@type string[]
+  for _, state in ipairs(config.task_states) do
+    if state_counts[state.mark] then
+      marks[#marks + 1] = state.mark
+    end
+  end
+  if #marks < 2 then
+    return summary
+  end
+  local parts = {} ---@type string[]
+  for _, mark in ipairs(marks) do
+    local icon, icon_role = rows.task_icon(mark)
+    parts[#parts + 1] = rows.paint(icon_role, icon) .. " " .. state_counts[mark]
+  end
+  return summary .. "  " .. table.concat(parts, "  ")
+end
+
 --- Collect tasks from the vault index matching an optional filter predicate.
 ---@param prompt string picker title
 ---@param filter? fun(task: table): boolean predicate (default: accept all)
 local function index_tasks(prompt, filter)
+  local started = speed.start()
   local fzf = require("fzf-lua")
   local all = task_utils.get_raw_tasks()
 
@@ -167,25 +340,39 @@ local function index_tasks(prompt, filter)
     return
   end
 
-  local entries = {}
+  local matching = {} ---@type table[]
   for _, item in ipairs(all) do
     if not filter or filter(item.task) then
-      entries[#entries + 1] = string.format("%s:%d:1:- [%s] %s",
-        item.abs_path, item.task.line, item.task.status, item.task.text)
+      matching[#matching + 1] = item
     end
   end
 
-  table.sort(entries)
-
-  if #entries == 0 then
+  if #matching == 0 then
     notify.info("no matching tasks found")
     return
   end
 
-  fzf.fzf_exec(entries, vim.tbl_extend("force",
-    engine.vault_fzf_opts(prompt),
-    { previewer = "builtin" }
-  ))
+  sort_task_items(matching)
+  local today = engine.today()
+  local task_rows = {} ---@type VaultTaskPickerRow[]
+  for index, item in ipairs(matching) do
+    local task = item.task
+    task_rows[index] = {
+      status = task.status,
+      text = M.row_text(task.text),
+      path = item.rel_path,
+      line = task.line,
+      badges = { M.priority_badge(task.priority), M.due_badge(task.due, task.status, today) },
+    }
+  end
+
+  local lines = M.file_rows(task_rows)
+  fzf.fzf_exec(lines, header.apply(engine.vault_fzf_opts(prompt, {
+    previewer = "builtin",
+    -- Without a filter the picker holds every state: break the count down.
+    fzf_opts = speed.fzf_opts(speed.since(started), M.speed_summary(task_rows, filter == nil)),
+    actions = engine.vault_fzf_actions(),
+  })))
 end
 
 --- Collect all open tasks (- [ ]) across the vault and show in fzf-lua.

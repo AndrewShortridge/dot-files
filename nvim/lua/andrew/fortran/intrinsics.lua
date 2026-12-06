@@ -3,7 +3,7 @@
 -- =============================================================================
 -- Standard intrinsic procedures through F2018, plus the widely-implemented
 -- GNU/legacy extensions that appear in real code. Used by
--- `andrew.fortran.case` to decide which names the capitalization rule covers.
+-- `andrew.fortran.case` to decide which names the lowercase rule covers.
 --
 -- Deliberately NOT included: statements and control constructs that look like
 -- calls (write, read, print, open, close, allocate, deallocate, if, do,

@@ -62,6 +62,11 @@ local SAMPLE = {
   "    flush (6)",
   "    deallocate (buffer)",
   "  end subroutine describe_shape",
+  "  pure function twice(x) result(doubled)",
+  "    real, intent(in) :: x",
+  "    real :: doubled",
+  "    doubled = 2 * x",
+  "  end function twice",
   "end module shapes",
 }
 
@@ -127,10 +132,10 @@ end)
 
 test("a statement written like a call is not an intrinsic procedure, and the reverse", function()
   local captures = sample_captures()
-  assert_captured(captures, "function.builtin.statement", { "write", "allocate", "deallocate", "flush" })
+  assert_captured(captures, "function.builtin.statement", { "write", "allocate", "deallocate", "flush", "result" })
   -- `cos` is the signed call `-cos(x)`, which the grammar nests differently.
   assert_captured(captures, "function.builtin.intrinsic", { "SQRT", "abs", "size", "trim", "random_number", "cos" })
-  for _, statement in ipairs({ "write", "allocate", "deallocate", "flush" }) do
+  for _, statement in ipairs({ "write", "allocate", "deallocate", "flush", "result" }) do
     assert_true(
       not captures[statement]["function.builtin.intrinsic"],
       statement .. " would be drawn bold AND italic with both captures"
