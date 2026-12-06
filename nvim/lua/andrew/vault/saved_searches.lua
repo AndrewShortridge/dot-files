@@ -2,6 +2,9 @@ local engine = require("andrew.vault.engine")
 local config = require("andrew.vault.config")
 local notify = require("andrew.vault.notify")
 local fzf_look = require("andrew.utils.fzf_look")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
 
 local M = {}
 
@@ -68,6 +71,24 @@ local function scope_label(scope)
   return config.scope_label(scope) or scope
 end
 
+--- Picker rows for saved searches, keyed by their index in `searches`: the
+--- glyph, then name, scope and query as aligned columns.
+---@param searches table[] saved search entries { name, query, scope, advanced? }
+---@param icon_of fun(search: table): string, string glyph and its role for one entry
+---@return string[]
+local function saved_search_rows(searches, icon_of)
+  local cells = {} ---@type VaultPickerCell[][]
+  for index, search in ipairs(searches) do
+    cells[index] = { search.name, { scope_label(search.scope), "accent" }, { search.query or "", "muted" } }
+  end
+  local entries = {} ---@type string[]
+  for index, line in ipairs(rows.columns(cells)) do
+    local icon, role = icon_of(searches[index])
+    entries[index] = rows.keyed(index, rows.paint(role, icon) .. " " .. line)
+  end
+  return entries
+end
+
 local store = engine.json_store(".vault-searches.json", defaults)
 
 -- ---------------------------------------------------------------------------
@@ -78,6 +99,7 @@ local store = engine.json_store(".vault-searches.json", defaults)
 ---@param entry table { name, query, scope, type, advanced? }
 local function execute_search(entry)
   local fzf = require("fzf-lua")
+  local search = require("andrew.vault.search")
   local glob = scope_to_glob(entry.scope)
   local label = scope_label(entry.scope)
 
@@ -86,29 +108,29 @@ local function execute_search(entry)
 
   -- Advanced search dispatch
   if entry.advanced then
-    require("andrew.vault.search").execute_advanced_query(entry.query)
+    search.execute_advanced_query(entry.query)
     return
   end
 
   if entry.type == "type" then
     -- Search by frontmatter note type (same pattern as search.search_by_type)
-    fzf.grep(engine.vault_search_fzf_opts("Saved [" .. entry.name .. "]", {
+    fzf.grep(search.builtin_picker_opts("grep", engine.vault_search_fzf_opts("Saved [" .. entry.name .. "]", {
       search = "^type:\\s+" .. entry.query,
       no_esc = true,
       rg_opts = engine.rg_base_opts(glob),
-    }))
+    })))
   elseif entry.query == "" then
     -- Empty query -> live grep so the user can type interactively
-    fzf.live_grep(engine.vault_search_fzf_opts("Saved [" .. entry.name .. " | " .. label .. "]", {
+    fzf.live_grep(search.builtin_picker_opts("live_grep", engine.vault_search_fzf_opts("Saved [" .. entry.name .. " | " .. label .. "]", {
       rg_opts = engine.rg_base_opts(glob),
-    }))
+    })))
   else
     -- Fixed query grep
-    fzf.grep(engine.vault_search_fzf_opts("Saved [" .. entry.name .. "]", {
+    fzf.grep(search.builtin_picker_opts("grep", engine.vault_search_fzf_opts("Saved [" .. entry.name .. "]", {
       search = entry.query,
       no_esc = true,
       rg_opts = engine.rg_base_opts(glob),
-    }))
+    })))
   end
 end
 
@@ -160,40 +182,29 @@ end
 
 --- List saved searches in an fzf-lua picker; selecting one executes it.
 function M.list()
+  local started = speed.start()
   local searches = store.load()
   if #searches == 0 then
     notify.info("no saved searches")
     return
   end
 
-  -- Build display strings and a lookup table
-  local entries = {}
-  local lookup = {}
-  for _, s in ipairs(searches) do
-    local prefix = s.advanced and "[ADV] " or ""
-    local display = prefix .. s.name
-      .. "  ["
-      .. scope_label(s.scope)
-      .. "]"
-      .. (s.query ~= "" and ("  " .. s.query) or "")
-    entries[#entries + 1] = display
-    lookup[display] = s
-  end
+  local entries = saved_search_rows(searches, function(search)
+    return search.advanced and rows.ICONS.search_advanced or rows.ICONS.saved_search, "icon"
+  end)
 
   local fzf = require("fzf-lua")
-  fzf.fzf_exec(entries, fzf_look.titled("Saved searches", {
+  fzf.fzf_exec(entries, header.apply(fzf_look.titled("Saved searches", {
     actions = {
-      ["default"] = function(selected)
-        if not selected or #selected == 0 then
-          return
-        end
-        local entry = lookup[selected[1]]
+      ["default"] = header.action(function(selected)
+        local entry = searches[tonumber(rows.key_of(selected and selected[1]) or "")]
         if entry then
           execute_search(entry)
         end
-      end,
+      end, "run"),
     },
-  }))
+    fzf_opts = speed.fzf_opts(speed.since(started), nil, rows.keyed_fzf_opts()),
+  })))
 end
 
 --- Delete a saved search by name.
@@ -223,28 +234,29 @@ end
 
 --- Interactive delete via fzf-lua picker.
 function M.pick_delete()
+  local started = speed.start()
   local searches = store.load()
   if #searches == 0 then
     notify.info("no saved searches to delete")
     return
   end
 
-  local names = {}
-  for _, s in ipairs(searches) do
-    names[#names + 1] = s.name
-  end
+  local entries = saved_search_rows(searches, function()
+    return rows.ICONS.delete, "error"
+  end)
 
   local fzf = require("fzf-lua")
-  fzf.fzf_exec(names, fzf_look.titled("Delete saved search", {
+  fzf.fzf_exec(entries, header.apply(fzf_look.titled("Delete saved search", {
     actions = {
-      ["default"] = function(selected)
-        if not selected or #selected == 0 then
-          return
+      ["default"] = header.action(function(selected)
+        local entry = searches[tonumber(rows.key_of(selected and selected[1]) or "")]
+        if entry then
+          M.delete(entry.name)
         end
-        M.delete(selected[1])
-      end,
+      end, "delete", { destructive = true }),
     },
-  }))
+    fzf_opts = speed.fzf_opts(speed.since(started), nil, rows.keyed_fzf_opts()),
+  })))
 end
 
 --- Save the most recently executed search, prompting for a name.

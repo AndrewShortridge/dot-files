@@ -8,19 +8,57 @@ local notify = require("andrew.vault.notify")
 local log = require("andrew.vault.vault_log").scope("linkcheck")
 local semaphore = require("andrew.vault.process_semaphore")
 local pat = require("andrew.vault.patterns")
+local rows = require("andrew.vault.picker_rows")
+local header = require("andrew.vault.picker_header")
+local jump = require("andrew.vault.picker_jump")
+local speed = require("andrew.vault.picker_speed")
 
 local M = {}
 
---- fzf action: jump to the line number parsed from the selected item.
---- Expects entries formatted as "123: ..." where the leading number is the line.
----@param selected string[]
-local function fzf_jump_to_line(selected)
-  if selected[1] then
-    local lnum = tonumber(selected[1]:match("^(%d+):"))
-    if lnum then
-      vim.api.nvim_win_set_cursor(0, { lnum, 0 })
-    end
+---@class VaultLinkcheckBufferHit  one row of a picker over the current buffer
+---@field lnum integer 1-based line of the hit
+---@field cells VaultPickerCell[] cells after the glyph and the line number
+
+--- Rows of a picker over the current buffer: a broken-link glyph, the line
+--- number, then the hit's cells, aligned into columns. Each row is keyed by
+--- its line number, which buffer_row_line reads back.
+---@param hits VaultLinkcheckBufferHit[]
+---@return string[]
+local function buffer_line_rows(hits)
+  local lnum_width = 0
+  for _, hit in ipairs(hits) do
+    lnum_width = math.max(lnum_width, #tostring(hit.lnum))
   end
+  local cells = {} ---@type VaultPickerCell[][]
+  for index, hit in ipairs(hits) do
+    cells[index] = {
+      { rows.ICONS.link_broken, "link_broken" },
+      { rows.pad_left(tostring(hit.lnum), lnum_width), "line_nr" },
+    }
+    vim.list_extend(cells[index], hit.cells)
+  end
+  local entries = {} ---@type string[]
+  for index, line in ipairs(rows.columns(cells)) do
+    entries[index] = rows.keyed(hits[index].lnum, line)
+  end
+  return entries
+end
+
+--- The line a buffer_line_rows() row is keyed by (picker_jump locate).
+---@param selected string[]
+---@return integer|nil
+local function buffer_row_line(selected)
+  return tonumber(rows.key_of(selected[1]))
+end
+
+--- The text after a vault-wide broken-link row's location: the link in the
+--- broken-link colour, then a muted note.
+---@param link_text string
+---@param note string
+---@param note_role string
+---@return string
+local function broken_row_text(link_text, note, note_role)
+  return rows.paint("link_broken", link_text) .. "  " .. rows.paint(note_role, note)
 end
 
 --- Classify a URL validation result and return a label if it is dead/error.
@@ -151,6 +189,7 @@ end
 --- Scan the current buffer for broken wikilinks (including heading anchors and block refs).
 --- Shows results in fzf-lua or notifies if all links are healthy.
 function M.check_buffer()
+  local started = speed.start()
   local buf = vim.api.nvim_get_current_buf()
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   local broken = {}
@@ -239,24 +278,25 @@ function M.check_buffer()
     return
   end
 
-  local entries = {}
+  local hits = {} ---@type VaultLinkcheckBufferHit[]
   for _, b in ipairs(broken) do
-    local kind_label
-    if b.kind == "heading" then
-      kind_label = " (broken heading)"
-    elseif b.kind == "block" then
-      kind_label = " (broken block)"
-    else
-      kind_label = " (broken note)"
-    end
-    entries[#entries + 1] = string.format("%d: [[%s]]%s", b.lnum, b.display, kind_label)
+    hits[#hits + 1] = {
+      lnum = b.lnum,
+      cells = { { "[[" .. b.display .. "]]", "link_broken" }, { b.kind, "muted" } },
+    }
   end
 
-  require("fzf-lua").fzf_exec(entries, fzf_look.titled("Broken links", {
-    actions = {
-      ["default"] = fzf_jump_to_line,
-    },
-  }))
+  require("fzf-lua").fzf_exec(buffer_line_rows(hits), header.apply(fzf_look.titled("Broken links", {
+    fzf_opts = speed.fzf_opts(speed.since(started), "of " .. total .. " links", rows.keyed_fzf_opts()),
+    actions = jump.actions(buf, buffer_row_line),
+  })))
+end
+
+--- Info-line summary of a vault-wide picker: how many notes its rows come from.
+---@param note_count integer
+---@return string
+local function notes_summary(note_count)
+  return "in " .. note_count .. (note_count == 1 and " note" or " notes")
 end
 
 --- Scan all markdown files in the vault for broken wikilinks.
@@ -394,6 +434,7 @@ end
 --- Uses ripgrep to find all wikilink patterns, then validates each target.
 --- Shows results in fzf-lua in grep-like format (file:line:link).
 function M.check_vault()
+  local started = speed.start()
   notify.info("scanning for broken links...")
 
   M.scan_broken_links(function(broken_links, total)
@@ -404,35 +445,43 @@ function M.check_vault()
 
     -- Format structured entries into display strings for fzf
     local entries = {}
+    local note_files = {} ---@type table<string, true>
     for _, b in ipairs(broken_links) do
-      local rel = b.file:sub(#engine.vault_path + 2)
+      note_files[b.file] = true
+      local rel = rows.relative(b.file, engine.vault_path)
       local display = b.target
       if b.heading then display = display .. "#" .. b.heading end
       if b.block_id then display = display .. "^" .. b.block_id end
 
-      local kind_label
+      local kind = "note"
       if b.type == "broken_heading" then
-        kind_label = "broken heading"
+        kind = "heading"
       elseif b.type == "broken_block" then
-        kind_label = "broken block"
-      else
-        kind_label = "broken note"
+        kind = "block"
       end
-      entries[#entries + 1] = string.format("%s:%d: [[%s]] (%s)", rel, b.lnum, display, kind_label)
+      entries[#entries + 1] = rows.file_row({
+        icon = rows.ICONS.link_broken,
+        icon_role = "link_broken",
+        path = rel,
+        line = b.lnum,
+        text = broken_row_text("[[" .. display .. "]]", kind, "muted"),
+      })
     end
 
     notify.info("found " .. #broken_links .. " broken link(s) out of " .. total)
 
-    require("fzf-lua").fzf_exec(entries, engine.vault_fzf_opts("Broken vault links", {
+    require("fzf-lua").fzf_exec(entries, header.apply(engine.vault_fzf_opts("Broken vault links", {
+      fzf_opts = speed.fzf_opts(speed.since(started), notes_summary(vim.tbl_count(note_files))),
       previewer = "builtin",
       actions = engine.vault_fzf_actions(),
-    }))
+    })))
   end)
 end
 
 --- Find orphan notes (notes with zero inbound links from other notes).
 --- Uses the vault index _inlinks map to detect notes that are never linked to.
 function M.check_orphans()
+  local started = speed.start()
   local idx = vault_index.current()
   if not idx or not idx:is_ready() then
     notify.index_not_ready_rebuild()
@@ -457,14 +506,21 @@ function M.check_orphans()
 
   notify.info("found " .. #orphans .. " orphan note(s)")
 
-  require("fzf-lua").fzf_exec(orphans, engine.vault_fzf_opts("Orphan notes", {
+  local orphan_rows = {} ---@type string[]
+  for _, rel_path in ipairs(orphans) do
+    orphan_rows[#orphan_rows + 1] = rows.file_row({ icon = rows.ICONS.note, path = rel_path })
+  end
+
+  require("fzf-lua").fzf_exec(orphan_rows, header.apply(engine.vault_fzf_opts("Orphan notes", {
+    fzf_opts = speed.fzf_opts(speed.since(started), "of " .. vim.tbl_count(snap.files) .. " notes"),
     previewer = "builtin",
     actions = engine.vault_fzf_actions(),
-  }))
+  })))
 end
 
 --- Scan the current buffer for dead external URLs.
 function M.check_urls_buffer()
+  local started = speed.start()
   local url_validate = require("andrew.vault.url_validate")
   local buf = vim.api.nvim_get_current_buf()
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
@@ -477,16 +533,17 @@ function M.check_urls_buffer()
 
   notify.info("checking " .. #url_entries .. " URL(s)...")
 
-  local dead = {}
+  local dead = {} ---@type VaultLinkcheckBufferHit[]
   url_validate.validate_batch(url_entries,
     nil,
     function(results)
       for _, r in ipairs(results) do
         local label = dead_url_label(r)
         if label then
-          dead[#dead + 1] = string.format(
-            "%d: %s [%s]", r.entry.lnum, r.entry.url, label
-          )
+          dead[#dead + 1] = {
+            lnum = r.entry.lnum,
+            cells = { { r.entry.url, "link_broken" }, { label, "error" } },
+          }
         end
       end
 
@@ -497,17 +554,17 @@ function M.check_urls_buffer()
 
       notify.info(#dead .. " dead URL(s) found")
 
-      require("fzf-lua").fzf_exec(dead, fzf_look.titled("Dead URLs", {
-        actions = {
-          ["default"] = fzf_jump_to_line,
-        },
-      }))
+      require("fzf-lua").fzf_exec(buffer_line_rows(dead), header.apply(fzf_look.titled("Dead URLs", {
+        fzf_opts = speed.fzf_opts(speed.since(started), "of " .. #url_entries .. " URLs", rows.keyed_fzf_opts()),
+        actions = jump.actions(buf, buffer_row_line),
+      })))
     end
   )
 end
 
 --- Scan entire vault for dead external URLs.
 function M.check_urls_vault()
+  local started = speed.start()
   local url_validate = require("andrew.vault.url_validate")
   notify.info("scanning vault for external URLs...")
 
@@ -550,14 +607,19 @@ function M.check_urls_vault()
 
         url_validate.validate_batch(unique_urls, nil, function(results)
           local dead = {}
+          local note_files = {} ---@type table<string, true>
           for _, r in ipairs(results) do
             local label = dead_url_label(r)
             if label then
               for _, loc in ipairs(url_locations[r.entry.url] or {}) do
-                local rel = loc.file:sub(#engine.vault_path + 2)
-                dead[#dead + 1] = string.format(
-                  "%s:%d: %s [%s]", rel, loc.lnum, r.entry.url, label
-                )
+                note_files[loc.file] = true
+                dead[#dead + 1] = rows.file_row({
+                  icon = rows.ICONS.link_broken,
+                  icon_role = "link_broken",
+                  path = rows.relative(loc.file, engine.vault_path),
+                  line = loc.lnum,
+                  text = broken_row_text(r.entry.url, label, "error"),
+                })
               end
             end
           end
@@ -569,10 +631,11 @@ function M.check_urls_vault()
 
           notify.info(#dead .. " dead URL reference(s) found")
 
-          require("fzf-lua").fzf_exec(dead, engine.vault_fzf_opts("Dead URLs", {
+          require("fzf-lua").fzf_exec(dead, header.apply(engine.vault_fzf_opts("Dead URLs", {
+            fzf_opts = speed.fzf_opts(speed.since(started), notes_summary(vim.tbl_count(note_files))),
             previewer = "builtin",
             actions = engine.vault_fzf_actions(),
-          }))
+          })))
         end)
       end)
     end)

@@ -1901,7 +1901,7 @@
       "!dir$"
     ],
     "body": [
-      "!dir$ ${1|NOVECTOR,VECTOR,IVDEP,PARALLEL,NOINLINE,INLINE,UNROLL,NOUNROLL,OPTIMIZE,NOOPTIMIZE|}${0}"
+      "!dir$ ${1|novector,vector,ivdep,parallel,noinline,inline,unroll,nounroll,optimize,nooptimize|}${0}"
     ],
     "description": "!DIR$ DIRECTIVE inserts a compiler directive to control optimization and code generation behavior."
   },

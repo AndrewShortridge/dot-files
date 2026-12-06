@@ -58,10 +58,12 @@
 ; `a .cross. b`: a word operator like `.and.`.
 (user_defined_operator) @keyword.operator
 
-; Statements written like calls, and `bind(c)`. Upstream has the first seven
-; as `@function.builtin` and does not capture the rest.
+; Statements written like calls, `bind(c)` and a function's `result(y)`.
+; Upstream has the first seven as `@function.builtin`, `result` as
+; `@keyword.return` (with `return`), and does not capture the rest.
 [
   "bind"
+  "result"
   "close"
   "format"
   "open"
@@ -83,13 +85,13 @@
 
 ; Intrinsic procedures, in call position: `sin(x)`, `call random_number(x)`.
 ; Fortran writes a call and an array element the same way, so an array NAMED
-; like an intrinsic (`count(i)`) is painted as one; the capitalization rule
-; (andrew.fortran.case) reads `NAME(` the same way. The list is
+; like an intrinsic (`count(i)`) is painted as one; the case rule
+; (andrew.fortran.case) reads `name(` the same way. The list is
 ; andrew.fortran.intrinsics' `names`, sorted, without `flush` (the statement
 ; above; `call flush(6)` stays an ordinary call) -- the spec fails when the
-; two differ. `\c`: Fortran is case-insensitive and the house style is
-; capitals. The second branch is `-SIN(x)`: the grammar reads a signed call
-; as a call of `-SIN`.
+; two differ. `\c`: Fortran is case-insensitive, so code still in the old
+; capitals is painted too. The second branch is `-sin(x)`: the grammar reads a
+; signed call as a call of `-sin`.
 ([
   (call_expression
     .

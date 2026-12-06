@@ -5,6 +5,8 @@ local engine = require("andrew.vault.engine")
 local date_utils = require("andrew.vault.date_utils")
 local hl_util = require("andrew.vault.hl_util")
 local filter_utils = require("andrew.vault.filter_utils")
+local task_filter = require("andrew.vault.task_filter")
+local task_filter_keymaps = require("andrew.vault.task_filter_keymaps")
 local task_utils = require("andrew.vault.task_utils")
 local notify = require("andrew.vault.notify")
 local ui = require("andrew.vault.ui")
@@ -15,8 +17,6 @@ local log = require("andrew.vault.vault_log").scope("timeline")
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("vault_task_timeline")
-local passes_filter = filter_utils.passes_task_filter
-local filter_cache_key = filter_utils.filter_cache_key
 local build_row_index = filter_utils.build_row_index
 local date_add = date_utils.date_add
 local format_date_short = date_utils.format_date_short
@@ -27,7 +27,7 @@ local format_date_short = date_utils.format_date_short
 
 -- Generation-based cache for collect_timeline_tasks.
 -- Invalidated when vault index generation changes or filter/show_done changes.
-local _timeline_cache = task_utils.gen_cache(function(idx, filter_opts)
+local _timeline_cache = task_utils.gen_cache(function(idx, filter)
   if not idx:is_ready() then return { dated = {}, undated = {} } end
 
   local all_items = task_utils.get_raw_tasks()
@@ -45,18 +45,15 @@ local _timeline_cache = task_utils.gen_cache(function(idx, filter_opts)
       end
     end
 
-    do
+    if task_filter.matches(filter, task) then
       local item = task_utils.build_task_item(task, raw)
-
-      if passes_filter(item, filter_opts) then
-        if task.due then
-          if not dated[task.due] then
-            dated[task.due] = {}
-          end
-          dated[task.due][#dated[task.due] + 1] = item
-        else
-          undated[#undated + 1] = item
+      if task.due then
+        if not dated[task.due] then
+          dated[task.due] = {}
         end
+        dated[task.due][#dated[task.due] + 1] = item
+      else
+        undated[#undated + 1] = item
       end
     end
 
@@ -65,16 +62,16 @@ local _timeline_cache = task_utils.gen_cache(function(idx, filter_opts)
 
   return { dated = dated, undated = undated }
 end, {
-  key_fn = function(filter_opts)
-    return filter_cache_key(filter_opts) .. "|" .. tostring(config.timeline.show_done)
+  key_fn = function(filter)
+    return filter.query .. "|" .. tostring(config.timeline.show_done)
   end,
 })
 
 --- Collect tasks from vault index, grouped by due date.
----@param filter_opts table|nil
+---@param filter TaskFilter
 ---@return { dated: table<string, table[]>, undated: table[] }
-local function collect_timeline_tasks(filter_opts)
-  return _timeline_cache.get(filter_opts) or { dated = {}, undated = {} }
+local function collect_timeline_tasks(filter)
+  return _timeline_cache.get(filter) or { dated = {}, undated = {} }
 end
 
 -- ---------------------------------------------------------------------------
@@ -253,13 +250,13 @@ local _render_cache = { key = nil, result = nil }
 
 --- Build a composite cache key for the render output.
 ---@param state table  { center_date, range_days }
----@param filter_opts table|nil
+---@param filter TaskFilter
 ---@param win_width number
 ---@return string
-local function render_cache_key(state, filter_opts, win_width)
+local function render_cache_key(state, filter, win_width)
   local idx = vault_index.current()
   local gen = idx and idx._generation or 0
-  local fkey = filter_opts and filter_cache_key(filter_opts) or ""
+  local fkey = filter.query
   return table.concat({
     state.center_date,
     tostring(state.range_days),
@@ -279,7 +276,7 @@ end
 ---@field state table
 ---@field task_positions table[]
 ---@field row_index table row (0-indexed) -> task position
----@field filter_opts table|nil
+---@field filter TaskFilter
 ---@field _prev_lines string[]|nil lines of the last render, for incremental updates
 
 --- Active float state (singleton).
@@ -304,13 +301,14 @@ local function redraw(state)
   if not active or not vim.api.nvim_win_is_valid(active.win) then return end
 
   local win_width = vim.api.nvim_win_get_width(active.win)
-  local rkey = render_cache_key(state, active.filter_opts, win_width)
+  vim.api.nvim_win_set_config(active.win, { title = " " .. task_filter.title("Task Timeline", active.filter) .. " " })
+  local rkey = render_cache_key(state, active.filter, win_width)
 
   local result = _render_cache.key == rkey and _render_cache.result or nil
   if result then
     log.debug("render cache hit")
   else
-    local data = collect_timeline_tasks(active.filter_opts)
+    local data = collect_timeline_tasks(active.filter)
     result = render_timeline(data, state, win_width)
     _render_cache.key = rkey
     _render_cache.result = result
@@ -340,58 +338,30 @@ end
 -- Keymaps
 -- ---------------------------------------------------------------------------
 
---- Set up buffer-local keymaps for the timeline float.
----@param buf number
+--- Bind the timeline float's keys and show its key hint, from one table.
+---@param float { buf: integer, win: integer, close: fun() }
 ---@param state table
-local function set_keymaps(buf, state)
-  local kopts = { buffer = buf, nowait = true, silent = true }
-
-  -- Scroll 1 day back/forward
-  vim.keymap.set("n", "h", function()
-    state.center_date = date_add(state.center_date, -1)
+local function set_keymaps(float, state)
+  --- Move the visible window `days` days.
+  ---@param days integer
+  local function scroll(days)
+    state.center_date = date_add(state.center_date, days)
     redraw(state)
-  end, kopts)
+  end
 
-  vim.keymap.set("n", "l", function()
-    state.center_date = date_add(state.center_date, 1)
+  --- Show `days` days on each side of the centre.
+  ---@param days integer
+  local function set_range(days)
+    state.range_days = days
     redraw(state)
-  end, kopts)
+  end
 
-  -- Scroll 7 days back/forward
-  vim.keymap.set("n", "H", function()
-    state.center_date = date_add(state.center_date, -7)
-    redraw(state)
-  end, kopts)
-
-  vim.keymap.set("n", "L", function()
-    state.center_date = date_add(state.center_date, 7)
-    redraw(state)
-  end, kopts)
-
-  -- Preset views
-  vim.keymap.set("n", "w", function()
-    state.range_days = 7
-    redraw(state)
-  end, kopts)
-
-  vim.keymap.set("n", "W", function()
-    state.range_days = 30
-    redraw(state)
-  end, kopts)
-
-  vim.keymap.set("n", "d", function()
-    state.range_days = 14
-    redraw(state)
-  end, kopts)
-
-  -- Recenter on today
-  vim.keymap.set("n", "t", function()
+  local function recenter_on_today()
     state.center_date = engine.today()
     redraw(state)
-  end, kopts)
+  end
 
-  -- Jump to task source file
-  vim.keymap.set("n", "<CR>", function()
+  local function jump_to_task()
     -- A second timeline's float can outlive the first one's BufWipeout hook,
     -- which clears `active`; bail out like redraw() does.
     if not active then return end
@@ -411,25 +381,47 @@ local function set_keymaps(buf, state)
       if not ok then log.debug("failed to set cursor to task line: %s", err) end
       vim.cmd("normal! zz")
     end
-  end, kopts)
+  end
 
-  -- Filter prompt
-  vim.keymap.set("n", "f", function()
-    vim.ui.input({ prompt = "Filter tasks: " }, function(input)
-      if input == nil then return end
+  ---@type VaultFloatKey[]
+  local keys = {
+    { hint = "jump", bindings = {
+      { key = "<CR>", run = jump_to_task, desc = "Vault: timeline jump to task" },
+    } },
+    { hint = "today", bindings = {
+      { key = "t", run = recenter_on_today, desc = "Vault: timeline centre on today" },
+    } },
+    { hint = "7/14/30-day range", bindings = {
+      { key = "w", run = function() set_range(7) end, desc = "Vault: timeline show 7 days each side" },
+      { key = "d", run = function() set_range(14) end, desc = "Vault: timeline show 14 days each side" },
+      { key = "W", run = function() set_range(30) end, desc = "Vault: timeline show 30 days each side" },
+    } },
+    { hint = "day", secondary = true, bindings = {
+      { key = "h", run = function() scroll(-1) end, desc = "Vault: timeline one day back" },
+      { key = "l", run = function() scroll(1) end, desc = "Vault: timeline one day forward" },
+    } },
+    { hint = "week", secondary = true, bindings = {
+      { key = "H", run = function() scroll(-7) end, desc = "Vault: timeline one week back" },
+      { key = "L", run = function() scroll(7) end, desc = "Vault: timeline one week forward" },
+    } },
+    { hint = "close", secondary = true, bindings = {
+      { key = "q", run = float.close, desc = "Vault: timeline close" },
+      { key = "<Esc>", run = float.close, desc = "Vault: timeline close" },
+    } },
+  }
+  -- f: the filter key group (fp, fd, fs, fS, ft, fP, ff, fr)
+  vim.list_extend(keys, task_filter_keymaps.keys({
+    name = "timeline",
+    get = function() return active and active.filter or task_filter.new() end,
+    set = function(updated)
       -- The float may have been closed while the prompt was open.
       if not active then return end
-      if input == "" then
-        active.filter_opts = nil
-      else
-        active.filter_opts = active.filter_opts or {}
-        active.filter_opts.text_pattern = input
-      end
+      active.filter = updated
       redraw(state)
-    end)
-  end, kopts)
-
-  -- Close (q and Esc are already set by ui.create_float_display)
+    end,
+  }))
+  ui.float_keys(float, keys)
+  task_filter_keymaps.name_group(float.buf)
 end
 
 -- ---------------------------------------------------------------------------
@@ -437,15 +429,15 @@ end
 -- ---------------------------------------------------------------------------
 
 --- Open the task timeline view.
----@param opts table|nil  Optional overrides { range_days?, filter_opts? }
+---@param opts table|nil  Optional overrides { range_days?, filter?: TaskFilter }
 function M.timeline(opts)
   opts = opts or {}
 
   local today = engine.today()
   local range_days = (opts.range_days) or config.timeline.range_days
 
-  local filter_opts = opts.filter_opts or nil
-  local data = collect_timeline_tasks(filter_opts)
+  local filter = opts.filter or task_filter.new()
+  local data = collect_timeline_tasks(filter)
 
   -- Check if there are any tasks at all
   local has_any = false
@@ -471,11 +463,12 @@ function M.timeline(opts)
   local result = render_timeline(data, state, width)
 
   local float = ui.create_float_display({
-    title = "Task Timeline",
+    title = task_filter.title("Task Timeline", filter),
     lines = result.lines,
     width = width,
-    height = math.min(#result.lines + 2, height),
+    height = math.min(#result.lines + 2 + ui.KEY_HINT_ROWS, height),
     cursor_line = true,
+    close_keymaps = false, -- q / <Esc> are in set_keymaps' key table
   })
 
   apply_highlights(float.buf, result.highlights)
@@ -487,10 +480,10 @@ function M.timeline(opts)
     state = state,
     task_positions = result.task_positions,
     row_index = build_row_index(result.task_positions),
-    filter_opts = filter_opts,
+    filter = filter,
   }
 
-  set_keymaps(float.buf, state)
+  set_keymaps(float, state)
 
   -- Position cursor on first task if possible
   if #result.task_positions > 0 then

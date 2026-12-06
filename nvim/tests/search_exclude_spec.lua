@@ -3,10 +3,11 @@
 -- =============================================================================
 -- Run: nvim --headless -u NONE -l tests/search_exclude_spec.lua
 --
--- Guards the search-time directory exclusions (.obsidian, Templates) added in
+-- Guards the search-time directory exclusions (.obsidian, Templates, .zennotes) added in
 -- lua/andrew/vault/search_exclude.lua and wired through engine/search_filter.
 --
 -- What each test pins:
+--   0. The default list is .obsidian, Templates and .zennotes.
 --   1. The is_excluded predicate: any depth, case-insensitive, directory
 --      segments only (a FILE called Templates.md must stay searchable).
 --   2. The index/search SPLIT. This is the important one. `.obsidian` is removed
@@ -50,7 +51,7 @@ package.path = vim.fn.stdpath("config") .. "/lua/?.lua;" .. package.path
 local config = require("andrew.vault.config")
 local se = require("andrew.vault.search_exclude")
 
-local DEFAULT_DIRS = { ".obsidian", "Templates" }
+local DEFAULT_DIRS = { ".obsidian", "Templates", ".zennotes" }
 
 --- Reassign (never mutate) so search_exclude's identity-keyed memo invalidates.
 ---@param dirs string[]
@@ -105,6 +106,12 @@ end
 print("\n=== Search Exclusions Tests ===\n")
 
 -- ---------------------------------------------------------------------------
+-- Runs first: every later test reassigns config.search.exclude_dirs.
+test("the default exclusions are .obsidian, Templates and .zennotes", function()
+  assert_eq(vim.inspect(config.search.exclude_dirs), vim.inspect(DEFAULT_DIRS))
+end)
+
+-- ---------------------------------------------------------------------------
 test("is_excluded matches directory segments at any depth, case-insensitively", function()
   set_dirs(DEFAULT_DIRS)
 
@@ -114,6 +121,7 @@ test("is_excluded matches directory segments at any depth, case-insensitively", 
   assert_true(se.is_excluded("TEMPLATES/shout.md"), "uppercase TEMPLATES/ excluded")
   assert_true(se.is_excluded(".obsidian/app.json"), ".obsidian/ excluded")
   assert_true(se.is_excluded("a/b/.obsidian/c.json"), "nested .obsidian/ excluded")
+  assert_true(se.is_excluded(".zennotes/state.md"), ".zennotes/ excluded")
 
   -- Directory components only: the filename is never matched.
   assert_false(se.is_excluded("Templates.md"), "a FILE named Templates.md stays searchable")

@@ -328,4 +328,23 @@ function M.match_task(node, entry, ctx)
   return false
 end
 
+--- The one-task list match_single_task hands to M.match_task, reused so that
+--- matching a task allocates nothing.
+---@type table[]
+local single_task_list = {}
+local single_task_entry = { tasks = single_task_list }
+
+--- Match a task: node against one task, as M.match_task does for the tasks
+--- of a note. Used by task_filter, which filters the kanban board and the
+--- timeline task by task.
+---@param node table task AST node
+---@param task table VaultTask
+---@return boolean
+function M.match_single_task(node, task)
+  single_task_list[1] = task
+  local matched = M.match_task(node, single_task_entry, nil)
+  single_task_list[1] = nil
+  return matched
+end
+
 return M

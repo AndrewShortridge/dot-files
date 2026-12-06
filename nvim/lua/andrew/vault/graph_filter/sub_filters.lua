@@ -9,23 +9,43 @@ local date_utils = require("andrew.vault.date_utils")
 local engine = require("andrew.vault.engine")
 local fzf = require("fzf-lua")
 local fzf_look = require("andrew.utils.fzf_look")
+local header = require("andrew.vault.picker_header")
 local tags_mod = require("andrew.vault.tags")
 local ui = require("andrew.vault.ui")
 local search_query = require("andrew.vault.search_query")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
 
---- Open an fzf multi-select picker and return selected items.
+--- Open an fzf multi-select picker and return selected items. Rows are keyed
+--- by their index in `items` and show `icon` (painted as `icon_role`) before
+--- the item.
 ---@param items string[]
 ---@param label string picker title
+---@param icon string glyph from picker_rows
+---@param icon_role string picker_rows role of the glyph
+---@param started integer picker_speed.start() mark of the request, before its items were gathered
 ---@param on_select fun(selected: string[])
-local function fzf_multi_select(items, label, on_select)
-  fzf.fzf_exec(items, fzf_look.titled(label, {
-    fzf_opts = { ["--multi"] = "" },
+local function fzf_multi_select(items, label, icon, icon_role, started, on_select)
+  local entries = {} ---@type string[]
+  local painted_icon = rows.paint(icon_role, icon)
+  for index, item in ipairs(items) do
+    entries[index] = rows.keyed(index, painted_icon .. " " .. item)
+  end
+  fzf.fzf_exec(entries, header.apply(fzf_look.titled(label, {
+    fzf_opts = speed.fzf_opts(speed.since(started), nil, rows.keyed_fzf_opts({ ["--multi"] = "" })),
     actions = {
-      ["default"] = function(selected)
-        on_select(selected or {})
-      end,
+      ["default"] = header.action(function(selected)
+        local chosen = {} ---@type string[]
+        for _, line in ipairs(selected or {}) do
+          local item = items[tonumber(rows.key_of(line))]
+          if item then
+            chosen[#chosen + 1] = item
+          end
+        end
+        on_select(chosen)
+      end, "apply"),
     },
-  }))
+  })))
 end
 
 -- ---------------------------------------------------------------------------
@@ -106,13 +126,14 @@ end
 ---@param label string picker title
 local function handle_tags(field_name, label)
   return function(state, on_done)
+    local started = speed.start()
     tags_mod.collect_tags(function(tags)
       if #tags == 0 then
         notify.no_tags()
         on_done()
         return
       end
-      fzf_multi_select(tags, label, function(selected)
+      fzf_multi_select(tags, label, rows.ICONS.tag, "tag", started, function(selected)
         state[field_name] = selected
         on_done()
       end)
@@ -121,7 +142,8 @@ local function handle_tags(field_name, label)
 end
 
 local function handle_note_type(state, on_done)
-  fzf_multi_select(config.note_types, "Note types", function(selected)
+  local started = speed.start()
+  fzf_multi_select(config.note_types, "Note types", rows.ICONS.filter, "icon", started, function(selected)
     state.note_types = selected
     on_done()
   end)
@@ -150,7 +172,10 @@ local function filter_text_input(title, on_empty, on_value, on_done)
 end
 
 local function handle_date_range(state, on_done)
-  vim.ui.select({ "modified", "created" }, { prompt = "Date field:" }, function(field)
+  vim.ui.select({ "modified", "created" }, {
+    prompt = "Date field:",
+    format_item = function(item) return rows.ICONS.day .. " " .. item end,
+  }, function(field)
     if not field then
       on_done()
       return
@@ -182,7 +207,10 @@ local function handle_depth(state, on_done)
   for i = 1, config.graph.max_depth do
     items[#items + 1] = tostring(i)
   end
-  vim.ui.select(items, { prompt = "Link depth:" }, function(choice)
+  vim.ui.select(items, {
+    prompt = "Link depth:",
+    format_item = function(item) return rows.ICONS.link .. " " .. item end,
+  }, function(choice)
     if choice then
       state.depth = tonumber(choice) or 1
     end
@@ -191,13 +219,14 @@ local function handle_depth(state, on_done)
 end
 
 local function handle_path_exclude(state, on_done)
+  local started = speed.start()
   local items = {}
   for _, scope in ipairs(config.scopes) do
     if scope.key ~= "all" then
       items[#items + 1] = scope.label
     end
   end
-  fzf_multi_select(items, "Exclude paths", function(selected)
+  fzf_multi_select(items, "Exclude paths", rows.ICONS.folder, "dir", started, function(selected)
     if #selected == 0 then
       on_done()
       return

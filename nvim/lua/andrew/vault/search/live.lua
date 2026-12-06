@@ -10,6 +10,7 @@ local function get_vault_index()
 end
 local track = require("andrew.vault.search.track").track
 local lru_cache = require("andrew.vault.lru_cache")
+local speed = require("andrew.vault.picker_speed")
 
 local M = {}
 
@@ -34,6 +35,18 @@ local function make_parse_cache()
     cache:put(query, { ast, group_mode })
     return ast, group_mode
   end
+end
+
+--- `display` after recording on the live picker's info line how long it took
+--- since `started`, with `summary` before the time.
+---@param live VaultPickerSpeedLive
+---@param started integer speed.start() at the top of the provider
+---@param display string[]
+---@param summary? string
+---@return string[]
+local function recorded(live, started, display, summary)
+  live:record(speed.since(started), summary)
+  return display
 end
 
 --- Advanced search: live mode.
@@ -64,19 +77,27 @@ function M.search_advanced_live()
   local search_group = require("andrew.vault.search_group")
   local warned_queries = {}
   local cached_parse_query = make_parse_cache()
+  local live = speed.live()
 
   -- Incremental filtering cache: reuse previous result set when query is more restrictive
   local _prev_cache = { query = nil, ast = nil, file_set = nil, gen = nil }
 
+  -- Enter records the query that found the note, then opens it.
+  local actions = search_group.file_actions(function()
+    if last_live_query ~= "" then
+      track(last_live_query, "all", "advanced", true)
+    end
+  end)
+  actions["ctrl-/"] = advanced.syntax_help_action()
+
   fzf.fzf_live(function(args)
+    local started = speed.start()
     local query_string = type(args) == "table" and args[1] or args
-    if type(query_string) ~= "string" or query_string == "" then return {} end
+    if type(query_string) ~= "string" or query_string == "" then return recorded(live, started, {}) end
     last_live_query = query_string
 
-    local t_start = vim.uv.hrtime()
-
     local ast, group_mode = cached_parse_query(query_string)
-    if not ast then return {} end
+    if not ast then return recorded(live, started, {}) end
 
     -- Field name warnings (once per unique query in live mode)
     if not warned_queries[query_string] then
@@ -122,54 +143,23 @@ function M.search_advanced_live()
     _prev_cache.file_set = metadata_matches
     _prev_cache.gen = cur_gen
 
-    -- Prepend stats line if configured
-    if config.search.show_stats ~= false and #result.entries > 0 then
-      local elapsed_ms = math.floor((vim.uv.hrtime() - t_start) / 1e6)
-      local ansi = require("andrew.vault.ansi")
-      local limit_indicator = ""
-      if result.limit_reached then
-        limit_indicator = " [results truncated]"
-      end
-      local stats_str = string.format(
-        "%s%s%s%s%s",
-        search_group.HEADER_PREFIX,
-        ansi.dim,
-        stats.format_stats(result.entries, effective_group_mode, elapsed_ms),
-        limit_indicator,
-        ansi.reset
-      )
-      table.insert(result.entries, 1, stats_str)
-    end
-
-    return result.entries
-  end, vim.tbl_extend("force",
+    return recorded(live, started,
+      advanced.display_rows(result.entries),
+      stats.summary(result.entries, effective_group_mode, result.limit_reached)
+    )
+  end, advanced.with_header(vim.tbl_extend("force",
     engine.vault_search_fzf_opts("Advanced live search"),
     {
-      actions = {
-        ["default"] = function(selected, fzf_opts)
-          if last_live_query ~= "" then
-            track(last_live_query, "all", "advanced", true)
-          end
-          local filtered = search_group.filter_selected(selected)
-          if #filtered > 0 then
-            require("fzf-lua").actions.file_edit(filtered, fzf_opts)
-          end
-        end,
-        ["ctrl-/"] = { fn = function() require("andrew.vault.search.help").search_help() end, reload = false },
-        ["ctrl-s"] = require("fzf-lua").actions.file_split,
-        ["ctrl-v"] = require("fzf-lua").actions.file_vsplit,
-        ["ctrl-t"] = require("fzf-lua").actions.file_tabedit,
-      },
-      fzf_opts = {
-        ["--header"] = advanced.SEARCH_HEADER,
+      actions = actions,
+      fzf_opts = live:fzf_opts({
         ["--ansi"] = "",
         ["--no-sort"] = "",
-      },
+      }),
       previewer = "builtin",
       exec_empty_query = false,
       query_delay = debounce,
     }
-  ))
+  )))
 end
 
 --- Build a restrict_to table (rel_path -> entry) from absolute file paths.
@@ -202,6 +192,7 @@ function M.search_in_files(file_paths)
 
   local fzf = require("fzf-lua")
   local advanced = require("andrew.vault.search.advanced")
+  local stats = require("andrew.vault.search.stats")
 
   local idx = get_vault_index().current()
   if not idx or not idx:is_ready() then
@@ -219,26 +210,34 @@ function M.search_in_files(file_paths)
   local restrict_to = build_restrict_to(file_paths, idx)
   local source_path = vim.api.nvim_buf_get_name(0)
   local cached_parse_query = make_parse_cache()
+  local live = speed.live()
 
   fzf.fzf_live(function(args)
+    local started = speed.start()
     local query_string = type(args) == "table" and args[1] or args
-    if type(query_string) ~= "string" or query_string == "" then return {} end
+    if type(query_string) ~= "string" or query_string == "" then return recorded(live, started, {}) end
 
     local ast, group_mode = cached_parse_query(query_string)
-    if not ast then return {} end
+    if not ast then return recorded(live, started, {}) end
 
-    local result = advanced.evaluate_advanced_ast(
+    local result, effective_group_mode = advanced.evaluate_advanced_ast(
       ast, group_mode, idx, source_path, restrict_to)
+    if not result then return recorded(live, started, {}) end
 
-    return result and result.entries or {}
-  end, vim.tbl_extend("force",
+    return recorded(live, started,
+      advanced.display_rows(result.entries),
+      stats.summary(result.entries, effective_group_mode, result.limit_reached)
+    )
+  end, advanced.with_header(vim.tbl_extend("force",
     engine.vault_search_fzf_opts("Search in graph nodes"),
     {
+      actions = require("andrew.vault.search_group").file_actions(),
       previewer = "builtin",
       exec_empty_query = false,
       query_delay = config.search.live_debounce_ms,
+      fzf_opts = live:fzf_opts(),
     }
-  ))
+  )))
 end
 
 return M

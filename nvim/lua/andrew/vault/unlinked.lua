@@ -9,6 +9,7 @@ local rg_pipeline = require("andrew.vault.unlinked.rg_pipeline")
 local names = require("andrew.vault.unlinked.names")
 local ui = require("andrew.vault.unlinked.ui")
 local utils = require("andrew.vault.unlinked.utils")
+local speed = require("andrew.vault.picker_speed")
 
 local M = {}
 
@@ -52,16 +53,19 @@ local function scan_vault_mentions(on_results)
 end
 
 --- Scan vault and open a picker with results.
+---@param started integer picker_speed.start() mark of the request
 ---@param empty_msg string message when no results found
 ---@param build_opts fun(results: table[]): table builds picker_opts from results
-local function scan_and_pick(empty_msg, build_opts)
+local function scan_and_pick(started, empty_msg, build_opts)
   scan_vault_mentions(function(all_results)
     if #all_results == 0 then
       notify.info(empty_msg)
       return
     end
     local entries, entry_map = ui.build_vault_entries(all_results)
-    ui.open_vault_picker(entries, entry_map, build_opts(all_results))
+    local picker_opts = build_opts(all_results)
+    picker_opts.started = started
+    ui.open_vault_picker(entries, entry_map, picker_opts)
   end)
 end
 
@@ -108,6 +112,7 @@ end
 
 --- Auto-link unlinked mentions in the current buffer via fzf-lua picker.
 function M.autolink_buffer()
+  local started = speed.start()
   local bufnr = vim.api.nvim_get_current_buf()
   if not engine.is_vault_buf(bufnr) then
     notify.not_vault_file()
@@ -120,14 +125,15 @@ function M.autolink_buffer()
     return
   end
 
-  ui.open_buffer_picker(bufnr, buffer_matches)
+  ui.open_buffer_picker(bufnr, buffer_matches, started)
 end
 
 --- Auto-link unlinked mentions across the entire vault via fzf-lua picker.
 function M.autolink_vault()
+  local started = speed.start()
   notify.info("scanning vault for auto-linkable mentions...")
 
-  scan_and_pick("no auto-linkable mentions found", function(results)
+  scan_and_pick(started, "no auto-linkable mentions found", function(results)
     return {
       label = "Auto-link vault (" .. #results .. " mentions)",
       multi = true,
@@ -138,6 +144,7 @@ end
 
 --- Show unlinked mentions for the current note via fzf-lua.
 function M.unlinked_mentions()
+  local started = speed.start()
   local info = names.current_note_names()
   if not info then
     notify.not_vault_file()
@@ -161,10 +168,11 @@ function M.unlinked_mentions()
       return
     end
 
-    local entries, entry_map = ui.build_vault_entries(results, { include_match = false, sort = false })
+    local entries, entry_map = ui.build_vault_entries(results, { sort = false })
 
     ui.open_vault_picker(entries, entry_map, {
       label = "Unlinked mentions (" .. search_names[1] .. ")",
+      started = started,
       all_results = results,
       with_wikilinks = true,
     })
@@ -173,9 +181,10 @@ end
 
 --- Show all unlinked mentions across the entire vault.
 function M.vault_unlinked_mentions()
+  local started = speed.start()
   notify.info("building unlinked mentions index (this may take a moment)...")
 
-  scan_and_pick("no unlinked mentions found", function(results)
+  scan_and_pick(started, "no unlinked mentions found", function(results)
     return {
       label = "Vault unlinked mentions (" .. #results .. ")",
     }

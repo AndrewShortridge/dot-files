@@ -1,18 +1,10 @@
 -- tag_tree.lua — Tag hierarchy tree builder for the vault tag tree picker.
 -- Pure data transformation module: builds a tree from flat tag counts,
--- flattens it into ANSI-colored entries for fzf-lua display.
+-- flattens it into keyed picker rows (picker_rows) for fzf-lua display.
 
 local M = {}
 
-local ANSI = require("andrew.vault.ansi")
-
-local HL_TO_ANSI = {
-  VaultTagProject = ANSI.blue .. ANSI.bold,
-  VaultTagStatus  = ANSI.green .. ANSI.bold,
-  VaultTagType    = ANSI.yellow .. ANSI.bold,
-  VaultTagPerson  = ANSI.cyan .. ANSI.bold,
-  VaultTag        = ANSI.magenta .. ANSI.bold,
-}
+local rows = require("andrew.vault.picker_rows")
 
 ---@class TagTreeNode
 ---@field name string       Segment name (e.g., "alpha", not "project/alpha")
@@ -22,22 +14,13 @@ local HL_TO_ANSI = {
 ---@field children table<string, TagTreeNode>
 ---@field depth number      Nesting level (0 = root)
 
---- Apply ANSI color to a tag name based on its category prefix.
----@param name string Display segment name
+--- What a tag is painted with: the highlight group of its tag_highlights
+--- category when one applies, else the `tag` role.
 ---@param full_tag string Full tag path for category matching
----@return string
-function M.colorize_tag(name, full_tag)
-  local tag_highlights = require("andrew.vault.tag_highlights")
-  local cat = tag_highlights.find_tag_category(full_tag)
-  if cat then
-    local ansi = HL_TO_ANSI[cat.highlight] or (ANSI.magenta .. ANSI.bold)
-    return ansi .. name .. ANSI.reset
-  end
-  return ANSI.magenta .. ANSI.bold .. name .. ANSI.reset
-end
-
-local function dim(text)
-  return ANSI.dim .. text .. ANSI.reset
+---@return string role picker_rows role or highlight group
+function M.tag_role(full_tag)
+  local category = require("andrew.vault.tag_highlights").find_tag_category(full_tag)
+  return category and category.highlight or "tag"
 end
 
 --- Build a tag tree from tag counts.
@@ -91,7 +74,7 @@ end
 --- Flatten the tree into fzf-lua display entries.
 ---@param root table<string, TagTreeNode>
 ---@param collapsed table<string, boolean>|nil Set of collapsed full_tags
----@return string[] entries ANSI-formatted display strings
+---@return string[] entries keyed rows (picker_rows.keyed), key = full tag
 function M.flatten(root, collapsed)
   collapsed = collapsed or {}
   local entries = {}
@@ -126,16 +109,14 @@ function M.flatten(root, collapsed)
       end
 
       local is_collapsed = collapsed[node.full_tag] or false
+      local role = M.tag_role(node.full_tag)
 
-      local indent = string.rep("  ", depth)
-      local icon
+      local glyph
       if has_children then
-        icon = is_collapsed and "▸ " or "▾ "
+        glyph = rows.paint("muted", is_collapsed and rows.ICONS.collapsed or rows.ICONS.expanded)
       else
-        icon = "  "
+        glyph = rows.paint(role, rows.ICONS.tag)
       end
-
-      local colored = M.colorize_tag(node.name, node.full_tag)
 
       -- Show "direct/total" when they differ and show_totals is on
       local count_str
@@ -145,14 +126,8 @@ function M.flatten(root, collapsed)
         count_str = "(" .. node.count .. ")"
       end
 
-      entries[#entries + 1] = string.format(
-        "%s\t%s%s%s  %s",
-        node.full_tag,
-        indent,
-        icon,
-        colored,
-        dim(count_str)
-      )
+      entries[#entries + 1] = rows.keyed(node.full_tag, string.rep("  ", depth)
+        .. glyph .. " " .. rows.paint(role, node.name) .. "  " .. rows.paint("muted", count_str))
 
       if has_children and not is_collapsed then
         walk(node.children, depth + 1)
@@ -164,6 +139,47 @@ function M.flatten(root, collapsed)
 
   walk(root, 0)
   return entries
+end
+
+--- How many of flatten()'s rows are top-level tags (no `/` in the full tag).
+---@param entries string[] rows from flatten()
+---@return integer
+function M.top_level_count(entries)
+  local count = 0
+  for _, entry in ipairs(entries) do
+    local full_tag = rows.key_of(entry)
+    if full_tag and not full_tag:find("/", 1, true) then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+--- The tag whose fold the fold key toggles on the row of `full_tag`: the tag
+--- itself when it has children, else its parent; nil for a top-level leaf or
+--- a tag not in the tree.
+---@param root table<string, TagTreeNode>
+---@param full_tag string
+---@return string|nil
+function M.fold_target(root, full_tag)
+  local children = root
+  local node = nil ---@type TagTreeNode|nil
+  local parent = nil ---@type TagTreeNode|nil
+  for _, segment in ipairs(vim.split(full_tag, "/", { plain = true, trimempty = true })) do
+    parent = node
+    node = children[segment]
+    if not node then
+      return nil
+    end
+    children = node.children
+  end
+  if not node then
+    return nil
+  end
+  if next(node.children) ~= nil then
+    return node.full_tag
+  end
+  return parent and parent.full_tag or nil
 end
 
 return M

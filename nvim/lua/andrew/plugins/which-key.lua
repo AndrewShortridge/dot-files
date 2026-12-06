@@ -181,12 +181,42 @@ return {
       -- See which-key/presets.lua for the two tables. Presets are merged BEFORE
       -- user opts (which-key/config.lua:233 layers defaults -> preset -> opts),
       -- so `icons.rules` below still wins; the preset only fills in `win` and
-      -- `layout`, neither of which this config sets.
+      -- `layout`.
       preset = "helix",
+
+      -- The panel framed like an fzf-lua picker (andrew/utils/fzf_look.lua):
+      -- its title (the keys pressed so far) centred in the border, where
+      -- helix puts it on the left. Its colours are set below.
+      win = {
+        title_pos = "center",
+      },
 
       icons = {
         rules = icon_rules,
       },
+    })
+
+    -- =============================================================================
+    -- Picker Colours
+    -- =============================================================================
+    -- The panel's background, border and title take the fzf-lua picker's
+    -- colours, through the groups snacks_look.lua defines from the picker's
+    -- Telescope groups (snacks loads at startup, ahead of this). which-key
+    -- links these three with `default = true`, to NormalFloat, FloatBorder
+    -- and FloatTitle, so a plain link here wins. A colourscheme change clears
+    -- them, hence the autocmd. The help line at the bottom is a window of its
+    -- own on WhichKeyNormal, so it follows. Keys, groups and descriptions keep
+    -- which-key's colours.
+    local function use_picker_colours()
+      vim.api.nvim_set_hl(0, "WhichKeyNormal", { link = "SnacksPicker" })
+      vim.api.nvim_set_hl(0, "WhichKeyBorder", { link = "SnacksPickerBorder" })
+      vim.api.nvim_set_hl(0, "WhichKeyTitle", { link = "SnacksPickerTitle" })
+    end
+    use_picker_colours()
+    vim.api.nvim_create_autocmd("ColorScheme", {
+      group = vim.api.nvim_create_augroup("AndrewWhichKeyPickerLook", { clear = true }),
+      callback = use_picker_colours,
+      desc = "which-key: re-apply the fzf picker colours",
     })
 
     -- =============================================================================
@@ -213,6 +243,12 @@ return {
       { "<leader>f", group = "Find/Files", icon = { icon = "󰱼 ", color = "green" } },
       { "<leader>g", group = "Git" },
       { "<leader>gh", group = "Hunks", icon = { icon = "󰢩 ", color = "orange" } },
+      -- Explicit icon: no built-in or user rule matches "jsonl", and
+      -- which_key_icons_spec fails any group that resolves to none. Its two keys,
+      -- <leader>jr and <leader>jR, are buffer-local (andrew.jsonl.bind_record_preview_key
+      -- and bind_full_record_key): bound in JSONL buffers and in the record preview's
+      -- buffer, so which-key shows the group there only: it drops a group with no keys.
+      { "<leader>j", group = "JSONL", icon = { icon = "󰘦 ", color = "yellow" } },
       { "<leader>l", group = "LSP", icon = { icon = "󰒓 ", color = "azure" } },
       { "<leader>L", group = "Lint", icon = { icon = "󰀪 ", color = "yellow" } },
       -- Explicit icon: the built-in "ui" rule otherwise matches the *substring*
@@ -243,7 +279,6 @@ return {
       { "<leader>vg", group = "Graph/Tags", icon = { icon = "󱁉 ", color = "purple" } },
       { "<leader>vk", group = "BlockId", icon = { icon = "󰌋 ", color = "azure" } },
       { "<leader>vm", group = "Meta", icon = { icon = "󰋽 ", color = "grey" } },
-      { "<leader>vq", group = "Query", icon = { icon = "󱂔 ", color = "cyan" } },
       { "<leader>vS", group = "Sidebar", icon = { icon = "󱂦 ", color = "blue" } },
       { "<leader>vt", group = "Templates", icon = { icon = "󰈙 ", color = "cyan" } },
       { "<leader>vx", group = "Tasks", icon = { icon = "󰄵 ", color = "green" } },
@@ -275,8 +310,8 @@ return {
     --
     -- Applied as a field on each FLAT entry rather than by wrapping the list in
     -- a `{ mode = ..., {...}, {...} }` table: which_key_icons_spec walks the
-    -- top level of what reaches wk.add, and a wrapper would collapse 34 group
-    -- entries into 1.
+    -- top level of what reaches wk.add, and a wrapper would collapse every group
+    -- entry into 1.
     for _, group in ipairs(groups) do
       group.mode = { "n", "x" }
     end

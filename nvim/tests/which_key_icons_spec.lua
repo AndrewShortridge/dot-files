@@ -18,6 +18,8 @@
 --   * Test 5 fails if the rule list is reordered (e.g. "link" before "check").
 --   * Test 6 fails if <leader>m loses its explicit icon, because the built-in
 --     "ui" rule then matches the *substring* in b-ui-ld.
+--   * Test 10 fails if <leader>j is dropped, renamed, or loses its explicit
+--     icon: no rule matches "jsonl", so by its name alone it resolves to none.
 --
 -- Run with: nvim --headless -u NONE -l tests/which_key_icons_spec.lua
 
@@ -92,6 +94,19 @@ local function rule_pos(pattern)
   for i, r in ipairs(rules) do
     if r.pattern == pattern then return i end
   end
+end
+
+-- The captured add() entry registered at lhs, in either form, or nil. When lhs
+-- is registered twice it is the later entry, the one which-key keeps
+-- (which-key/tree.lua:41).
+---@param lhs string
+---@return WhichKeyIconsSpecEntry?
+local function registered_entry(lhs)
+  local found ---@type WhichKeyIconsSpecEntry?
+  for _, e in ipairs(captured.entries) do
+    if e[1] == lhs or e.lhs == lhs then found = e end
+  end
+  return found
 end
 
 -- ---------------------------------------------------------------------------
@@ -218,10 +233,7 @@ end)
 
 test("<leader>m has an explicit icon (built-in 'ui' rule misfires on 'Build')", function()
   if not have_wk then return end
-  local m ---@type WhichKeyIconsSpecEntry?
-  for _, e in ipairs(captured.entries) do
-    if e.lhs == "<leader>m" or e[1] == "<leader>m" then m = e end
-  end
+  local m = registered_entry("<leader>m")
   assert_true(m ~= nil, "<leader>m not registered")
   ---@cast m -nil
   assert_true(type(m.icon) == "table" and m.icon.icon ~= nil, "<leader>m must carry an explicit icon")
@@ -337,6 +349,16 @@ test("split / window / search / find-files are visually distinct", function()
   -- A split must not resolve to the plain window glyph.
   assert_true(probes["split below"] ~= probes["Windows group"],
     "splits must be distinct from windows")
+end)
+
+test("<leader>j is the JSONL group and carries its own icon, since no rule matches 'jsonl'", function()
+  local jsonl = registered_entry("<leader>j")
+  assert_true(jsonl ~= nil, "<leader>j not registered")
+  ---@cast jsonl -nil
+  assert_eq(jsonl.group, "JSONL", "<leader>j group name")
+  assert_true(type(jsonl.icon) == "table", "<leader>j must carry an explicit icon")
+  if not have_wk then return end
+  assert_eq(Icons.get({ desc = jsonl.group }), nil, "expected no rule to match the group's name")
 end)
 
 _H.finish()

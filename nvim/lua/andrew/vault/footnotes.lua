@@ -9,6 +9,10 @@ local hl_coord = require("andrew.vault.highlight_coordinator")
 local render_arena = require("andrew.vault.render_arena")
 local parse_cache = require("andrew.vault.line_parse_cache")
 local pat = require("andrew.vault.patterns")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
+local jump = require("andrew.vault.picker_jump")
 
 local M = {}
 M.enabled = true
@@ -301,6 +305,7 @@ end
 
 --- List all footnotes in current buffer via fzf-lua, with definition previews.
 function M.list()
+  local started = speed.start()
   local bufnr = vim.api.nvim_get_current_buf()
   local fn_map = parse_all_footnotes_cached(bufnr)
 
@@ -309,8 +314,6 @@ function M.list()
     return
   end
 
-  -- Build sorted list of entries
-  local entries = {}
   local ids = vim.tbl_keys(fn_map)
   table.sort(ids, function(a, b)
     -- Sort numeric IDs numerically, then alphabetically
@@ -321,66 +324,68 @@ function M.list()
     return a < b
   end)
 
-  for _, id in ipairs(ids) do
+  -- One row per footnote, keyed by its index in `target_lnums`: glyph, line,
+  -- label, status (ok / orphan definition / missing definition), reference
+  -- count, first line of the definition.
+  local target_lnums = {} ---@type integer[]
+  local lnum_texts = {} ---@type string[]
+  local lnum_width = 0
+  for index, id in ipairs(ids) do
+    local info = fn_map[id]
+    target_lnums[index] = info.def_lnum or (info.refs[1] and info.refs[1].lnum) or 0
+    lnum_texts[index] = tostring(target_lnums[index])
+    lnum_width = math.max(lnum_width, #lnum_texts[index])
+  end
+
+  local cells = {} ---@type VaultPickerCell[][]
+  local orphan_count, missing_count = 0, 0
+  for index, id in ipairs(ids) do
     local info = fn_map[id]
     local ref_count = #info.refs
-    local first_ref_lnum = info.refs[1] and info.refs[1].lnum or 0
-
-    local status = ""
+    local status_icon, status_role = rows.ICONS.ok, "ok"
     if ref_count == 0 then
-      status = " [ORPHAN DEF]"
+      status_icon, status_role = rows.ICONS.warn, "warn"
+      orphan_count = orphan_count + 1
     elseif not info.def_lnum then
-      status = " [NO DEF]"
+      status_icon, status_role = rows.ICONS.error, "error"
+      missing_count = missing_count + 1
     end
-
-    local preview = ""
-    if #info.def_content > 0 then
-      -- Show first line of definition, truncated
-      local first_line = info.def_content[1]
-      if #first_line > 60 then
-        first_line = first_line:sub(1, 57) .. "..."
-      end
-      preview = " :: " .. first_line
-    end
-
-    local display_lnum = info.def_lnum or first_ref_lnum
-    entries[#entries + 1] = {
-      display = string.format(
-        "%d: [^%s] (%d ref%s)%s%s",
-        display_lnum,
-        id,
-        ref_count,
-        ref_count == 1 and "" or "s",
-        status,
-        preview
-      ),
-      lnum = display_lnum,
+    local preview = info.def_content[1] and rows.truncate(info.def_content[1], 60) or ""
+    cells[index] = {
+      { rows.ICONS.footnote, "icon" },
+      { rows.pad_left(lnum_texts[index], lnum_width), "line_nr" },
+      { "[^" .. id .. "]", "accent" },
+      { status_icon, status_role },
+      { ref_count .. (ref_count == 1 and " ref" or " refs"), "muted" },
+      { preview, "muted" },
     }
   end
 
-  if #entries == 0 then
+  if #cells == 0 then
     notify_no_footnotes()
     return
   end
 
-  local display_list = {}
-  for _, e in ipairs(entries) do
-    display_list[#display_list + 1] = e.display
+  local entries = {} ---@type string[]
+  for index, line in ipairs(rows.columns(cells)) do
+    entries[index] = rows.keyed(index, line)
+  end
+
+  local problems = {} ---@type string[]
+  if orphan_count > 0 then
+    problems[#problems + 1] = rows.paint("warn", orphan_count .. " orphan")
+  end
+  if missing_count > 0 then
+    problems[#problems + 1] = rows.paint("error", missing_count .. " missing")
   end
 
   local fzf = require("fzf-lua")
-  fzf.fzf_exec(display_list, require("andrew.utils.fzf_look").titled("Footnotes", {
-    actions = {
-      ["default"] = function(selected)
-        if selected[1] then
-          local lnum = tonumber(selected[1]:match("^(%d+):"))
-          if lnum then
-            vim.api.nvim_win_set_cursor(0, { lnum, 0 })
-          end
-        end
-      end,
-    },
-  }))
+  fzf.fzf_exec(entries, header.apply(require("andrew.utils.fzf_look").titled("Footnotes", {
+    fzf_opts = speed.fzf_opts(speed.since(started), table.concat(problems, ", "), rows.keyed_fzf_opts()),
+    actions = jump.actions(bufnr, function(selected)
+      return target_lnums[tonumber(rows.key_of(selected[1]))]
+    end),
+  })))
 end
 
 -- ============================================================================

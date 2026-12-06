@@ -6,6 +6,9 @@ local date_utils = require("andrew.vault.date_utils")
 local task_utils = require("andrew.vault.task_utils")
 local notify = require("andrew.vault.notify")
 local log = require("andrew.vault.vault_log").scope("task_notify")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
 local truncate = date_utils.truncate
 
 --- @type number|nil  timestamp of last check
@@ -32,7 +35,6 @@ local _overdue_cache = task_utils.gen_cache(function(idx)
           task_item.line = task_item.line or 1
           task_item.text = task_item.text or ""
           task_item.status = mark
-          task_item.priority = task_item.priority or 99
           task_item.days_overdue = days
           tasks[#tasks + 1] = task_item
         end
@@ -43,7 +45,7 @@ local _overdue_cache = task_utils.gen_cache(function(idx)
     if a.days_overdue ~= b.days_overdue then
       return a.days_overdue > b.days_overdue
     end
-    return a.priority < b.priority
+    return (a.priority or 99) < (b.priority or 99)
   end)
   return tasks
 end)
@@ -125,6 +127,7 @@ end
 
 --- Open an fzf-lua picker listing all overdue tasks.
 function M.list_overdue()
+  local started = speed.start()
   local ok, fzf = pcall(require, "fzf-lua")
   if not ok then
     log.debug("require fzf-lua failed: %s", fzf)
@@ -138,40 +141,29 @@ function M.list_overdue()
     return
   end
 
-  -- Build entries compatible with fzf-lua builtin previewer:
-  --   abs_path:line:col:display_text
-  local entries = {}
-  for _, t in ipairs(tasks) do
-    -- Mark label for display
-    local label = truncate(t.text, 80)
-    local entry = string.format(
-      "%s:%d:1:[%dd] - %s %s",
-      t.abs_path, t.line, t.days_overdue, task_utils.checkbox(t.status), label
-    )
-    entries[#entries + 1] = entry
+  local task_picker = require("andrew.vault.tasks")
+  local task_rows = {} ---@type VaultTaskPickerRow[]
+  for index, task in ipairs(tasks) do
+    task_rows[index] = {
+      status = task.status,
+      text = rows.truncate(task_picker.row_text(task.text), 80),
+      path = task.rel_path,
+      line = task.line,
+      badges = {
+        rows.paint("error", rows.ICONS.overdue .. " " .. task.days_overdue .. "d"),
+        task_picker.priority_badge(task.priority),
+      },
+    }
   end
 
-  local fzf_opts = engine.vault_fzf_opts("Overdue Tasks", {
-    fzf_opts = {
-      ["--no-sort"] = "",
-      ["--header"] = string.format("%d overdue task%s", count, count == 1 and "" or "s"),
-    },
-  })
-
-  fzf.fzf_exec(entries, vim.tbl_deep_extend("force", fzf_opts, {
+  local lines = task_picker.file_rows(task_rows)
+  -- find_overdue() sorts the most overdue first.
+  local summary = "oldest " .. tasks[1].days_overdue .. "d"
+  fzf.fzf_exec(lines, header.apply(engine.vault_fzf_opts("Overdue Tasks", {
     previewer = "builtin",
-    actions = {
-      ["default"] = function(selected)
-        if not selected or #selected == 0 then return end
-        local entry = selected[1]
-        local path, lnum = entry:match("^(.+):(%d+):1:")
-        if path and lnum then
-          vim.cmd("edit " .. vim.fn.fnameescape(path))
-          vim.api.nvim_win_set_cursor(0, { tonumber(lnum), 0 })
-        end
-      end,
-    },
-  }))
+    fzf_opts = speed.fzf_opts(speed.since(started), summary, { ["--no-sort"] = "" }),
+    actions = engine.vault_fzf_actions(),
+  })))
 end
 
 --- Snooze overdue task notifications for the given number of minutes.

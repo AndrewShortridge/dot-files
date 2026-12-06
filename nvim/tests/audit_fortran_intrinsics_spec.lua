@@ -6,8 +6,8 @@
 --   one of which also has a hover entry in snippets/fortran-docs.json. `btest`
 --   was in both of those and missing from the NAMES list here -- it sits
 --   between `bit_size` and `dshiftl` in the bit-manipulation group -- so the
---   capitalization rule silently skipped `btest(flags, 3)` while uppercasing
---   `ibclr`, `ibits` and `ibset` on the same line.
+--   case rule silently skipped `BTEST(flags, 3)` while rewriting `IBCLR`,
+--   `IBITS` and `IBSET` on the same line.
 --
 -- Run with: nvim --headless -u NONE -l tests/audit_fortran_intrinsics_spec.lua
 

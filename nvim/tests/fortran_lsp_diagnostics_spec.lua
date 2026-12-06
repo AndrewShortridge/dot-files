@@ -1,4 +1,4 @@
--- Spec for andrew.fortran.lsp_diagnostics -- the two PUSHED diagnostics the
+-- Spec for andrew.fortran.lsp_diagnostics -- the PUSHED diagnostics the
 -- in-process Fortran server publishes.
 --
 -- WHAT IT PINS
@@ -52,9 +52,17 @@
 --     not reintroduce the warning" fail together if the exemption goes -- the
 --     quickfix then creates a fresh instance of the warning it just fixed.
 --   * "under mpi_f08 a missing ierror is correct code" fails if the arity
---     stops reading the buffer's binding: `ierror` is OPTIONAL in mpi_f08, so
+--     stops reading the call's binding: `ierror` is OPTIONAL in mpi_f08, so
 --     the rule would report an Error on a correctly written modern MPI file,
 --     which is worse than not having the rule.
+--   * "under `use mpi` the compiler owns a short call" fails if the rule
+--     reports under the `mpi` module: gfortran already says "Missing actual
+--     argument" there, so the same call would be reported twice.
+--   * "the binding is read per scope" fails if the binding goes back to being
+--     a property of the file: an `include 'mpif.h'` subroutine beside a
+--     `use mpi` module would then lose its report (or the module's call gain
+--     one), and host association (a contained procedure inheriting its
+--     module's USE) would stop counting.
 --   * "names the binding it was judged by" fails if the message hard-codes
 --     `mpi`, which would tell the user to consult the wrong standard section.
 --   * "a project-defined wrapper wins" fails if the project index stops being
@@ -74,6 +82,24 @@
 --     diagnostics are answered as a REQUEST result rather than pushed: nvim
 --     only stashes user_data.lsp on the publishDiagnostics path.
 --
+-- Rules 3-7 (the style-guide rules no compiler or linter here checks):
+--   * "a parallel region without default(none) warns" fails if directives are
+--     read one line at a time (the clause on a `!$omp&` continuation would be
+--     missed and a correct region reported), if `end parallel` or a plain
+--     `!$omp do` is taken for a region, or if `!$acc parallel` is.
+--   * "an unnamed critical warns" fails if `critical(name)` without a space is
+--     not recognised as named.
+--   * "a module or the program must own the file name" fails if the match is
+--     case-sensitive (`Physics.F90`), if every module of a multi-module file
+--     must match (a second report of fortitude's S211), or if submodules count.
+--   * "naming conventions apply only when configured" fails if `nmax = 10` on
+--     a kind line is taken for a kind, if a renamed `wp => real64` import is
+--     missed, or if a malformed pattern raises instead of matching nothing.
+--   * "the editor's convention wins over vim.g.fortran_naming" fails if the
+--     precedence flips: Helix's setting would lose to a stray global.
+--   * "your own MPI_ and PMPI_ names are reported" fails if an interface body
+--     restating MPI_Barrier is reported, or a dummy is reported twice.
+--
 -- Run with: nvim --headless -u NONE -l tests/fortran_lsp_diagnostics_spec.lua
 
 ---@type SpecHelper
@@ -84,6 +110,7 @@ local assert_nil, assert_deep_eq = _H.assert_nil, _H.assert_deep_eq
 package.path = vim.fn.stdpath("config") .. "/lua/?.lua;" .. package.path
 
 local D = require("andrew.fortran.lsp_diagnostics")
+local scan = require("andrew.fortran.scan")
 local lsp = require("andrew.fortran.lsp")
 local nvim_compat = require("andrew.utils.nvim_compat")
 
@@ -467,14 +494,15 @@ end)
 
 test("under mpi_f08 a missing ierror is correct code, not a diagnostic", function()
   assert_eq(#only(D.analyse(F08_SHORT, { openmp = true }), "mpiArgumentCount"), 0, "ierror is OPTIONAL there: ")
-  assert_eq(D.mpi_binding(F08_SHORT), "mpi_f08", "the binding is read off the buffer: ")
+  local r = scan.scan_lines(F08_SHORT)
+  assert_eq(D.mpi_scopes(r.masked, r.defs)[5], "mpi_f08", "the binding is read off the call's scope: ")
   for _, spelling in ipairs({ "  use mpi_f08", "  use :: mpi_f08", "  use mpi_f08, only: MPI_Comm_rank" }) do
     local lines = vim.deepcopy(F08_SHORT)
     lines[2] = spelling
     assert_eq(#only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"), 0, spelling .. ": ")
   end
-  -- A mixed-binding file is read permissively: a false Error costs more than a
-  -- missed report.
+  -- Both modules in one scope read permissively: a false Error costs more
+  -- than a missed report.
   local mixed = vim.deepcopy(F08_SHORT)
   table.insert(mixed, 2, "  use mpi")
   assert_eq(#only(D.analyse(mixed, { openmp = true }), "mpiArgumentCount"), 0, "both modules in scope: ")
@@ -499,6 +527,53 @@ test("under mpi_f08 a genuinely short call names the binding it was judged by", 
   )
 end)
 
+test("under `use mpi` the compiler owns a short call", function()
+  -- The module's explicit interface makes gfortran report the missing
+  -- `ierror` itself ("Missing actual argument for argument 'ierror'"); a
+  -- second report from here would be the duplicate this rule exists to avoid.
+  for _, spelling in ipairs({ "  use mpi", "  use :: mpi", "  use mpi, only: MPI_COMM_WORLD, MPI_Comm_rank" }) do
+    local lines = vim.deepcopy(F08_SHORT)
+    lines[2] = spelling
+    assert_eq(#only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"), 0, spelling .. ": ")
+  end
+  -- A module that merely starts with `mpi` is not the binding.
+  local other = vim.deepcopy(F08_SHORT)
+  other[2] = "  use mpi_utils"
+  assert_eq(#only(D.analyse(other, { openmp = true }), "mpiArgumentCount"), 1, "`use mpi_utils` binds nothing: ")
+end)
+
+test("the binding is read per scope, not per file", function()
+  local lines = {
+    "module comm", -- 1
+    "  use mpi", -- 2
+    "  implicit none", -- 3
+    "contains", -- 4
+    "  subroutine ranks()", -- 5
+    "    integer :: rank", -- 6
+    "    call MPI_Comm_rank(MPI_COMM_WORLD, rank)", -- 7: the module's `use mpi`
+    "  end subroutine ranks", -- 8
+    "end module comm", -- 9
+    "subroutine legacy()", -- 10
+    "  include 'mpif.h'", -- 11
+    "  integer :: rank", -- 12
+    "  call MPI_Comm_rank(MPI_COMM_WORLD, rank)", -- 13: F77, nothing checks it
+    "end subroutine legacy", -- 14
+    "subroutine modern()", -- 15
+    "  use mpi_f08", -- 16
+    "  integer :: rank", -- 17
+    "  call MPI_Comm_rank(MPI_COMM_WORLD, rank)", -- 18: ierror is optional
+    "end subroutine modern", -- 19
+  }
+  local r = scan.scan_lines(lines)
+  local scopes = D.mpi_scopes(r.masked, r.defs)
+  assert_eq(scopes[7], "mpi", "a contained procedure inherits its module's USE: ")
+  assert_eq(scopes[13], "mpif.h", "a sibling unit does not: ")
+  assert_eq(scopes[18], "mpi_f08", "each unit reads its own USE: ")
+  local ds = only(D.analyse(lines, { openmp = true }), "mpiArgumentCount")
+  assert_eq(#ds, 1, "only the F77 call is reported: ")
+  assert_eq(ds[1].range.start.line, 12, "on the include 'mpif.h' subroutine's call: ")
+end)
+
 test("a project-defined wrapper wins over the standard binding", function()
   local lines = { "program p", "  call MPI_Send(buf, n)", "end program p" }
   assert_eq(#only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"), 1, "without the project index it fires: ")
@@ -507,20 +582,166 @@ test("a project-defined wrapper wins over the standard binding", function()
 end)
 
 -- ---------------------------------------------------------------------------
+-- Rules 3-7
+-- ---------------------------------------------------------------------------
+
+test("a parallel region without default(none) warns; its clause anywhere silences it", function()
+  local lines = {
+    "subroutine s(a)", -- 1
+    "  real, intent(inout) :: a(:)", -- 2
+    "  integer :: i", -- 3
+    "  !$omp parallel do private(i)  ! hot loop", -- 4: reported
+    "  do i = 1, size(a)", -- 5
+    "  end do", -- 6
+    "  !$omp end parallel do", -- 7: an end directive, never
+    "  !$omp parallel do &", -- 8: clause on the continuation line
+    "  !$omp& private(i) default(none) shared(a)", -- 9
+    "  do i = 1, size(a)", -- 10
+    "  end do", -- 11
+    "  !$OMP PARALLEL", -- 12: reported, any case
+    "  !$OMP END PARALLEL", -- 13
+    "  !$omp do", -- 14: worksharing inside a region, not a region
+    "  !$omp end do", -- 15
+    "  !$acc parallel loop", -- 16: OpenACC
+    "  !$omp target teams distribute parallel do default ( none )", -- 17: spaced clause
+    "end subroutine s", -- 18
+  }
+  local ds = only(D.analyse(lines, { openmp = true }), "ompDefaultNone")
+  assert_eq(#ds, 2, "lines 4 and 12 only: ")
+  assert_eq(ds[1].range.start.line, 3, "the first region: ")
+  assert_eq(covered(lines, ds[1]), "!$omp parallel", "the underline is the directive: ")
+  assert_eq(ds[2].range.start.line, 11, "the bare PARALLEL: ")
+  assert_eq(ds[1].severity, 2, "a warning: ")
+  assert_true(ds[1].message:find("`!$omp parallel do`", 1, true) ~= nil, "naming the construct: " .. ds[1].message)
+
+  local fixed = {
+    "      subroutine s(n)",
+    "c$omp parallel do",
+    "c$omp+default(none) shared(n)",
+    "      end",
+  }
+  assert_eq(#only(D.analyse(fixed, { openmp = true, fixed = true }), "ompDefaultNone"), 0, "fixed-form continuation: ")
+end)
+
+test("an unnamed critical warns, a named one does not", function()
+  local lines = {
+    "program p", -- 1
+    "  !$omp critical", -- 2
+    "  !$omp end critical", -- 3
+    "  !$omp critical (update_total)", -- 4
+    "  !$omp end critical (update_total)", -- 5
+    "  !$omp critical(io)", -- 6
+    "end program p", -- 7
+  }
+  local ds = only(D.analyse(lines, { openmp = true }), "ompCriticalUnnamed")
+  assert_eq(#ds, 1, "one: ")
+  assert_eq(ds[1].range.start.line, 1, "the unnamed one: ")
+end)
+
+test("a module or the program must own the file name", function()
+  local mod = { "module physics", "end module physics" }
+  local function count(lines, path)
+    return #only(D.analyse(lines, { openmp = true, path = path }), "moduleFileName")
+  end
+  assert_eq(count(mod, "/src/physics.f90"), 0, "matching name: ")
+  assert_eq(count(mod, "/src/Physics.F90"), 0, "case-insensitively, any extension: ")
+  assert_eq(count(mod, nil), 0, "no path, no rule: ")
+  local ds = only(D.analyse(mod, { openmp = true, path = "/src/phys.f90" }), "moduleFileName")
+  assert_eq(#ds, 1, "a mismatch: ")
+  assert_eq(covered(mod, ds[1]), "physics", "on the module name: ")
+  assert_eq(ds[1].message, "module `physics` is in file `phys.f90`; name the file `physics.f90`", "the message: ")
+
+  local two = { "module a", "end module a", "module b", "end module b" }
+  assert_eq(count(two, "/src/b.f90"), 0, "one of several is enough (S211 owns the rest): ")
+  assert_eq(count({ "program main", "end program main" }, "/src/run.f90"), 1, "a program counts: ")
+  assert_eq(count({ "submodule (a) a_impl", "end submodule a_impl" }, "/src/x.f90"), 0, "submodules do not: ")
+  assert_eq(count({ "subroutine helper()", "end subroutine helper" }, "/src/x.f90"), 0, "nor bare procedures: ")
+end)
+
+test("naming conventions apply only when configured", function()
+  local lines = {
+    "module physics", -- 1: module name off
+    "  use, intrinsic :: iso_fortran_env, only: wp => real64, int32", -- 2: wp off, int32 not a definition
+    "  integer, parameter :: dp = selected_real_kind(15, 307), nmax = 10", -- 3: dp ok, nmax not a kind
+    "  integer, parameter :: double = kind(1.0d0)", -- 4: off
+    "  type :: particle", -- 5: off
+    "  end type particle", -- 6
+    "  type :: cell_t", -- 7: ok
+    "  end type cell_t", -- 8
+    "end module physics", -- 9
+  }
+  local naming = { module = { "_mod$" }, type = { "_t$" }, kind = { "^[sdq]p$", "^i[1248]$" } }
+  local got = {} ---@type string[]
+  for _, d in ipairs(D.analyse(lines, { openmp = true, naming = naming })) do
+    if d.code == "moduleNaming" or d.code == "typeNaming" or d.code == "kindNaming" then
+      got[#got + 1] = ("%s:%d:%s"):format(d.code, d.range.start.line + 1, covered(lines, d))
+    end
+  end
+  assert_deep_eq(
+    got,
+    { "moduleNaming:1:physics", "kindNaming:2:wp", "kindNaming:4:double", "typeNaming:5:particle" },
+    "exactly the names that miss: "
+  )
+  assert_eq(#only(D.analyse(lines, { openmp = true }), "moduleNaming"), 0, "no convention, no rule: ")
+  local broken = D.analyse(lines, { openmp = true, naming = { module = { "[" } } })
+  assert_eq(#only(broken, "moduleNaming"), 1, "a malformed pattern matches nothing, without an error: ")
+end)
+
+test("the editor's convention wins over vim.g.fortran_naming", function()
+  local editor = { module = { "_m$" } }
+  vim.g.fortran_naming = { module = { "_mod$" } }
+  D.configure({ naming = editor })
+  assert_deep_eq(D.naming(), editor, "configured: ")
+  D.configure(nil)
+  assert_deep_eq(D.naming(), { module = { "_mod$" } }, "then vim.g: ")
+  vim.g.fortran_naming = nil
+  assert_nil(D.naming(), "then none: ")
+end)
+
+test("your own MPI_ and PMPI_ names are reported; MPI's own interfaces are not", function()
+  local lines = {
+    "module comm", -- 1
+    "  use mpi, only: MPI_COMM_WORLD", -- 2: an import, not a definition
+    "  integer :: mpi_rank_local, nrank", -- 3: reported
+    "  interface", -- 4
+    "    subroutine MPI_Barrier(comm, ierror)", -- 5: restating MPI's routine
+    "      integer :: comm, ierror", -- 6
+    "    end subroutine MPI_Barrier", -- 7
+    "  end interface", -- 8
+    "contains", -- 9
+    "  subroutine pmpi_trace(mpi_tag)", -- 10: the procedure; the dummy is reported at its declaration
+    "    integer, intent(in) :: mpi_tag", -- 11: reported
+    "  end subroutine pmpi_trace", -- 12
+    "end module comm", -- 13
+  }
+  local got = {} ---@type string[]
+  for _, d in ipairs(only(D.analyse(lines, { openmp = true }), "mpiReservedName")) do
+    got[#got + 1] = ("%d:%s"):format(d.range.start.line + 1, covered(lines, d))
+  end
+  assert_deep_eq(got, { "3:mpi_rank_local", "10:pmpi_trace", "11:mpi_tag" }, "the file's own names, once each: ")
+end)
+
+-- ---------------------------------------------------------------------------
 -- The push path
 -- ---------------------------------------------------------------------------
 
-local BOTH = {
-  "program p",
-  "  implicit none",
-  "  integer :: rank",
-  "!$OMP PARALLEL DO",
-  "  call MPI_Comm_rank(MPI_COMM_WORLD, rank)",
-  "end program p",
-}
+--- One violation of each original rule and nothing else: the program is named
+--- after its file (rule 5) and the region scopes its variables (rule 3).
+---@param name string the file's base name
+---@return string[]
+local function both(name)
+  return {
+    "program " .. name,
+    "  implicit none",
+    "  integer :: rank",
+    "!$OMP PARALLEL DO DEFAULT(NONE)",
+    "  call MPI_Comm_rank(MPI_COMM_WORLD, rank)",
+    "end program " .. name,
+  }
+end
 
 test("didOpen publishes through the dispatcher", function()
-  local buf = fortran_buf(root .. "/code/push.f90", BOTH)
+  local buf = fortran_buf(root .. "/code/push.f90", both("push"))
   local uri = nvim_compat.uri_from_buffer(buf)
   local seen = nil ---@type lsp.PublishDiagnosticsParams|nil
   local srv = lsp.server({ ---@type vim.lsp.rpc.Client
@@ -560,7 +781,7 @@ test("textDocumentSync advertises save, or nvim never sends didSave", function()
 end)
 
 test("didSave recomputes and republishes", function()
-  local buf = fortran_buf(root .. "/code/resave.f90", BOTH)
+  local buf = fortran_buf(root .. "/code/resave.f90", both("resave"))
   local uri = nvim_compat.uri_from_buffer(buf)
   local seen = nil ---@type lsp.PublishDiagnosticsParams|nil
   local srv = lsp.server({ ---@type vim.lsp.rpc.Client
@@ -617,7 +838,7 @@ test("didClose withdraws them", function()
 end)
 
 test("a real client sees code and codeDescription.href", function()
-  local buf = fortran_buf(root .. "/code/live.f90", BOTH)
+  local buf = fortran_buf(root .. "/code/live.f90", both("live"))
   local id = lsp.attach(buf)
   assert_true(id ~= nil, "the server attached: ")
   assert_true(

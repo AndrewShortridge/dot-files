@@ -1,12 +1,30 @@
--- Pushed diagnostics for the two Fortran mistakes no compiler on this machine
--- reports: an OpenMP directive in a project that is not built with -fopenmp,
--- and an MPI call that is missing its mandatory trailing `ierror`.
+-- Pushed diagnostics for the Fortran mistakes nothing else on this machine
+-- reports: neither gfortran (andrew.fortran.diag, and the fortran-compiler
+-- server in Helix) nor fortitude.
 --
--- WHY THESE TWO AND NOTHING ELSE
+-- WHY THESE RULES AND NOTHING ELSE
 --
--- Both are SILENT. That is the whole selection rule -- gfortran already
--- reports everything it can see, and andrew.fortran.diag already feeds it into
--- the same buffer, so a rule that duplicates the compiler is pure noise.
+-- The selection rule is SILENCE: a rule earns its place only when no compiler
+-- or linter here would say anything about the mistake. gfortran already
+-- reports everything it can see, and fortitude everything it lints, so a rule
+-- that duplicates either is pure noise. The rules, in the order analyse runs
+-- them:
+--
+--   1. ompDirectiveWithoutFlag and 2. mpiArgumentCount, below.
+--   3. ompDefaultNone -- a `!$omp parallel` region without `default(none)`.
+--      Every variable it does not list is SHARED, including a local the
+--      compiler gave implicit SAVE; CP2K makes the clause mandatory and
+--      Clerman & Spector (rule 162) recommend it for every region.
+--   4. ompCriticalUnnamed -- an unnamed `!$omp critical`. All unnamed
+--      critical sections in a program share ONE lock (CP2K: give each a name).
+--   5. moduleFileName -- no module or program in the file is named after the
+--      file: the one naming rule every style guide shares.
+--   6. moduleNaming / typeNaming / kindNaming -- names that miss the project's
+--      convention, when one is configured (M.configure, vim.g.fortran_naming).
+--   7. mpiReservedName -- a name of your own beginning `MPI_` or `PMPI_`, a
+--      prefix the MPI standard reserves for the library.
+--
+-- Rules 1 and 2 are the original pair, and the reasoning they were built on:
 --
 --   * `!$OMP PARALLEL DO` without -fopenmp is an ordinary comment. The file
 --     compiles, the tests pass, and the loop runs single-threaded forever.
@@ -22,9 +40,11 @@
 --     linting.lua) -- demotes even the accidental cross-call check to a
 --     warning. The interface data to catch it properly is already in the
 --     registry, generated from the installed `mpi.mod`. The rule is gated on
---     the binding the BUFFER has in scope: `use mpi_f08` makes `ierror`
---     optional, so the same call is correct there and reporting it would be a
---     false Error on the file that did it right (design §A1's binding_note).
+--     the binding in SCOPE at the call (M.mpi_scopes): it reports only under
+--     the F77 binding. `use mpi` gives every call an explicit interface, so
+--     gfortran reports a short call itself and a second report would be the
+--     duplicate this module exists to avoid; `use mpi_f08` makes `ierror`
+--     optional, so the same call is correct there (design §A1's binding_note).
 --
 -- PUSHED, NOT PULLED
 --
@@ -53,13 +73,30 @@ local nvim_compat = require("andrew.utils.nvim_compat")
 M.SOURCE = "fortran-extras"
 
 --- Rule name -> LSP DiagnosticSeverity.
-M.SEVERITY = { ompDirectiveWithoutFlag = 2, mpiArgumentCount = 1 }
+M.SEVERITY = {
+  ompDirectiveWithoutFlag = 2,
+  mpiArgumentCount = 1,
+  ompDefaultNone = 2,
+  ompCriticalUnnamed = 2,
+  moduleFileName = 2,
+  moduleNaming = 2,
+  typeNaming = 2,
+  kindNaming = 2,
+  mpiReservedName = 2,
+}
 
 --- LSP DiagnosticTag.Unnecessary.
 M.TAG_UNNECESSARY = 1
 
 --- The rule reference the hrefs point into, relative to the config directory.
 M.DOC = "doc/fortran-extras.md"
+
+--- Rules documented under one shared heading, and that heading's anchor.
+local SHARED_ANCHOR = {
+  moduleNaming = "modulenaming-typenaming-kindnaming",
+  typeNaming = "modulenaming-typenaming-kindnaming",
+  kindNaming = "modulenaming-typenaming-kindnaming",
+}
 
 --- The documentation URL for a rule.
 ---
@@ -68,11 +105,13 @@ M.DOC = "doc/fortran-extras.md"
 --- file because the rules are local; `vim.ui.open` (bound to <leader>cH in
 --- lspconfig.lua) opens a `file://` URL as happily as an https one. The anchor
 --- is the LOWERCASED rule name because that is what a markdown renderer makes
---- of a `## ompDirectiveWithoutFlag` heading.
+--- of a `## ompDirectiveWithoutFlag` heading -- except for the three naming
+--- rules, which share one section and so its anchor.
 ---@param code string
 ---@return string
 function M.href(code)
-  return ("file://%s/%s#%s"):format(vim.fn.stdpath("config"), M.DOC, code:lower())
+  local anchor = SHARED_ANCHOR[code] or code:lower()
+  return ("file://%s/%s#%s"):format(vim.fn.stdpath("config"), M.DOC, anchor)
 end
 
 -- ---------------------------------------------------------------------------
@@ -83,17 +122,17 @@ end
 ---
 --- Every spelling the standard allows: `use mpi_f08`, `use :: mpi_f08`,
 --- `use, intrinsic :: omp_lib`, and any of them with a trailing `, only: ...`
---- rename list. The `%f[%W]` frontier is what keeps `omp_lib` from matching
---- `omp_lib_kinds` -- `_` is a word character, so the two names are distinct
---- and each has to be asked for by name. Fortran is case-insensitive, so the
---- caller passes a LOWERCASED line.
+--- rename list. The `%f[^%w_]` frontier is what keeps `omp_lib` from matching
+--- `omp_lib_kinds` and `mpi` from matching `mpi_f08`: Lua's `%w` is
+--- alphanumerics only, so the frontier has to name `_` as part of the word
+--- itself. Fortran is case-insensitive, so the caller passes a LOWERCASED line.
 ---@param stmt string a lowercased line (or the tail of one)
 ---@param mod string lowercase module name
 ---@return boolean
 local function use_of(stmt, mod)
-  return stmt:match("^%s*use%s+" .. mod .. "%f[%W]") ~= nil
-    or stmt:match("^%s*use%s*::%s*" .. mod .. "%f[%W]") ~= nil
-    or stmt:match("^%s*use%s*,[^:]*::%s*" .. mod .. "%f[%W]") ~= nil
+  return stmt:match("^%s*use%s+" .. mod .. "%f[^%w_]") ~= nil
+    or stmt:match("^%s*use%s*::%s*" .. mod .. "%f[^%w_]") ~= nil
+    or stmt:match("^%s*use%s*,[^:]*::%s*" .. mod .. "%f[^%w_]") ~= nil
 end
 
 --- Does any line of the buffer `use` module `mod`?
@@ -109,22 +148,52 @@ function M.uses_module(lines, mod)
   return false
 end
 
---- Which MPI Fortran binding this buffer has in scope.
+--- The MPI binding in scope on each line of a scanned buffer.
 ---
---- The one difference that matters to rule 2: in `mpi_f08` the trailing
---- `ierror` is an OPTIONAL dummy (MPI-3.0 §17.1.6, and every entry's
---- `binding_note` says so), while in `mpi` / `mpif.h` it is mandatory and
---- omitting it is the single most common Fortran MPI bug. A buffer that says
---- `use mpi_f08` and omits `ierror` is therefore CORRECT, and the rule must
---- stand down rather than report the file that did it right.
+---   "mpif.h"  no MPI module in scope: the F77 binding (`include 'mpif.h'`,
+---             or nothing at all). No explicit interface, so nothing checks a
+---             call's argument count -- rule 2's whole territory.
+---   "mpi"     `use mpi`: the module's explicit interfaces make the compiler
+---             check every call (Open MPI's covers the choice-buffer routines
+---             too: `MPI_Send` without `ierror` is gfortran's "Missing actual
+---             argument"), so rule 2 stands down rather than repeat it.
+---   "mpi_f08" `use mpi_f08`: the trailing `ierror` is OPTIONAL (MPI-3.0
+---             §17.1.6, and every entry's `binding_note`), so a call without
+---             it is correct.
 ---
---- A buffer carrying BOTH modules (a mixed-binding transition file) is read as
+--- A USE binds its program unit and every procedure that unit CONTAINS (host
+--- association), not its siblings: one file routinely holds a `use mpi` module
+--- beside an `include 'mpif.h'` subroutine, and judging the file as a whole
+--- either silenced the F77 calls or reported the module's. Units are the ones
+--- scan.nesting_depths counts. A unit with both modules in scope reads as
 --- `mpi_f08`: being permissive costs a missed report, being strict costs a
 --- false Error on legal code.
----@param lines string[]
----@return string "mpi_f08" or "mpi" -- `mpi` is also the answer when nothing binds
-function M.mpi_binding(lines)
-  return M.uses_module(lines, "mpi_f08") and "mpi_f08" or "mpi"
+---@param masked_lines string[] scan.scan_lines(...).masked
+---@param defs table[] scan.scan_lines(...).defs
+---@return table<integer, string> binding per line number
+function M.mpi_scopes(masked_lines, defs)
+  local depths = scan.nesting_depths(masked_lines, defs)
+  local open = {} ---@type string[] binding of each open unit, outermost first
+  local bindings = {}
+  for lnum, masked in ipairs(masked_lines) do
+    local depth = depths[lnum]
+    while #open > depth do
+      open[#open] = nil
+    end
+    while #open < depth do
+      open[#open + 1] = open[#open] or "mpif.h"
+    end
+    if depth > 0 then
+      local stmt = masked:lower()
+      if use_of(stmt, "mpi_f08") then
+        open[depth] = "mpi_f08"
+      elseif use_of(stmt, "mpi") and open[depth] ~= "mpi_f08" then
+        open[depth] = "mpi"
+      end
+    end
+    bindings[lnum] = open[depth] or "mpif.h"
+  end
+  return bindings
 end
 
 -- ---------------------------------------------------------------------------
@@ -337,11 +406,11 @@ end
 --- has no optional dummies at all -- the range exists so that a regenerated
 --- registry carrying optionals cannot start reporting false errors.
 ---
---- `binding` is the buffer's own answer from M.mpi_binding. Under `mpi_f08`
---- the trailing `ierror` is optional, so the same generated interface accepts
+--- `binding` is the call's scope from M.mpi_scopes. Under `mpi_f08` the
+--- trailing `ierror` is optional, so the same generated interface accepts
 --- one fewer argument; the data does not change, the binding in scope does.
 ---@param entry table
----@param binding string|nil "mpi" (default) or "mpi_f08"
+---@param binding string|nil "mpif.h" (default) or "mpi_f08"
 ---@return integer required, integer total
 function M.arity(entry, binding)
   local total = #entry.interface
@@ -362,10 +431,14 @@ function M.arity(entry, binding)
 end
 
 --- The message for a wrong argument count.
+---
+--- The F77 binding is named `mpi`: its counts are the `mpi` module's
+--- interface (the registry is generated from `mpi.mod`), which is the
+--- standard section the user has to read.
 ---@param entry table
 ---@param given integer
 ---@param missing string[]
----@param binding string the binding the buffer actually has in scope
+---@param binding string the binding in scope at the call ("mpif.h" or "mpi_f08")
 ---@return string
 local function mpi_message(entry, given, missing, binding)
   local required, total = M.arity(entry, binding)
@@ -376,7 +449,7 @@ local function mpi_message(entry, given, missing, binding)
   local msg = ("%s expects %s in the `%s` binding, %d given"):format(
     entry.name or entry.kind,
     expects,
-    binding,
+    binding == "mpif.h" and "mpi" or binding,
     given
   )
   if #missing > 0 then
@@ -397,6 +470,428 @@ local function callee_start(masked, open)
   return masked:sub(1, open - 1):match("()[%a_][%w_]*%s*$")
 end
 
+--- One diagnostic of rule `code` on a single line.
+---@param code string
+---@param lnum integer 1-based
+---@param col integer 1-based start byte
+---@param len integer bytes covered
+---@param message string
+---@param data table|nil extra `data` fields
+---@return table
+local function diagnostic(code, lnum, col, len, message, data)
+  local d = { rule = code }
+  for k, v in pairs(data or {}) do
+    d[k] = v
+  end
+  return {
+    range = {
+      start = { line = lnum - 1, character = col - 1 },
+      ["end"] = { line = lnum - 1, character = col - 1 + len },
+    },
+    severity = M.SEVERITY[code],
+    source = M.SOURCE,
+    code = code,
+    codeDescription = { href = M.href(code) },
+    message = message,
+    data = d,
+  }
+end
+
+-- ---------------------------------------------------------------------------
+-- Rules 3 and 4 -- ompDefaultNone, ompCriticalUnnamed
+-- ---------------------------------------------------------------------------
+
+--- The part of a directive line after `!$omp`, without a trailing comment.
+---
+--- A directive may end in an ordinary comment (`!$omp parallel do  ! hot
+--- loop`); its `!` starts outside any quote. Directives hold no strings in
+--- practice, but a quoted `!` costs nothing to respect.
+---@param body string
+---@return string
+local function strip_comment(body)
+  local quote
+  for i = 1, #body do
+    local c = body:sub(i, i)
+    if quote then
+      if c == quote then
+        quote = nil
+      end
+    elseif c == "'" or c == '"' then
+      quote = c
+    elseif c == "!" then
+      return body:sub(1, i - 1)
+    end
+  end
+  return body
+end
+
+--- Every OpenMP directive of the file as one statement.
+---
+--- A directive continues the way any statement does: free form ends the line
+--- with `&` and starts the next sentinel line with an optional `&`; fixed form
+--- puts a character other than blank or `0` in column 6 of the next sentinel
+--- line (`c$omp+private(i)`). The clauses can therefore sit lines below the
+--- directive name, and a rule that read one line would report a region whose
+--- `default(none)` is on its second line.
+---@param lines string[]
+---@param fixed boolean
+---@return { lnum: integer, col: integer, len: integer, text: string }[] text lowercased, after the sentinel
+function M.directives(lines, fixed)
+  local out = {}
+  local cur -- the directive being continued, while its last line ended with `&`
+  for lnum, line in ipairs(lines) do
+    local s = M.sentinel(line, fixed)
+    if not (s and s.kind == "directive") then
+      cur = nil
+    else
+      local body = line:sub(s.col + 5)
+      local continues
+      if fixed then
+        local c6 = body:sub(1, 1)
+        continues = cur ~= nil and c6 ~= "" and c6 ~= " " and c6 ~= "0"
+        if continues then
+          body = body:sub(2)
+        end
+      else
+        continues = cur ~= nil and cur.open
+        if continues then
+          body = body:gsub("^%s*&", "", 1)
+        end
+      end
+      body = strip_comment(body):lower()
+      if continues then
+        cur.text = cur.text .. " " .. body
+      else
+        cur = { lnum = lnum, col = s.col, len = s.len, text = body }
+        out[#out + 1] = cur
+      end
+      if fixed then
+        cur.open = true -- a fixed-form continuation is marked on the NEXT line
+      else
+        local trimmed = cur.text:gsub("%s+$", "")
+        cur.open = trimmed:sub(-1) == "&"
+        if cur.open then
+          cur.text = trimmed:sub(1, -2)
+        end
+      end
+    end
+  end
+  return out
+end
+
+--- Words that make up a directive NAME (`target teams distribute parallel do
+--- simd`), as opposed to the clauses after it.
+local DIRECTIVE_WORDS = {
+  target = true, teams = true, distribute = true, parallel = true, ["do"] = true, simd = true,
+  sections = true, workshare = true, loop = true, masked = true, master = true, taskloop = true,
+}
+
+--- The directive name's words, in order: `parallel do` for
+--- `parallel do private(i) schedule(static)`.
+---@param text string lowercased directive text after the sentinel
+---@return string[]
+local function directive_words(text)
+  local words = {}
+  local pos = 1
+  while true do
+    local _, e, word = text:find("^%s*([%a_][%w_]*)", pos)
+    if not word then
+      break
+    end
+    -- The first word always counts (`end`, `critical`, `barrier`, `parallel`);
+    -- a later one only while the name is a compound of construct words.
+    local compound = DIRECTIVE_WORDS[words[1]] or words[1] == "end"
+    if #words > 0 and not (compound and DIRECTIVE_WORDS[word]) then
+      break
+    end
+    words[#words + 1] = word
+    pos = e + 1
+    if text:find("^%s*[%(,]", pos) then
+      break -- a clause's argument list or a clause separator: the name is over
+    end
+  end
+  return words
+end
+
+--- Rules 3 and 4 over the file's directives.
+---@param lines string[]
+---@param fixed boolean
+---@param out table[] accumulator
+local function openmp_scoping(lines, fixed, out)
+  for _, d in ipairs(M.directives(lines, fixed)) do
+    local words = directive_words(d.text)
+    if words[1] ~= "end" then
+      if vim.tbl_contains(words, "parallel") and not d.text:find("%f[%w_]default%s*%(%s*none%s*%)") then
+        out[#out + 1] = diagnostic(
+          "ompDefaultNone",
+          d.lnum,
+          d.col,
+          d.len,
+          "`!$omp " .. table.concat(words, " ") .. "` without `default(none)`: "
+            .. "every variable it does not list is shared between the threads"
+        )
+      end
+      if words[1] == "critical" and not d.text:find("^%s*critical%s*%(") then
+        out[#out + 1] = diagnostic(
+          "ompCriticalUnnamed",
+          d.lnum,
+          d.col,
+          d.len,
+          "unnamed `!$omp critical`: every unnamed critical section in the program shares one lock; "
+            .. "name it, `!$omp critical (name)`"
+        )
+      end
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- Rule 5 -- moduleFileName
+-- ---------------------------------------------------------------------------
+
+--- No module or program in the file is named after the file.
+---
+--- Submodules are left out: their files follow the parent (`foo.f90`,
+--- `foo_impl.f90`) by every convention that names them at all. A file with
+--- several modules gets fortitude's S211; this rule only asks that ONE of
+--- them owns the file name, so the two never report the same thing.
+---@param defs table[] scan.scan_lines(...).defs
+---@param path string|nil the file's path
+---@param out table[] accumulator
+local function module_file_name(defs, path, out)
+  if not path or path == "" then
+    return
+  end
+  local base = vim.fn.fnamemodify(path, ":t:r"):lower()
+  local units = {}
+  for _, def in ipairs(defs) do
+    if def.kind == "module" or def.kind == "program" then
+      if def.lname == base then
+        return
+      end
+      units[#units + 1] = def
+    end
+  end
+  local first = units[1]
+  if first then
+    local file = vim.fn.fnamemodify(path, ":t")
+    out[#out + 1] = diagnostic(
+      "moduleFileName",
+      first.lnum,
+      first.col,
+      #first.lname,
+      ("%s `%s` is in file `%s`; name the file `%s.%s`"):format(
+        first.kind,
+        first.name,
+        file,
+        first.lname,
+        vim.fn.fnamemodify(path, ":e")
+      ),
+      { expected = first.lname }
+    )
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- Rule 6 -- moduleNaming, typeNaming, kindNaming
+-- ---------------------------------------------------------------------------
+
+--- The naming convention handed over by the editor (M.configure); nil until
+--- one is.
+local configured_naming = nil
+
+--- Take the editor's settings: `{ naming = { module = {...}, type = {...},
+--- kind = {...} } }`, each a list of Lua patterns of which a lowercased name
+--- must match at least one. The stdio host calls this with its
+--- initializationOptions.
+---@param options table|nil
+function M.configure(options)
+  configured_naming = type(options) == "table" and type(options.naming) == "table" and options.naming or nil
+end
+
+--- The naming convention in force: the editor's, else `vim.g.fortran_naming`,
+--- else none (rule 6 off).
+---@return table|nil
+function M.naming()
+  if configured_naming then
+    return configured_naming
+  end
+  local g = vim.g.fortran_naming
+  return type(g) == "table" and g or nil
+end
+
+--- Does `lname` match one of `patterns`? A malformed pattern matches nothing
+--- rather than taking the whole server down.
+---@param lname string
+---@param patterns string[]
+---@return boolean
+local function matches_any(lname, patterns)
+  for _, p in ipairs(patterns) do
+    local ok, hit = pcall(string.find, lname, p)
+    if ok and hit then
+      return true
+    end
+  end
+  return false
+end
+
+--- The value a declared name is given: what follows `name =` on its line.
+---@param masked string lowercased masked line
+---@param col integer 1-based column of the name
+---@param lname string
+---@return string|nil
+local function initialiser(masked, col, lname)
+  return masked:sub(col + #lname):match("^%s*=%s*(.*)")
+end
+
+--- Is `rhs` a kind value: `selected_real_kind(…)`, `selected_int_kind(…)`,
+--- `kind(…)`, or an iso_fortran_env constant such as `real64`?
+---@param rhs string
+---@return boolean
+local function is_kind_value(rhs)
+  return rhs:match("^selected_real_kind%s*%(") ~= nil
+    or rhs:match("^selected_int_kind%s*%(") ~= nil
+    or rhs:match("^kind%s*%(") ~= nil
+    or rhs:match("^real%d+%f[^%w_]") ~= nil
+    or rhs:match("^int%d+%f[^%w_]") ~= nil
+end
+
+--- Every kind parameter the file defines: `integer, parameter :: dp =
+--- selected_real_kind(15, 307)` (or `kind(…)`, or `= real64`), and the local
+--- name of a renamed import, `use iso_fortran_env, only: dp => real64`.
+---@param buf_scan table scan.scan_lines result
+---@param lines string[]
+---@return { lnum: integer, col: integer, lname: string, name: string }[]
+local function kind_parameters(buf_scan, lines)
+  local found = {}
+  for _, decl in ipairs(buf_scan.decls) do
+    if decl.kind == "var" then
+      local masked = (buf_scan.masked[decl.lnum] or ""):lower()
+      if masked:match("^%s*integer%f[^%w_]") and masked:find("%f[%w_]parameter%f[^%w_]") then
+        local rhs = initialiser(masked, decl.col, decl.lname)
+        if rhs and is_kind_value(rhs) then
+          found[#found + 1] = decl
+        end
+      end
+    end
+  end
+  for lnum, raw in ipairs(buf_scan.masked) do
+    local masked = raw:lower()
+    if masked:match("^%s*use%f[^%w_]") then
+      local from = 1
+      while true do
+        local s, e, lname, target = masked:find("([%a_][%w_]*)%s*=>%s*([%a_][%w_]*)", from)
+        if not s then
+          break
+        end
+        if is_kind_value(target) then
+          found[#found + 1] = { lnum = lnum, col = s, lname = lname, name = lines[lnum]:sub(s, s + #lname - 1) }
+        end
+        from = e + 1
+      end
+    end
+  end
+  return found
+end
+
+--- Rule 6 over the file's definitions and kind parameters.
+---@param buf_scan table
+---@param lines string[]
+---@param naming table
+---@param out table[] accumulator
+local function naming_convention(buf_scan, lines, naming, out)
+  local checks = {
+    { code = "moduleNaming", what = "module", patterns = naming.module, kind = "module" },
+    { code = "typeNaming", what = "derived type", patterns = naming.type, kind = "type" },
+  }
+  for _, check in ipairs(checks) do
+    if type(check.patterns) == "table" and #check.patterns > 0 then
+      for _, def in ipairs(buf_scan.defs) do
+        if def.kind == check.kind and not matches_any(def.lname, check.patterns) then
+          out[#out + 1] = diagnostic(
+            check.code,
+            def.lnum,
+            def.col,
+            #def.lname,
+            ("%s name `%s` does not follow the naming convention (%s)"):format(
+              check.what,
+              def.name,
+              table.concat(check.patterns, " or ")
+            )
+          )
+        end
+      end
+    end
+  end
+  if type(naming.kind) == "table" and #naming.kind > 0 then
+    for _, k in ipairs(kind_parameters(buf_scan, lines)) do
+      if not matches_any(k.lname, naming.kind) then
+        out[#out + 1] = diagnostic(
+          "kindNaming",
+          k.lnum,
+          k.col,
+          #k.lname,
+          ("kind parameter `%s` does not follow the naming convention (%s)"):format(
+            k.name,
+            table.concat(naming.kind, " or ")
+          )
+        )
+      end
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- Rule 7 -- mpiReservedName
+-- ---------------------------------------------------------------------------
+
+--- Lines inside an interface block, where `subroutine MPI_Send(…)` restates
+--- the library's own routine rather than naming something new.
+---@param masked_lines string[]
+---@return table<integer, boolean>
+local function interface_lines(masked_lines)
+  local inside, depth = {}, 0
+  for lnum, raw in ipairs(masked_lines) do
+    local masked = raw:lower()
+    if masked:match("^%s*end%s*interface%f[^%w_]") then
+      depth = math.max(depth - 1, 0)
+    elseif masked:match("^%s*interface%f[^%w_]") or masked:match("^%s*abstract%s+interface%f[^%w_]") then
+      depth = depth + 1
+    elseif depth > 0 then
+      inside[lnum] = true
+    end
+  end
+  return inside
+end
+
+--- Rule 7: names of the file's own beginning `MPI_` / `PMPI_`.
+---@param buf_scan table
+---@param out table[] accumulator
+local function mpi_reserved_names(buf_scan, out)
+  local inside = interface_lines(buf_scan.masked)
+  local function check(entry)
+    if not inside[entry.lnum] and entry.lname:match("^p?mpi_") then
+      out[#out + 1] = diagnostic(
+        "mpiReservedName",
+        entry.lnum,
+        entry.col,
+        #entry.lname,
+        ("`%s`: names beginning `MPI_` or `PMPI_` are reserved for the MPI library"):format(entry.name)
+      )
+    end
+  end
+  for _, def in ipairs(buf_scan.defs) do
+    check(def)
+  end
+  -- Variables only: a dummy argument is reported where it is declared, not a
+  -- second time in the procedure's argument list.
+  for _, decl in ipairs(buf_scan.decls) do
+    if decl.kind == "var" then
+      check(decl)
+    end
+  end
+end
+
 -- ---------------------------------------------------------------------------
 -- The analysis
 -- ---------------------------------------------------------------------------
@@ -409,15 +904,14 @@ end
 --- on every keystroke.
 ---@param lines string[]
 ---@param opts { openmp: boolean|nil, fixed: boolean|nil, project: table<string, boolean>|nil, sigs: table|nil,
----            binding: string|nil }|nil
+---            binding: string|nil, path: string|nil, naming: table|nil }|nil
+---            `binding` forces one M.mpi_scopes value on every line; `path` is the file's (rule 5 is off
+---            without it); `naming` is the M.naming convention (rule 6 is off without it)
 ---@return table[] LSP Diagnostic[]
 function M.analyse(lines, opts)
   opts = opts or {}
   local fixed = opts.fixed == true
   local project = opts.project or {}
-  -- The MPI binding is a property of the BUFFER, not of the project: one tree
-  -- routinely holds `use mpi_f08` and `include 'mpif.h'` files side by side.
-  local binding = opts.binding or M.mpi_binding(lines)
   local out = {}
 
   -- Rule 1: OpenMP sentinels in a project not built with -fopenmp.
@@ -460,11 +954,16 @@ function M.analyse(lines, opts)
   end
 
   local buf_scan = scan.scan_lines(lines, { fixed = fixed })
+  -- The binding is a property of the SCOPE, not of the file or the project: a
+  -- `use mpi` module and an `include 'mpif.h'` subroutine share files.
+  local scopes = M.mpi_scopes(buf_scan.masked, buf_scan.defs)
   for _, site in ipairs(IH.call_sites(buf_scan, sigs)) do
+    local binding = opts.binding or scopes[site.lnum]
     -- A project that defines its own MPI_SEND wrapper owns the name: the
     -- wrapper's real dummy list is what the call must match, and the standard
-    -- binding says nothing about it.
-    if not project[site.lname] then
+    -- binding says nothing about it. Under `use mpi` the compiler checks the
+    -- call against the module's interface and reports a short one itself.
+    if not project[site.lname] and binding ~= "mpi" then
       local entry = M.mpi_subroutine(site.lname)
       if entry then
         local slots, closed = IH.arg_slots(buf_scan.masked, site.lnum, site.open, fixed)
@@ -502,6 +1001,14 @@ function M.analyse(lines, opts)
       end
     end
   end
+
+  -- Rules 3-7.
+  openmp_scoping(lines, fixed, out)
+  module_file_name(buf_scan.defs, opts.path, out)
+  if type(opts.naming) == "table" then
+    naming_convention(buf_scan, lines, opts.naming, out)
+  end
+  mpi_reserved_names(buf_scan, out)
 
   table.sort(out, function(a, b)
     if a.range.start.line ~= b.range.start.line then
@@ -544,7 +1051,14 @@ function M.compute(bufnr, cb)
         project[lname] = true
       end
     end
-    local ok, res = pcall(M.analyse, lines, { openmp = openmp, fixed = fixed, project = project, sigs = sigs })
+    local ok, res = pcall(M.analyse, lines, {
+      openmp = openmp,
+      fixed = fixed,
+      project = project,
+      sigs = sigs,
+      path = path,
+      naming = M.naming(),
+    })
     cb(ok and res or {})
   end)
 end

@@ -19,6 +19,10 @@ local test, assert_eq, assert_true = _H.test, _H.assert_eq, _H.assert_true
 ---@module "fzf-lua"
 
 package.path = vim.fn.stdpath("config") .. "/lua/?.lua;" .. package.path
+-- fzf-lua's own row parser reads the picker rows back to paths; the rest of
+-- fzf-lua stays stubbed below.
+vim.opt.runtimepath:prepend(vim.fn.expand("~/.local/share/nvim/lazy/fzf-lua"))
+local fzf_path = require("fzf-lua.path")
 
 local tmp_vault = vim.fn.tempname() .. "-vault"
 vim.fn.mkdir(tmp_vault, "p")
@@ -39,8 +43,8 @@ package.loaded["fzf-lua"] = {
   grep = function() end,
   live_grep = function() end,
   files = function() end,
-  ---@return fun()
-  actions = setmetatable({}, { __index = function() return function() end end }),
+  -- Real: picker_header labels the file actions by them.
+  actions = require("fzf-lua.actions"),
   utils = {
     ---@param s string
     ---@return string
@@ -69,7 +73,10 @@ test("forwardlinks lists an image embed by name, not as <name>.md", function()
 
   local items = captured.items or {}
   local set = {} ---@type table<string, boolean>
-  for _, v in ipairs(items) do set[v] = true end
+  for _, row in ipairs(items) do
+    local path = fzf_path.entry_to_file(row, {}).path ---@type string
+    set[path] = true
+  end
 
   assert_true(set["pic.png"], "image embed must be listed verbatim; got " .. vim.inspect(items))
   assert_true(not set["pic.png.md"], "image embed must NOT become pic.png.md; got " .. vim.inspect(items))

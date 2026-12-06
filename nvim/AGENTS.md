@@ -11,6 +11,12 @@ This is a Neovim configuration repository targeting **Neovim 0.11+**. Agents sho
 ├── .stylua.toml                     # Lua formatter config
 ├── snippets/                        # Custom code snippets (LuaSnip)
 │   └── extract-docs.lua
+├── scripts/
+│   ├── generate-header-tags.sh      # Optional ctags for C headers
+│   ├── run-formatter-spec.sh        # The JSON formatter spec of one checkout (needed in a git worktree)
+│   ├── check-formatter-module.sh    # lua_ls on the JSON formatter module by itself
+│   ├── spec-locals-headroom.sh      # File-level locals the JSON formatter spec can still take
+│   └── fortran-extras-stdio.lua     # fortran-extras as a stdio language server, for an editor that is not Neovim (Helix)
 └── lua/andrew/
     ├── lazy.lua                     # Plugin manager setup (lazy.nvim bootstrap)
     ├── core/
@@ -69,22 +75,18 @@ This is a Neovim configuration repository targeting **Neovim 0.11+**. Agents sho
     │   ├── init.lua                 # Fortran setup entry (FileType autocmd)
     │   ├── highlight.lua            # Custom syntax highlighting
     │   ├── lsp.lua                  # In-process LSP server (fortran-extras)
+    │   ├── lsp_stdio.lua            # The same server over stdin/stdout: framing, document mirror (run by scripts/fortran-extras-stdio.lua)
     │   ├── registry.lua             # The MPI/OpenMP/keyword documentation registry
     │   ├── lsp_completion.lua       # textDocument/completion + completionItem/resolve
     │   └── docs.lua                 # Custom hover documentation
+    ├── jsonl/
+    │   ├── init.lua                 # Entry module: binds <leader>jr and <leader>jR in a JSONL buffer, builds its record source
+    │   ├── record_preview.lua       # The record preview: the record under the cursor, trimmed or in full form, formatted in a worker thread
+    │   └── json_formatter.lua       # One JSON value as indented, trimmed lines; one line as spans (no editor calls)
     └── vault/
         ├── init.lua                 # Obsidian-like note template system
         ├── engine.lua               # Core template engine
         ├── pickers.lua              # UI selection pickers
-        ├── query/                   # Query DSL for searching notes
-        │   ├── init.lua
-        │   ├── api.lua
-        │   ├── executor.lua
-        │   ├── index.lua
-        │   ├── parser.lua
-        │   ├── js2lua.lua
-        │   ├── render.lua
-        │   └── types.lua
         └── templates/               # 20+ note templates
             ├── init.lua
             ├── daily_log.lua
@@ -149,7 +151,6 @@ The entry point `init.lua` loads modules in this exact order:
 
 | Filetype | Linter | Notes |
 |----------|--------|-------|
-| Python | `ruff` | Conda binary with extended rules |
 | JS/TS/Vue | `eslint` | Unix format output |
 | C/C++ | `cppcheck` | Static analysis |
 | Fortran | gfortran/ifort/ifx/mpiifx/nagfor | Configurable compiler (see below) |
@@ -169,14 +170,13 @@ vim.g.fortran_linter_extra_args = {}        -- Additional compiler flags
 | Keymap | Action |
 |--------|--------|
 | `<leader>Ll` | Lint current buffer |
-| `<leader>Lm` | Run ruff only (Python) |
 | `<leader>Lf` | Toggle Fortran compiler |
 | `<leader>LF` | Run Fortran linter (debug verbose) |
 | `<leader>Lw` | Lint entire Fortran workspace |
 | `<leader>LW` | Clear workspace diagnostics |
-| `<leader>Lc` | Check Fortran capitalization |
-| `<leader>LC` | Fix Fortran capitalization (buffer) |
-| `<leader>Lt` | Toggle the capitalization check |
+| `<leader>Lc` | Check Fortran name case (lowercase rule) |
+| `<leader>LC` | Fix Fortran name case (buffer) |
+| `<leader>Lt` | Toggle the case check |
 
 **Fortran commands:**
 
@@ -191,10 +191,19 @@ vim.g.fortran_linter_extra_args = {}        -- Additional compiler flags
 | Server | Language | Installation | Notes |
 |--------|----------|--------------|-------|
 | `lua_ls` | Lua | Conda | Vim API aware, Neovim runtime files |
-| `pylsp` | Python | Mason | Jedi completion; pyflakes/pycodestyle/pylint disabled |
+| `ty` | Python | Mason | Type checking (stricter rule set) + every editor feature: hover, completion, goto, signature help, inlay hints |
+| `ruff` | Python | Mason | Imports and linting (default rules + I, ANN, PYI, PGH003); `ruff format` runs from conform |
+| `basedpyright` | Python | pip (conda) | Only the checks ty and ruff lack; `on_init` strips everything but diagnostics and code actions |
 | `fortls` | Fortran | Conda | Hover signatures, workspace scanning, max 132 cols |
 | `ctags_lsp` | C/C++ | Conda | C header completions for Fortran ISO_C_BINDING |
 | `rust_analyzer` | Rust | rustaceanvim | Clippy on save, inlay hints, proc macros |
+
+**Python mirrors Helix.** ty, ruff and basedpyright carry exactly the settings of
+`~/.config/helix/languages.toml`'s Python section, so both editors report the
+same diagnostics, each from one server. `tests/lsp_server_config_spec.lua`
+fails when the two drift; change both files together. There is no nvim-lint
+linter for Python: the ruff language server lints as you type, and a second
+ruff there repeated every finding.
 
 **LSP keybindings.** Layout matches LazyVim v16. Most are declared in
 `lua/andrew/lsp_keymaps.lua` and bound buffer-locally via `LspAttach` ONLY when
@@ -331,7 +340,7 @@ and LuaSnip before the first paint of every code buffer; both now load on
 `InsertEnter`. `tests/lsp_capabilities_drift_spec.lua` fails if a blink update
 changes the table -- re-copy it when that happens.
 
-**Mason ensure_installed:** prettier, ruff, ty, eslint_d, codelldb, lua-language-server, python-lsp-server, rust-analyzer, ctags-lsp, emmet-ls, prisma-language-server, eslint-lsp
+**Mason ensure_installed:** prettier, ruff, ty, eslint_d, codelldb, lua-language-server, rust-analyzer, ctags-lsp, emmet-ls, prisma-language-server, eslint-lsp
 
 ### Type Checking
 
@@ -397,8 +406,9 @@ Per-language type checking via terminal split (30% height):
 | `<leader>gh` | Hunks | `ghs` stage, `ghu` unstage (the hunk under the cursor), `ghr` reset, `ghS` stage buffer, `ghR` reset buffer, `ghb` blame, `ghB` blame buffer, `ghd` diff, `ght` toggle inline blame |
 | `<leader>c` | Code Actions | `ca` code action |
 | `<leader>c` | Code | `ca` action, `cA` source, `co` organize imports, `cc`/`cC` codelens, `cr`/`cR` rename, `cd` diagnostics, `cf`/`cF` format, `cs`/`cS` Trouble, `cl` info, `cm` Mason |
+| `<leader>j` | JSONL (JSONL buffers and the record preview only) | `jr` toggles the record preview of the record under the cursor; `jR` toggles showing that record in full, and opens the preview in full form when it is closed; in the preview `jr` or `q` closes it, whichever form it shows, and `jR` changes the form of the record it shows |
 | `<leader>d` | Debug | `db` breakpoint, `dc` continue, `do`/`di`/`dO` step, `dt` terminate (no longer shadowed by a diagnostic float) |
-| `<leader>l` | Linting | `ll` lint, `lf` toggle Fortran, `lw` workspace, `lm` ruff |
+| `<leader>l` | Linting | `ll` lint, `lf` toggle Fortran, `lw` workspace |
 | `<leader>a` | Type Check | `ac` dispatch, `aP` Python, `aR` Rust, `aL` Lua, `ag`/`ai` Fortran |
 | `<leader>m` | Make/Build | `mb` build, `md` debug, `mc` clean, `mr` run, `ma` all, `ml` re-run |
 | `<leader>r` | Rust/Refactor | `rr` runnables, `rd` debuggables, `rt` testables, `rm` expand macro, `rn` rename |
@@ -501,8 +511,292 @@ An Obsidian-like note template system for creating structured notes:
 - **Commands:** `:VaultNew`, `:VaultDaily`
 - **Keymaps:** `<leader>v` prefix (see keymap reference)
 - **Templates (20+):** daily_log, weekly_review, task, analysis, meeting, journal, concept, simulation, finding, literature, project_dashboard, area_dashboard, domain_moc, person, asset, changelog, draft, financial_snapshot, methodology, presentation, recurring_task
-- **Query engine:** DSL for searching/filtering vault notes (`query/` subdirectory)
-- **Search exclusions:** `config.search.exclude_dirs` (default `.obsidian`, `Templates`) hides directories from search results only; they stay indexed so wikilinks and linkcheck still work. Distinct from `config.index.skip_dirs`, which drops them from the index. See `vault/search_exclude.lua`.
+- **Search exclusions:** `config.search.exclude_dirs` (default `.obsidian`, `Templates`, `.zennotes`) hides directories from search results only; they stay indexed so wikilinks and linkcheck still work. Distinct from `config.index.skip_dirs`, which drops them from the index. See `vault/search_exclude.lua`.
+- **Picker rows:** every row a vault picker hands to fzf-lua is built by `vault/picker_rows.lua` (pinned by `tests/vault_picker_rows_spec.lua`). Glyphs come only from its tables (`ICONS`, `HEADING_ICONS`, `TASK_ICONS`, `CATEGORY_ICONS`), Plane-15 Nerd Font codepoints written as `\u{...}` escapes and checked against the installed font. Colour is `paint(role, text)`, read live from highlight groups (foreground, bold, italic; no background) and re-read after `ColorScheme`, so rows follow onedark / soft-paper. A file row is `icon [badges] U+2002 dir/file[:line:col:] text`; fzf-lua's `path.entry_to_file` skips everything before U+2002 (its `utils.nbsp`), so `file_edit` and the builtin previewer open these rows unchanged. A row that is not a file is `keyed(key, display)` with `keyed_fzf_opts()`, and actions read `key_of(selected[1])`, never the display text. Align with `columns()` / `pad()` / `truncate()`, which measure display width. NEVER hand-build ANSI escapes in a picker.
+- **Picker speed:** every vault fzf-lua picker shows how long its rows took on fzf's info line, after `matched/total`: `12/340  ·  23 matches in 9 files  ·  14ms` (`vault/picker_speed.lua`, pinned by `tests/vault_picker_speed_spec.lua`). The time runs from the picker function's first statement (`speed.start()`, before any index query or `rg` spawn) to just before `fzf_exec`; fzf's own start-up is not in it. The summary in the middle is optional and never repeats the row count. Live pickers (`fzf_live`) record each rebuild to a temp file the info line `cat`s on every refresh (`speed.live()`). It is on the info line, not in the list or `--header`: a stats row in the list is selectable and reaches the file actions as if it were a file. The command itself is `fzf_look.info_command()`, which the global look uses for the bare counts too. `config.search.show_stats = false` hides the search pickers' summary, not the time.
+  fzf-lua's BUILT-IN pickers the vault opens (`grep`, `live_grep`, `files`) go through `vault/picker_speed_builtin.lua`'s `timed(opts)` (pinned by `tests/vault_picker_speed_builtin_spec.lua`): it sets fzf-lua's `fn_preprocess` / `fn_postprocess` hooks, which run in fzf-lua's headless child around each command, so the time is the `rg` / `fd` run plus fzf-lua's per-row work. The hooks are source strings without upvalues (fzf-lua's rule), with `picker_speed.format_duration` passed in as bytecode: keep that function free of upvalues. `opts` must not carry hooks of its own, and `file_icons = "mini"` disables the record.
+- **Picker key headers:** every vault picker has a two-line header of the keys it really binds (`vault/picker_header.lua`, pinned by `tests/vault_picker_header_spec.lua`). Line 1: what Enter does, the picker's own keys, destructive ones (delete, bulk edits of many notes) last and in the error colour, then an optional note. Line 2: the standard keys (`^s` split, `^v` vsplit, `^t` tab, `M-q` quickfix), `^d/^u preview` when a preview shows, `⇥ select` when `--multi` is on. The hints are read from the `actions` table handed to fzf-lua, so a key cannot be advertised without being bound: a custom action is wrapped as `header.action(fn, "label", { destructive = ... })`, and an unlabelled one raises. `header.apply(opts, { note = ... })` sets fzf-lua's `header` option (replacing fzf-lua's own action header) and raises on a leftover `fzf_opts["--header"]`; for fzf-lua's built-ins pass `{ builtin = "grep" }` so fzf-lua's default keys are listed. Every picker whose Enter navigates also binds `^s` / `^v` / `^t`; pickers that jump inside the current buffer get all four from `vault/picker_jump.lua` (`actions(bufnr, locate)`). The hand-rolled floats (kanban, timeline, calendar, graph) bind their keys and draw the same two lines from ONE table through `ui.float_keys(float, keys)`: line 1 in the window's `winbar`, line 2 in the bottom-border footer, so no hint is a buffer line the cursor can land on. The advanced-search prompt float puts its keys in its footer and the syntax examples in virtual lines under the input (the prompt is four rows tall); the search help float has its closing keys in its footer. The search syntax has one source, `vault/search/syntax.lua`, which the advanced-search header note, the prompt float and the help float are generated from. Destructive keys are marked by colour only; nothing asks for confirmation.
+
+**Plans and design references** for the vault live in `improvements/`:
+`IMPLEMENTATION-ROADMAP.md` (the order of all vault work, from the biggest
+improvement to the smallest; start here), `ROADMAP.md` (the detailed plans
+of items 1–13), `ARCHITECTURE.md` (the architecture review:
+bugs found, shared models, deduplication, the owner's decisions),
+`BASES.md` (the Bases methodology and the layer that reads Obsidian bases
+and, later, ZenNotes databases), `ZENNOTES-QUERIES.md` (how ZenNotes handles
+databases and queries), `OBSIDIAN-DATAVIEW-BASES.md` (Obsidian Dataview
+and Bases, tested, and how they meet ZenNotes), `QUERY-LANDSCAPE.md`
+(Datacore, Obsidian Tasks, core search, the Projects plugin, and the
+vault's own queries), `VAULT-FIT.md` (how each methodology fits the vault's
+code, and bugs F1–F29), `ZED-IDEAS.md` (unplanned
+performance ideas), `PICKER-UI-IDEAS.md` (the plan for the vault's pickers:
+UI ideas taken from other pickers and selection UIs, with mockups, an audit
+of the current pickers, the decisions made about them and the plan, whose
+pictures are in `picker-ui-mockups/`; `PICKER-IMPLEMENTATION-ORDER.md` is
+the order to build its PRDs in, one at a time; its 48 PRDs are under
+`.scratch/picker-NN-*/`, the reports of the investigation that ran the code
+behind them under `.scratch/picker-investigation/` (start with
+`CROSS-REFERENCE.md`, the defects it found), the review of the PRDs under
+`.scratch/picker-review/`, and its key rule is `docs/adr/0004`) and
+`REFERENCES.md` (the outside codebases to
+compare against). Read them when working on the vault or on markdown
+support. The vault's vocabulary is the "Vault" section of `CONTEXT.md`.
+
+### JSONL Viewing (`jsonl/`, `ftplugin/jsonl.lua`)
+
+Viewing JSONL files, and agent session transcripts in particular. It is being
+built PRD by PRD: the vocabulary is `CONTEXT.md` (a **Record** is one line of
+a JSONL file, never a "line", "row" or "entry"), the decisions are
+`docs/adr/0001` to `0003`, and the 24 PRDs are under `.scratch/jsonl-NN-*/`,
+each with its issues once they are written. PRDs 01 to 06 are implemented.
+
+What exists:
+
+- **`ftplugin/jsonl.lua` + `jsonl/init.lua`** - the filetype plugin sets
+  `nowrap` (one record per screen row; `zl` / `zh` scroll sideways) and calls
+  the entry module, `require("andrew.jsonl").attach(buf)`. That binds
+  `<leader>jr` and `<leader>jR` local to the buffer and builds the record
+  source of a raw JSONL buffer: a record's number is its line number in the
+  buffer, its text that buffer line, the count the buffer's line count.
+  `b:undo_ftplugin` unbinds both keys when the filetype changes. The
+  preview binds the same two keys in its own buffer through the module's
+  `bind_record_preview_key` and `bind_full_record_key`, so each key and its
+  description are written once. Opening a JSONL file loads the entry
+  module only; the record preview is required on the first press.
+  The file is coloured by the `json` treesitter parser, registered for
+  `jsonl` in `plugins/treesitter.lua`, which turns it off above 20,000 lines
+  or 1.5 MB; the record preview colours its own lines (below).
+- **`jsonl/record_preview.lua`** - the record preview. `<leader>jr` in a
+  JSONL buffer opens a split to the right of the file showing the record
+  under the cursor, formatted by the formatter below with its
+  `DEFAULT_LIMITS` (long arrays and strings trimmed, with markers); focus
+  stays in the file. It follows the cursor to another record, and the edits
+  to the record, saved or not. Its title is the winbar, e.g.
+  `record 12 of 340 · 3 KB`, then `· trimmed in 14 places`,
+  `· not valid JSON` (the body is then the decoder's message),
+  `· empty line` (a blank record, for which no request is made) or
+  `· formatting failed` (the formatter raised; the body is its error).
+  `<leader>jR` shows the record under the cursor in its full form instead,
+  formatted with no limits, so that nothing is trimmed at any depth, under
+  a title ending in `· full` instead of the places trimmed, e.g.
+  `record 2 of 3 · 3 KB · trimmed in 2 places` becomes
+  `record 2 of 3 · 3 KB · full`; the size is the record's in both forms,
+  and there is no prompt and no size limit. Pressed again, it shows the
+  record trimmed again. With the preview closed it opens it in full form,
+  in one formatting request, never showing the trimmed form on the way;
+  inside the preview it changes the form of the record shown, and focus
+  stays there. A move to another record returns to the trimmed form, as
+  does coming back to a record shown in full; an edit to the record keeps
+  its form. The module has four fields. `toggle(source)` opens or closes
+  the preview for a **record source** (`JsonlRecordSource`: the `buffer`
+  whose cursor chooses the record, `record_number_at_cursor()`, whose nil
+  means none and leaves the preview as it is, and `record(n)` giving
+  `{ text, number, count }`). `toggle_full(source)`, "toggle full", does
+  what `<leader>jR` in the file does above, for any record source. These
+  two are what a caller uses, one for each key.
+  `HIGHLIGHT_OF_TOKEN_KIND` is the one table from each of the formatter's
+  token kinds to the highlight group its spans are drawn in and the
+  standard group that group links to: a colour is changed in its entry and
+  nowhere else. `fold_text()` is the fold text of a closed fold, a field
+  only because the preview window's 'foldtext' reaches it by name
+  (`v:lua`); nothing else calls it. The preview never reads the buffer's
+  lines, so the transcript view can supply records later
+  (PRD 18). Every record is formatted in a worker thread (`vim.uv.new_work`),
+  whatever its size; each request carries a serial number and only the
+  latest one's result is written. A running request cannot be cancelled, so
+  quitting waits for it. Each file has its own preview, showing its record
+  in a form of its own. Its buffer is scratch, unlisted, not modifiable,
+  wiped once closed, and named `<file> [record]`. It closes, whichever form
+  it shows, with `<leader>jr` or `q` inside it, once the file leaves its
+  last window or its buffer is wiped, and before `:q` on the file's last
+  window, so that `:q` quits Neovim. A preview closed by hand is forgotten,
+  and `<leader>jr` or `<leader>jR` opens a new one. Formatted JSON is
+  coloured from the formatter's spans in the colourscheme's colours (the
+  table's groups are links, defined again on every `ColorScheme`), during a
+  redraw and only for the lines it draws, keeping nothing per line; the
+  decoder's message, the formatter's error and a blank record are not
+  coloured. The preview folds by indentation, with a two-space unit and
+  options local to its window, every record appears in either form with
+  every fold open, and a closed fold is drawn as its count of lines at
+  their indent (`+-- 12 lines`) in `Folded`. The fold keys, for the reader,
+  are `KEYMAPS.md`'s **Folding.** paragraph. Pinned by
+  `tests/jsonl_record_preview_spec.lua` (behaviour, and what is drawn on
+  screen) and `tests/jsonl_record_preview_perf_spec.lua` (counts the work
+  each step starts, never times it).
+- **`jsonl/json_formatter.lua`** - PRDs 01 to 03. Two operations:
+  `format(text, limits)` returns the lines of one JSON value, trimmed where it
+  is long, and how many places it trimmed; `spans(line)` classifies one of
+  those lines into spans (start column, end column, kind) for colouring. Also
+  `DEFAULT_LIMITS` and `TOKEN_KINDS`, the closed list of kinds a caller's
+  table of highlight groups is checked against. The record preview calls it.
+  Pinned by `tests/jsonl_json_formatter_spec.lua`.
+
+The header of each of the three specs, "WHAT THIS IS GUARDING", is a
+numbered list of points; an issue adds its point after the last one.
+
+Things to know before touching the formatter or its spec:
+
+- The module uses the Lua standard library ONLY: no `vim`, no `require`. The
+  record preview loads it by path in each worker thread, which has its own
+  Lua state, and once more on the main thread, when the record preview
+  loads, for `spans`. It also never decodes the JSON (that loses key order
+  and rounds large integers). The spec loads it without the `vim` global to
+  pin both.
+- NEVER run the spec with a plain `nvim -l` in a git worktree. The spec finds
+  the module through `stdpath("config")`, so anywhere but `~/.config/nvim` it
+  tests the module of `~/.config/nvim` and passes or fails on that one,
+  whatever the worktree holds. `scripts/run-formatter-spec.sh [checkout]`
+  points `stdpath("config")` at the checkout (default: the one the script is
+  in). It also runs a scratch copy under `/tmp` holding only the module,
+  `tests/spec_helper.lua` and the spec, which is how to see a case fail
+  against a deliberately broken module.
+- `scripts/check-formatter-module.sh [checkout]` runs lua_ls on the module by
+  itself and must print "no problems found". An agent's `lsp` diagnostics on
+  the module only time out; on the spec they show two `undefined-doc-name`
+  warnings (`vim.json.decode.Opts`, `vim.json.encode.Opts`), which is the
+  baseline, not a regression.
+- The spec is near Lua's limit of 200 local variables per function: its main
+  chunk is one function, so every file-level `local` (helper, constant,
+  fixture) uses one up, and past the limit it stops compiling.
+  `scripts/spec-locals-headroom.sh [checkout]` prints how many are left: 68
+  after PRD 03. A fixture or expected value used by one case lives inside
+  that case, related fixtures share one table, and a helper earns a
+  file-level local only when two or more cases call it.
+- The case named "classifying lines leaves the formatter's kinds holding the
+  same five names, ..." (point 66) must stay the LAST case of the spec,
+  directly before `_H.finish()`: it checks that `TOKEN_KINDS` is unchanged
+  after every span case. Add new cases above it.
+
+Things to know before touching the record preview or its specs:
+
+- The preview's filetype is its own, `jsonl-record`, not `json` or `jsonl`,
+  so that nothing this config keys on those attaches to a read-only panel:
+  no language server, linter, formatter or treesitter parser, nor the JSONL
+  filetype plugin (the reasoning of `docs/adr/0002`). A dot would make it two
+  filetypes (`:help 'filetype'`), and an underscore would load it as a
+  `jsonl` plugin (`:help ftplugin-name`).
+- The worker thread has a Lua state of its own (`:help lua-loop-threading`).
+  The function it runs gets everything as arguments: an upvalue is silently
+  nil there. It never raises: an escaping error is only printed
+  (`Luv thread: ...`) and the after-work callback gets no values. What it
+  is given and what it returns are `threadargs` (`:help luv-pseudo-types`),
+  never a table: `queue` raises `thread arg not support type 'table'` for a
+  table argument, and a returned table fails as an escaping error does.
+  Hence the lines come back packed with `vim.mpack`, and the form wanted
+  goes in as one more argument, the boolean `is_wanted_in_full`, never the
+  limits table. The formatter is loaded with `dofile` from beside the
+  module, never through the runtime path, which may be another checkout's.
+  The function picks the formatter's `DEFAULT_LIMITS` or no limits with an
+  `if`: `is_wanted_in_full and nil or DEFAULT_LIMITS` is always
+  `DEFAULT_LIMITS`. `format_into` reads the form off the preview when the
+  request starts and hands that same value to the after-work callback,
+  which ends the title by it, not by the count of places trimmed, so the
+  title names the form the lines were formatted in.
+- The form is `is_shown_record_wanted_in_full`, a field of the preview
+  beside `shown_record`, written in `start_showing_record` only (`open()`
+  builds the preview with it `false`): "full" goes with the record last
+  started showing, never with the preview or the module. Each caller of
+  `start_showing_record` says which form it wants. A cursor move asks for
+  the trimmed form. `toggle_full` asks the record source for the record
+  under the cursor, not the one shown, which differ while a move is not yet
+  followed. The preview's own `<leader>jR`, `change_form_from_its_window`,
+  changes the form of the record shown and asks the source nothing. After a
+  text change, `is_shown_in_full` keeps the full form only for the record
+  of the same number, so a record renumbered by an edit above it returns
+  trimmed.
+- The closes sent while a window or buffer is torn down (`BufWinLeave`,
+  `BufWipeout`) are deferred with `vim.schedule` (`:help textlock`);
+  `QuitPre`'s close runs at once, or `:q` would leave the preview as the
+  last window.
+- The two specs share `tests/jsonl_record_preview_fixtures.lua` (not a
+  spec; the helpers named below are its fields, `_J` in the specs). Its
+  bootstrap puts the checkout it lives in first on the runtime path and
+  `package.path`, so these specs test their own checkout, unlike the
+  formatter's, also when run plainly as
+  `nvim --headless -u NONE -l tests/jsonl_record_preview_spec.lua`.
+  `open_jsonl_file` wipes every buffer and closes the previous preview by
+  hand; the cases share one editor and rely on that.
+- Records slow to format, for a case that acts while a request is still
+  running. Slow in full form only, since the formatter skips the hidden
+  items of a long array and its trimmed form is quick: two arrays,
+  `_J.record_slow_to_format_in_full_form_only()` and, for the child Neovim
+  cases, the main spec's
+  `record_of_3_9_megabytes_long_to_prepare_in_full_form()` (each builder's
+  comment gives its size and line counts). Use one where the trimmed form
+  must arrive while the full form is still being prepared. Slow in both
+  forms: the main spec's `record_of_several_megabytes()`, an object, which
+  the formatter never trims, so its two forms are the same lines. A wait
+  for one form of a record whose forms are the same passes at once, before
+  the press has done anything: take the two forms from the main spec's
+  `differing_forms_of` or `forms_of_the_fixture_record()`, which assert
+  that they differ.
+- Script mode (`nvim -l`) sends no `CursorMoved` / `CursorMovedI` after a
+  motion and no `TextChanged*` after an edit (`:help CursorMoved`: "Not
+  always triggered ... while executing commands in a script file"), and
+  nothing redraws by itself, not even inside `vim.wait`. A case fires them
+  itself: `move_in_the_file` sends `CursorMoved`, the main spec's
+  `edit_in_the_file` sends `TextChanged`. Without them the preview stays on
+  its record.
+- `:redraw` does draw in script mode (`:help :redraw`): it runs the redraw
+  hook (`on_win`, then `on_range` for each line drawn), and the screen grid
+  keeps what it drew, so `_J.coloured_text_on_screen` reads the colours off
+  the screen (`:help nvim__inspect_cell()`); the hook's `ephemeral` marks
+  are gone once the redraw ends. Run a `:redraw` after every change before
+  reading; `:redraw!` draws every window. The limits found: the first
+  `nvim__inspect_cell()` of a session starts the highlight state it reads
+  ("this will not return hlstate first time"), and the readings after it,
+  up to the next `:redraw`, give wrong colours (the limit first noted as
+  "the first redraw"); the fixtures' bootstrap makes that first call, so
+  every reading after a `:redraw` is right. And print nothing between the
+  `:redraw` and the reading (the fixtures' rule): a print was seen drawn on
+  the same screen when the PRD was broken down, though a later probe could
+  not repeat it. The main spec's `coloured_in_the_first_redraw_of` reads
+  the first redraw that draws a record.
+- Scheduled and after-work callbacks run only inside `vim.wait`. Wait on a
+  condition with `RESULT_LIMIT_MS`, never for a fixed time, and drain with
+  `run_scheduled_callbacks()` (it skips `vim.defer_fn`) before asserting
+  that a preview stayed open or closed. Errors from fed mappings,
+  autocommands and scheduled callbacks land in `v:errmsg` unraised: assert
+  that it is empty.
+- An error in the redraw hook does not reach the caller of `:redraw`, and is
+  not in `v:errmsg` after the scheduled callbacks ran: it is reported, to
+  `v:errmsg` and `:messages`, only once the event loop next polls for
+  events, which a timer firing ensures. Assert after the main spec's
+  `assert_redraws_raised_nothing_or_printed()`, which waits for one.
+- Colouring belongs to the module, not to a preview: one redraw hook
+  (`:help nvim_set_decoration_provider()`, on an anonymous namespace) and
+  one `ColorScheme` autocommand, registered when the module loads. No API
+  removes a decoration provider, so each load of a copied preview (the
+  stand-in formatter cases) adds one for good. `on_win` returns `false`,
+  never nil, to skip a window; `on_range` sets `ephemeral` marks only. The
+  hook calls `json_formatter.spans` through the loaded table at every call,
+  never through a local captured at load: the perf spec counts by wrapping
+  that field. The main thread loads the formatter as the worker thread does,
+  inside `pcall`; when that fails no hook is registered and the preview works
+  uncoloured. `show_lines` marks a buffer as showing formatted JSON in the
+  same call that writes its lines, so the first redraw that draws them is
+  right: never defer it. A token kind added to the formatter needs an entry
+  in `HIGHLIGHT_OF_TOKEN_KIND`, or the main spec fails. The specs write the
+  groups and their links out on purpose, to catch a changed table.
+- Folding: the fold options are the window's local values
+  (`vim.wo[window][0]`), set in `open()`; the buffer's 'shiftwidth' (2) is
+  written after the filetype, so no `FileType` handler replaces it; and
+  'foldlevel' is written again with every record in `show_lines`, which is
+  what opens every fold. The window takes the preview's buffer while its
+  global 'foldmethod' is "manual", so no fold expression is ever evaluated
+  in it. Errors in 'foldtext' are ignored (`:help fold-foldtext`), so a
+  broken `fold_text()` shows only in the specs' fold text cases.
+- The preview's window takes the file window's GLOBAL option values, so a
+  case that sets `vim.wo[w][0]` on the file's window passes for the wrong
+  reason; in a JSONL window `vim.o.wrap` reads the ftplugin's local value,
+  so use `vim.go.wrap`. Find the preview's window with `window_added_by`,
+  not by its place in `winlayout()`.
+- Case order: the perf spec's module-loading cases stay first (a loaded
+  module stays loaded), and the main spec's cases that put an unedited copy
+  of the record preview beside a stand-in formatter stay last. The main
+  spec's main chunk is one function too, so the 200-locals rule above
+  applies (`scripts/spec-locals-headroom.sh` measures the formatter spec
+  only).
 
 ## Code Style Guidelines
 
@@ -724,12 +1018,11 @@ conform.setup({
 })
 
 -- Good: Use abstractions for external tools
--- lua/andrew/plugins/linting.lua
-local lint = require("lint")
-local conda_ruff = vim.fn.expand("$HOME/miniconda3/bin/ruff")
+-- lua/andrew/plugins/formatting/conform.lua
+local conda_fprettify = vim.fn.expand("$HOME/miniconda3/bin/fprettify")
 
-if vim.fn.executable(conda_ruff) == 1 then
-  lint.linters.ruff.cmd = conda_ruff
+if vim.fn.executable(conda_fprettify) == 1 then
+  conform.formatters.fprettify = { command = conda_fprettify }
 end
 ```
 
@@ -1017,7 +1310,7 @@ require("andrew.plugins.lsp.mason")
 Use `vim.fn.expand()` for path resolution:
 
 ```lua
-local conda_ruff = vim.fn.expand("$HOME/miniconda3/bin/ruff")
+local conda_fprettify = vim.fn.expand("$HOME/miniconda3/bin/fprettify")
 ```
 
 ### Error Handling
@@ -1031,14 +1324,14 @@ local conda_ruff = vim.fn.expand("$HOME/miniconda3/bin/ruff")
 Check if tools exist before using them:
 
 ```lua
-if vim.fn.executable(conda_ruff) == 1 then
-  lint.linters.ruff.cmd = conda_ruff
+if vim.fn.executable(conda_fprettify) == 1 then
+  conform.formatters.fprettify = { command = conda_fprettify }
 end
 ```
 
 ### Filetype-Specific Notes
 
-- **Python**: Uses `ruff` for linting, `ruff_format` for formatting, `pylsp` for LSP (Jedi completion), `ty` for type checking
+- **Python**: `ty` for type checking and editor features, `ruff` (LSP) for imports and linting, `ruff_format` for formatting, `basedpyright` only for the checks the other two lack (see LSP above)
 - **Rust**: Uses `rust_analyzer` via rustaceanvim with `clippy` on save, `rustfmt` for formatting, CodeLLDB for debugging
 - **Lua**: Uses `lua_ls` from conda, `stylua` for formatting
 - **Fortran**: Uses `fortls` from conda, `fprettify` for formatting, multi-compiler linting (gfortran/ifort/ifx/mpiifx/nagfor), the in-process `fortran-extras` LSP server for MPI/OpenMP hover, signature help and completion, CodeLLDB for debugging
@@ -1091,13 +1384,21 @@ recoloured in `picker.on_show` (snacks' `SnacksPickerBoxTitle` group never
 reaches the window), and the match counter is `nocombine` so the bold of the
 typed query does not spread to it.
 
+**So do the lazygit float and the which-key panel.** Both take their
+background, border and title from the `SnacksPicker*` groups `snacks_look.lua`
+defines: lazygit through `styles.lazygit` (rounded border, centred title) and
+its `theme` in `lua/andrew/plugins/snacks.lua`, which-key by linking
+`WhichKeyNormal` / `WhichKeyBorder` / `WhichKeyTitle` to them in
+`lua/andrew/plugins/which-key.lua` (re-applied on `ColorScheme`), its title
+centred.
+
 **Inside tmux, snacks.image learns the terminal's name from tmux**
 (`lua/andrew/utils/snacks_tmux_terminal.lua`, set up from the snacks spec's
 `config` before `setup()`, pinned by `tests/snacks_tmux_terminal_spec.lua`).
 Upstream sends XTVERSION to the outer terminal through tmux passthrough, and
-tmux reads Kitty's answer (`ESC P > | kitty(0.49.2) ESC \`) as key input: the
+tmux reads Kitty's answer (`ESC P > | kitty(0.51.1) ESC \`) as key input: the
 closing `ESC \` is `M-\`, which `~/.config/tmux/tmux.conf` binds to
-`split-window -h`, and `>|kitty(0.49.2)` is typed into Neovim. The first
+`split-window -h`, and `>|kitty(0.51.1)` is typed into Neovim. The first
 markdown buffer of a session split the pane and put that text in whatever had
 focus. The name now comes from `tmux display-message -p '#{client_termtype}'`
 and nothing is asked.
@@ -1521,7 +1822,8 @@ back, delete `plugins/md-render.lua`, the `md-render` entry in the switch, and
     what a yank from the view gets (`:MdRenderMath yank`).
   - Seen only in a headless Kitty: the screenshots that checked this came
     from Kitty 0.49.2's own terminal core and font renderer driven without a
-    window, not from the real screen.
+    window, not from the real screen. Kitty is now 0.51.1; they have not been
+    taken again on it.
 - `:MdRender` (float, `tab`, `split`, `toggle`, `demo`) does not depend on the
   backend, but float and `tab` must be run from the source buffer. Its images
   and diagrams need the Kitty graphics protocol, and inside tmux
@@ -1542,12 +1844,12 @@ back, delete `plugins/md-render.lua`, the `md-render` entry in the switch, and
   upstream's `make_entry.git_hunk` handles that header.
 
 **Mason-installed tools** (installed by `:MasonToolsInstall`, not automatically):
-prettier, ruff, ty, eslint_d, codelldb, lua-language-server, python-lsp-server, rust-analyzer, ctags-lsp, emmet-ls, prisma-language-server, eslint-lsp
+prettier, ruff, ty, eslint_d, codelldb, lua-language-server, rust-analyzer, ctags-lsp, emmet-ls, prisma-language-server, eslint-lsp
 
 **Tool path resolution:**
-- LSP servers: `$HOME/miniconda3/bin/` (lua_ls, fortls, ctags-lsp)
+- LSP servers: `$HOME/miniconda3/bin/` (lua_ls, fortls, ctags-lsp, basedpyright)
 - Formatters: `$CONDA_PREFIX/bin/` (prettier, fprettify, ruff)
-- Linters: `$HOME/miniconda3/bin/` (ruff, eslint)
+- Linters: `$HOME/miniconda3/bin/` (eslint)
 
 ## Known Deprecations in This Config
 

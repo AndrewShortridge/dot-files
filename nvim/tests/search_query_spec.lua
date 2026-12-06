@@ -957,12 +957,6 @@ test("filter_utils: get_entry_timestamp fast paths and fallbacks", function()
   assert_nil(filter_utils.get_entry_timestamp({}, "day"))
 end)
 
-test("filter_utils: filter_cache_key sorts keys deterministically", function()
-  assert_eq(filter_utils.filter_cache_key({ b = 2, a = 1 }), "a=1|b=2")
-  assert_eq(filter_utils.filter_cache_key({}), "")
-  assert_eq(filter_utils.filter_cache_key(nil), "")
-end)
-
 test("filter_utils: is_cache_gen_valid", function()
   assert_true(filter_utils.is_cache_gen_valid({ gen = 5 }, 5))
   assert_false(filter_utils.is_cache_gen_valid({ gen = 4 }, 5))
@@ -977,21 +971,6 @@ test("filter_utils: build_row_index keys entries by row", function()
   assert_eq(idx[0], a)
   assert_eq(idx[3], b)
   assert_nil(idx[1])
-end)
-
-test("filter_utils: passes_task_filter predicates", function()
-  assert_false(filter_utils.passes_task_filter({ priority = "5" }, { priority_max = 3 }))
-  assert_true(filter_utils.passes_task_filter({ priority = "2" }, { priority_max = 3 }))
-  assert_true(filter_utils.passes_task_filter({ priority = "5" }, nil), "nil opts passes")
-  assert_true(filter_utils.passes_task_filter(
-    { text_lower = "wash the car" }, { text_pattern = "CAR" }), "case-insensitive text")
-  assert_false(filter_utils.passes_task_filter(
-    { text_lower = "wash the car" }, { text_pattern = "boat" }))
-  assert_false(filter_utils.passes_task_filter(
-    { due = "2026-06-15" }, { due_before = "2026-06-10" }))
-  assert_true(filter_utils.passes_task_filter(
-    { due = "2026-06-15" }, { due_before = "2026-06-20" }))
-  assert_false(filter_utils.passes_task_filter({}, { due_before = "2026-06-10" }), "no due fails due_before")
 end)
 
 -- ============================================================================

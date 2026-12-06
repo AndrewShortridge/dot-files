@@ -15,7 +15,6 @@ return {
   -- filetypes (markdown, text, ...) never drag nvim-lint in and avoid a no-op
   -- try_lint autocmd firing on every buffer event.
   ft = {
-    "python",
     "javascript", "typescript", "javascriptreact", "typescriptreact", "vue",
     "c", "cpp",
     "fortran", "fortran_free", "fortran_fixed",
@@ -152,6 +151,13 @@ return {
         -- .f90 itself rather than the included headers, so it still carries
         -- signal.
         --
+        -- -Wconversion-extra and -Wrealloc-lhs are Helix's
+        -- (~/.config/helix/languages.toml, [language-server.fortran-compiler]):
+        -- a kindless `0.5` or an integer in REAL(8) arithmetic, and an
+        -- allocatable assigned without bounds (`a = b`, CP2K / ECMWF rule L8).
+        -- -Wno-conversion does not silence the first: it is a separate option
+        -- (checked, gfortran 14). +476 and +2 hits on the test-fortran corpus.
+        --
         -- Measured over the 86-file corpus with these flags added:
         --   errors                     134 -> 52
         --   warnings                14772 -> 402
@@ -165,6 +171,8 @@ return {
           "-Wno-unused-parameter",
           "-Wno-conversion",
           "-Wno-integer-division",
+          "-Wconversion-extra",
+          "-Wrealloc-lhs",
           "-fopenmp",
           "-fsyntax-only",
           "-fdiagnostics-plain-output",
@@ -503,19 +511,6 @@ return {
     end
 
     -- =============================================================================
-    -- Ruff Configuration (Python Linter)
-    -- =============================================================================
-    -- Configure Ruff linter with conda path and extended rule selection
-
-    -- Pin ruff to miniconda3 binary for consistent behavior
-    if lint.linters.ruff then
-      local conda_ruff = vim.fn.expand("$HOME/miniconda3/bin/ruff")
-      if vim.fn.executable(conda_ruff) == 1 then
-        lint.linters.ruff.cmd = conda_ruff
-      end
-    end
-
-    -- =============================================================================
     -- ESLint Configuration
     -- =============================================================================
     -- Configure eslint arguments for consistent output format
@@ -534,8 +529,8 @@ return {
     -- Maps file types to their appropriate linters
 
     lint.linters_by_ft = {
-      -- Python: Use ruff for linting
-      python = { "ruff" },
+      -- No Python: the ruff language server lints it as you type
+      -- (lsp/lspconfig.lua). A second ruff here repeated every finding.
 
       -- JavaScript/TypeScript: Use eslint from conda environment
       javascript = { "eslint" },
@@ -662,7 +657,7 @@ return {
         return
       end
 
-      -- House capitalization rule (andrew.fortran.case) runs alongside the
+      -- House lowercase name rule (andrew.fortran.case) runs alongside the
       -- compiler, not instead of it. It publishes into its own diagnostic
       -- namespace, so the two sets coexist and :FortranCaseClear removes only
       -- the style findings.
@@ -731,21 +726,6 @@ return {
         end,
       })
     end, { desc = "Lint: run linters for current buffer" })
-
-    -- Run ruff specifically for Python files
-    keymap.set("n", "<leader>Lm", function()
-      -- Guard the filetype: ruff is a PYTHON linter, but nvim-lint runs whatever
-      -- it is handed. Without this it happily parsed e.g. a Fortran buffer as
-      -- Python and published a screenful of bogus parse errors.
-      if vim.bo.filetype ~= "python" then
-        vim.notify(
-          "Lint: ruff only applies to Python buffers (this is " .. vim.bo.filetype .. ")",
-          vim.log.levels.WARN
-        )
-        return
-      end
-      try_lint_available("ruff", true)
-    end, { desc = "Lint: run ruff (Python)" })
 
     -- Toggle Fortran linter between available compilers
     keymap.set("n", "<leader>Lf", function()
@@ -820,12 +800,12 @@ return {
 
     -- Lint entire Fortran workspace (all files in code/ directory)
     keymap.set("n", "<leader>Lw", function()
-      -- Capitalization rule across the project. quickfix is left to the
+      -- Lowercase name rule across the project. quickfix is left to the
       -- compiler pass below, which is about to claim the list.
       require("andrew.fortran.case").check_workspace(function(count, files)
         if count > 0 then
           vim.notify(
-            string.format("Fortran case: %d name(s) to capitalize in %d file(s)", count, files),
+            string.format("Fortran case: %d name(s) to lowercase in %d file(s)", count, files),
             vim.log.levels.WARN
           )
         end
@@ -1009,11 +989,13 @@ return {
     end, { desc = "Lint: Clear workspace diagnostics" })
 
     -- =============================================================================
-    -- Fortran Capitalization Rule
+    -- Fortran Case Rule
     -- =============================================================================
-    -- House style: intrinsics and project-defined procedures are written in
-    -- full capitals. Implemented in andrew.fortran.case, which owns its own
-    -- diagnostic namespace; these are the Lint-group front doors for it.
+    -- House style: lowercase. fortitude (S233, MOD021) checks keywords,
+    -- literals and relational operators; andrew.fortran.case checks the rest
+    -- -- intrinsics, project procedures, unit names, `.and.`-style operators --
+    -- and owns its own diagnostic namespace; these are the Lint-group front
+    -- doors for it.
     -- The workspace FIX is deliberately command-only (:FortranCaseFix
     -- workspace) -- it rewrites every file in the project, and files that are
     -- not open in a buffer get no undo history.
@@ -1022,19 +1004,19 @@ return {
       require("andrew.fortran.case").check(0, function(count)
         vim.notify(count == 0
           and "Fortran case: clean"
-          or string.format("Fortran case: %d name(s) to capitalize", count))
+          or string.format("Fortran case: %d name(s) to lowercase", count))
       end)
-    end, { desc = "Lint: Check Fortran capitalization" })
+    end, { desc = "Lint: Check Fortran name case" })
 
     keymap.set("n", "<leader>LC", function()
       require("andrew.fortran.case").fix(0, function(count)
-        vim.notify(string.format("Fortran case: capitalized %d name(s)", count))
+        vim.notify(string.format("Fortran case: lowercased %d name(s)", count))
       end)
-    end, { desc = "Lint: Fix Fortran capitalization (buffer)" })
+    end, { desc = "Lint: Fix Fortran name case (buffer)" })
 
     keymap.set("n", "<leader>Lt", function()
       vim.cmd("FortranCaseToggle")
-    end, { desc = "Lint: Toggle Fortran capitalization check" })
+    end, { desc = "Lint: Toggle Fortran case check" })
 
     -- =============================================================================
     -- ftnchek: cross-file argument and COMMON-layout checking

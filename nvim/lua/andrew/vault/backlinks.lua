@@ -7,6 +7,9 @@ local string_intern = require("andrew.vault.string_intern")
 local file_cache = require("andrew.vault.file_cache")
 local notify = require("andrew.vault.notify")
 local pat = require("andrew.vault.patterns")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
 
 local _lowercase_pool = string_intern.new(5000)
 
@@ -96,26 +99,48 @@ local function batch_read_inlink_sources(inlinks, idx)
   return file_lines_cache
 end
 
---- Build grep-like results from cached file lines for a set of inlinks.
+--- Build picker rows from cached file lines for a set of inlinks: one row per
+--- linking line, opening the source note at that line.
 ---@param inlinks table[] array of inlink entries from vault index
 ---@param idx VaultIndex
 ---@param file_lines_cache table<string, string[]>
 ---@param target_name string
 ---@param heading_filter string|nil
----@return string[] results in "rel_path:lnum:text" format
+---@return string[] rows picker_rows.file_row rows (vault-relative paths)
+---@return integer note_count notes with at least one row
 local function collect_backlink_results(inlinks, idx, file_lines_cache, target_name, heading_filter)
   local results = {}
+  local note_count = 0
   for _, inlink in ipairs(inlinks) do
     local source_rel = inlink.path .. ".md"
     local source_entry = idx:get_entry(source_rel)
     if source_entry and file_lines_cache[source_entry.abs_path] then
       local hits = find_link_lines_from_cache(file_lines_cache[source_entry.abs_path], target_name, heading_filter)
+      if #hits > 0 then
+        note_count = note_count + 1
+      end
       for _, hit in ipairs(hits) do
-        results[#results + 1] = source_rel .. ":" .. hit.lnum .. ":" .. hit.text
+        results[#results + 1] = rows.file_row({
+          icon = rows.ICONS.backlink,
+          path = source_rel,
+          line = hit.lnum,
+          text = vim.trim(hit.text),
+        })
       end
     end
   end
-  return results
+  return results, note_count
+end
+
+--- fzf options of a backlinks picker: `:` splits `icon path:line:col: text`,
+--- so matching runs on the linking line only.
+local BACKLINK_FZF_OPTS = { ["--delimiter"] = ":", ["--nth"] = "4.." }
+
+--- Info-line summary of a backlinks picker: how many notes its rows come from.
+---@param note_count integer
+---@return string
+local function notes_summary(note_count)
+  return "in " .. note_count .. (note_count == 1 and " note" or " notes")
 end
 
 local function nearest_heading_above_cursor()
@@ -131,6 +156,7 @@ local function nearest_heading_above_cursor()
 end
 
 function M.backlinks()
+  local started = speed.start()
   local name = engine.current_note_name()
   if not name then
     notify.no_filename()
@@ -147,7 +173,7 @@ function M.backlinks()
     end
 
     local file_lines_cache = batch_read_inlink_sources(inlinks, idx)
-    local results = collect_backlink_results(inlinks, idx, file_lines_cache, name, nil)
+    local results, note_count = collect_backlink_results(inlinks, idx, file_lines_cache, name, nil)
 
     if #results == 0 then
       -- Inlinks exist but couldn't find the actual lines (edge case)
@@ -156,22 +182,27 @@ function M.backlinks()
         file_list[#file_list + 1] = inlink.path .. ".md"
       end
       table.sort(file_list)
-      require("fzf-lua").fzf_exec(file_list, engine.vault_fzf_opts(
+      local file_rows = {}
+      for _, source_rel in ipairs(file_list) do
+        file_rows[#file_rows + 1] = rows.file_row({ icon = rows.ICONS.backlink, path = source_rel })
+      end
+      require("fzf-lua").fzf_exec(file_rows, header.apply(engine.vault_fzf_opts(
         "Backlinks to " .. name, {
+          fzf_opts = speed.fzf_opts(speed.since(started)),
           previewer = "builtin",
           actions = engine.vault_fzf_actions(),
         }
-      ))
+      )))
       return
     end
 
-    require("fzf-lua").fzf_exec(results, engine.vault_fzf_opts(
+    require("fzf-lua").fzf_exec(results, header.apply(engine.vault_fzf_opts(
       "Backlinks to " .. name, {
-        fzf_opts = { ["--delimiter"] = ":", ["--nth"] = "3.." },
+        fzf_opts = speed.fzf_opts(speed.since(started), notes_summary(note_count), BACKLINK_FZF_OPTS),
         previewer = "builtin",
         actions = engine.vault_fzf_actions(),
       }
-    ))
+    )))
     return
   end
 
@@ -180,6 +211,7 @@ function M.backlinks()
 end
 
 function M.heading_backlinks()
+  local started = speed.start()
   local name = engine.current_note_name()
   if not name then
     notify.no_filename()
@@ -203,20 +235,20 @@ function M.heading_backlinks()
     end
 
     local file_lines_cache = batch_read_inlink_sources(inlinks, idx)
-    local results = collect_backlink_results(inlinks, idx, file_lines_cache, name, heading)
+    local results, note_count = collect_backlink_results(inlinks, idx, file_lines_cache, name, heading)
 
     if #results == 0 then
       notify.info("no heading backlinks found for " .. name .. "#" .. heading)
       return
     end
 
-    require("fzf-lua").fzf_exec(results, engine.vault_fzf_opts(
+    require("fzf-lua").fzf_exec(results, header.apply(engine.vault_fzf_opts(
       "Heading backlinks to " .. name .. "#" .. heading, {
-        fzf_opts = { ["--delimiter"] = ":", ["--nth"] = "3.." },
+        fzf_opts = speed.fzf_opts(speed.since(started), notes_summary(note_count), BACKLINK_FZF_OPTS),
         previewer = "builtin",
         actions = engine.vault_fzf_actions(),
       }
-    ))
+    )))
     return
   end
 
@@ -224,10 +256,24 @@ function M.heading_backlinks()
   notify.index_not_ready()
 end
 
+--- Glyph and role of a forward link's target kind.
+---@param kind "note"|"attachment"|"image"|"missing"
+---@return string glyph
+---@return string role
+local function forward_target_badge(kind)
+  if kind == "missing" then
+    return rows.ICONS.missing, "link_broken"
+  end
+  return rows.ICONS[kind], "icon"
+end
+
 function M.forwardlinks()
+  local started = speed.start()
   local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
   local seen = {}
+  ---@type { path: string, kind: "note"|"attachment"|"image"|"missing", line_text: string }[]
   local links = {}
+  local embed_images = require("andrew.vault.embed_images")
 
   for _, line in ipairs(lines) do
     for link in line:gmatch(pat.LINK_TARGETS_SIMPLE) do
@@ -236,16 +282,25 @@ function M.forwardlinks()
       if trimmed ~= "" and not seen[trimmed] then
         seen[trimmed] = true
         local path = wikilinks.resolve_link(trimmed)
+        local target_path ---@type string
+        local kind ---@type "note"|"attachment"|"image"|"missing"
         if path then
-          local rel = path:sub(#engine.vault_path + 2)
-          links[#links + 1] = rel
-        elseif require("andrew.vault.embed_images").is_image_embed(trimmed) then
+          target_path = path:sub(#engine.vault_path + 2)
+          if target_path:match("%.md$") then
+            kind = "note"
+          elseif embed_images.is_image_embed(target_path) then
+            kind = "image"
+          else
+            kind = "attachment"
+          end
+        elseif embed_images.is_image_embed(trimmed) then
           -- ![[diagram.png]] is an attachment embed, not a note link: listing
           -- it as "diagram.png.md" invented a note that does not exist.
-          links[#links + 1] = trimmed
+          target_path, kind = trimmed, "image"
         else
-          links[#links + 1] = trimmed .. ".md"
+          target_path, kind = trimmed .. ".md", "missing"
         end
+        links[#links + 1] = { path = target_path, kind = kind, line_text = vim.trim(line) }
       end
     end
   end
@@ -255,12 +310,24 @@ function M.forwardlinks()
     return
   end
 
-  table.sort(links)
+  table.sort(links, function(a, b) return a.path < b.path end)
 
-  require("fzf-lua").fzf_exec(links, engine.vault_fzf_opts("Forward links", {
+  local link_rows = {}
+  for _, target in ipairs(links) do
+    local glyph, role = forward_target_badge(target.kind)
+    link_rows[#link_rows + 1] = rows.file_row({
+      icon = rows.ICONS.forwardlink,
+      badges = { rows.paint(role, glyph) },
+      path = target.path,
+      text = target.line_text,
+    })
+  end
+
+  require("fzf-lua").fzf_exec(link_rows, header.apply(engine.vault_fzf_opts("Forward links", {
+    fzf_opts = speed.fzf_opts(speed.since(started)),
     previewer = "builtin",
     actions = engine.vault_fzf_actions(),
-  }))
+  })))
 end
 
 --- Called by event_dispatch.lua on FileType markdown.

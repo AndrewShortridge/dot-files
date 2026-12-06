@@ -4,6 +4,9 @@
 local M = {}
 
 local notify = require("andrew.vault.notify")
+local header = require("andrew.vault.picker_header")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
 
 local _store = nil
 
@@ -69,32 +72,49 @@ end
 ---@param default_state fun(): GraphFilterState
 ---@param on_apply fun() callback after loading a preset
 function M.open_preset_picker(state_ref, default_state, on_apply)
+  local started = speed.start()
   local names = M.list_presets()
   if #names == 0 then
     notify.info("no saved presets")
     return
   end
 
+  -- Rows keyed by their index in `names`.
+  local entries = {} ---@type string[]
+  for index, name in ipairs(names) do
+    entries[index] = rows.keyed(index, rows.paint("icon", rows.ICONS.preset) .. " " .. name)
+  end
+
+  --- The preset name a picker row stands for.
+  ---@param selected string[]|nil
+  ---@return string|nil
+  local function selected_name(selected)
+    return names[tonumber(rows.key_of(selected and selected[1]))]
+  end
+
   local fzf = require("fzf-lua")
-  fzf.fzf_exec(names, require("andrew.utils.fzf_look").titled("Load preset", {
+  fzf.fzf_exec(entries, header.apply(require("andrew.utils.fzf_look").titled("Load preset", {
+    fzf_opts = speed.fzf_opts(speed.since(started), nil, rows.keyed_fzf_opts()),
     actions = {
-      ["default"] = function(selected)
-        if selected and selected[1] then
-          local loaded = M.load_preset(selected[1], default_state())
+      ["default"] = header.action(function(selected)
+        local name = selected_name(selected)
+        if name then
+          local loaded = M.load_preset(name, default_state())
           if loaded then
             state_ref.state = loaded
             on_apply()
           end
         end
-      end,
-      ["ctrl-x"] = function(selected)
-        if selected and selected[1] then
-          M.delete_preset(selected[1])
-          notify.info("deleted preset '" .. selected[1] .. "'")
+      end, "load"),
+      ["ctrl-x"] = header.action(function(selected)
+        local name = selected_name(selected)
+        if name then
+          M.delete_preset(name)
+          notify.info("deleted preset '" .. name .. "'")
         end
-      end,
+      end, "delete", { destructive = true }),
     },
-  }))
+  })))
 end
 
 --- Save a preset with user-provided name.

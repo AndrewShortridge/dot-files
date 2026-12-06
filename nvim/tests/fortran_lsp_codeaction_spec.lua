@@ -386,10 +386,18 @@ test("neither MPI action is offered in an mpi_f08 buffer", function()
 
   -- Even when the client forwards a stale diagnostic from before the `use`
   -- line was added, the offer must not come back.
-  local stale = D.analyse(F08, { openmp = true, binding = "mpi" })
-  assert_true(#stale > 0, "the fixture would report under the mpi binding: ")
+  local stale = D.analyse(F08, { openmp = true, binding = "mpif.h" })
+  assert_true(#stale > 0, "the fixture would report under the F77 binding: ")
   local again = actions_for(F08, 5, stale)
   assert_nil(by_title(again, CA.TITLE_IERROR), "a stale diagnostic does not resurrect it: ")
+end)
+
+test("no ierror fix under `use mpi`: the compiler owns that report", function()
+  local lines = vim.deepcopy(F08)
+  lines[2] = "  use mpi"
+  assert_nil(by_title(actions_for(lines, 5, nil), CA.TITLE_IERROR), "nothing is published to fix: ")
+  local stale = D.analyse(lines, { openmp = true, binding = "mpif.h" })
+  assert_nil(by_title(actions_for(lines, 5, stale), CA.TITLE_IERROR), "a forwarded diagnostic does not bring it: ")
 end)
 
 test("`use :: mpi` spellings still suppress the include quickfix", function()

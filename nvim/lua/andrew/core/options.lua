@@ -29,6 +29,16 @@ vim.o.shiftwidth = 2  -- Number of spaces used for indentation
 vim.o.expandtab = true  -- Convert tabs to spaces
 vim.o.autoindent = true  -- Copy indentation from current line when starting new line
 
+-- The runtime's "recommended style" ftplugins set 4 spaces for these
+-- filetypes (PEP 8, rustfmt, ...), overriding the 2 above. Turned off so they
+-- keep 2 like every other filetype; the formatters' user configs say the same
+-- (~/.config/ruff/ruff.toml, ~/.config/rustfmt/rustfmt.toml), and a project's
+-- .editorconfig still wins. Tab-indented styles (go, gdscript, hare) are left
+-- on.
+for _, ft in ipairs({ "python", "rust", "zig", "swift", "falcon", "markdown" }) do
+  vim.g[ft .. "_recommended_style"] = 0
+end
+
 -- =============================================================================
 -- Text Wrapping
 -- =============================================================================

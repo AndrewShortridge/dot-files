@@ -2,7 +2,7 @@
 ---
 --- Takes flat result entries (rel_paths or ripgrep lines) and the vault index,
 --- groups them by a specified field, and returns an ordered list with
---- ANSI-formatted group header lines interleaved.
+--- group header lines interleaved (glyph and colour from picker_rows).
 
 local M = {}
 
@@ -10,11 +10,33 @@ local filter_utils = require("andrew.vault.filter_utils")
 local link_utils = require("andrew.vault.link_utils")
 local search_filter = require("andrew.vault.search_filter")
 
-local ANSI = require("andrew.vault.ansi")
+local rows = require("andrew.vault.picker_rows")
 
 --- Sentinel prefix for group header lines.
 --- Used to identify and skip headers in fzf actions.
 M.HEADER_PREFIX = "\x01\x01"
+
+--- Group header glyph by grouping mode; any other mode (a frontmatter field)
+--- gets `rows.ICONS.preset`.
+---@type table<string, string>
+local GROUP_ICONS = {
+  folder = rows.ICONS.folder,
+  type = rows.ICONS.template,
+  tag = rows.ICONS.tag,
+  date = rows.ICONS.day,
+  month = rows.ICONS.month,
+  created = rows.ICONS.day,
+  status = rows.ICONS.preset,
+}
+
+--- A non-file row (group header): `HEADER_PREFIX`, the glyph, then
+--- `body`, which the caller paints. is_header() recognises it.
+---@param icon string glyph from picker_rows
+---@param body string painted text
+---@return string
+function M.header_row(icon, body)
+  return M.HEADER_PREFIX .. rows.paint("icon", icon) .. " " .. body
+end
 
 --- Supported grouping modes.
 M.MODES = {
@@ -112,8 +134,8 @@ end
 
 --- Group flat result entries by the specified mode.
 ---
---- Returns a GroupResult with interleaved ANSI-formatted header lines
---- and original entry lines, ready for fzf_exec.
+--- Returns a GroupResult with interleaved header lines (header_row)
+--- and original entry lines (advanced.display_rows turns them into picker rows).
 ---
 ---@param entries string[]    flat result entries from resolve_query()
 ---@param mode string         grouping mode (one of M.MODES)
@@ -168,11 +190,9 @@ function M.group_entries(entries, mode, idx, spec)
   for _, key in ipairs(key_order) do
     local bucket = buckets[key]
     local count = #bucket.entries
-    local header = string.format(
-      "%s%s%s%s  %s(%d)%s",
-      M.HEADER_PREFIX,
-      ANSI.bold, ANSI.blue, bucket.label,
-      ANSI.dim, count, ANSI.reset
+    local header = M.header_row(
+      GROUP_ICONS[mode] or rows.ICONS.preset,
+      rows.paint("title", bucket.label) .. "  " .. rows.paint("muted", "(" .. count .. ")")
     )
     result[#result + 1] = header
 
@@ -207,6 +227,40 @@ function M.filter_selected(selected)
     end
   end
   return filtered
+end
+
+--- `action` (an fzf-lua action taking the selection) run on the selection
+--- without its group header rows; nothing runs when only headers were picked.
+---@param action fun(selected: string[], opts: table)
+---@return fun(selected: string[]|nil, opts: table)
+function M.skip_header_rows(action)
+  return function(selected, opts)
+    local files = M.filter_selected(selected)
+    if #files > 0 then
+      action(files, opts)
+    end
+  end
+end
+
+--- The file actions of a search picker whose list may hold group header rows:
+--- engine.vault_fzf_actions() (open / split / vsplit / tab), each through
+--- skip_header_rows().
+---@param before_open? fun() runs when Enter is pressed, before it opens
+---@return table<string, table|function>
+function M.file_actions(before_open)
+  local header = require("andrew.vault.picker_header")
+  local actions = {} ---@type table<string, table|function>
+  for key, action in pairs(require("andrew.vault.engine").vault_fzf_actions()) do
+    actions[key] = M.skip_header_rows(action)
+  end
+  local open = actions["default"] --[[@as fun(selected: string[]|nil, opts: table)]]
+  actions["default"] = header.action(function(selected, opts)
+    if before_open then
+      before_open()
+    end
+    open(selected, opts)
+  end, "open")
+  return actions
 end
 
 return M

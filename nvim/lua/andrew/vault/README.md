@@ -1,6 +1,6 @@
 # Vault — Neovim Obsidian-Compatible Knowledge Management Plugin
 
-A custom Neovim plugin that provides a complete Obsidian-compatible knowledge management system, including structured note templates, a Dataview-compatible query engine, and project/area/domain organization — all without leaving Neovim.
+A custom Neovim plugin that provides a complete Obsidian-compatible knowledge management system, including structured note templates, a vault index, search, and project/area/domain organization — all without leaving Neovim. Dataview blocks (`dataview`, `dataviewjs`) are left as text: Neovim no longer runs them, and they are being migrated to Obsidian bases (`improvements/BASES.md`).
 
 ## Architecture
 
@@ -32,14 +32,7 @@ lua/andrew/vault/
 │   ├── asset.lua               # Asset Note
 │   ├── financial_snapshot.lua  # Financial Snapshot
 │   └── project_dashboard.lua   # Project Dashboard
-└── query/
-    ├── init.lua          # Query entry point: block detection, caching, commands
-    ├── api.lua           # Sandboxed Lua environment (dv.* API)
-    ├── types.lua         # Date, Duration, Link value types
-    ├── parser.lua        # DQL recursive descent parser
-    ├── index.lua         # Vault filesystem scanner and indexer
-    ├── executor.lua      # DQL query execution engine
-    └── render.lua        # Virtual-text result renderer
+└── vault_index.lua       # The vault index: notes, frontmatter, tags, links, tasks
 ```
 
 ## Vault Root
@@ -47,7 +40,7 @@ lua/andrew/vault/
 All notes are stored under:
 
 ```
-~/Documents/Personal-Vault-Copy-02/
+~/Documents/Obsidian-Vault/
 ```
 
 Configured in `engine.lua` as `M.vault_path`.
@@ -55,7 +48,7 @@ Configured in `engine.lua` as `M.vault_path`.
 ## Vault Directory Structure
 
 ```
-~/Documents/Personal-Vault-Copy-02/
+~/Documents/Obsidian-Vault/
 ├── Projects/           # Active projects, each with Dashboard.md
 │   └── <ProjectName>/
 │       ├── Dashboard.md
@@ -107,29 +100,12 @@ All keybindings are in normal mode under the `<leader>v` prefix.
 | `<leader>vj` | Journal | Creates a journal entry under a project |
 | `<leader>vc` | Concept | Creates a concept note under a domain |
 
-### Query Operations
-
-| Key | Action | Description |
-|-----|--------|-------------|
-| `<leader>vqr` | Render Query | Executes and renders the query block under the cursor |
-| `<leader>vqR` | Render All | Renders all query blocks in the current buffer |
-| `<leader>vqc` | Clear Output | Clears rendered output for the block under the cursor |
-| `<leader>vqC` | Clear All | Clears all rendered output in the buffer |
-| `<leader>vqq` | Toggle | Toggles query output for the block under the cursor |
-| `<leader>vqi` | Rebuild Index | Force-rebuilds the vault index |
-
 ### User Commands
 
 | Command | Description |
 |---------|-------------|
 | `:VaultNew` | Create a new note from the template picker |
 | `:VaultDaily` | Create today's daily log |
-| `:VaultQuery` | Render query block under cursor |
-| `:VaultQueryAll` | Render all query blocks in buffer |
-| `:VaultQueryClear` | Clear query output under cursor |
-| `:VaultQueryClearAll` | Clear all query output in buffer |
-| `:VaultQueryToggle` | Toggle query output under cursor |
-| `:VaultQueryRebuild` | Force-rebuild the vault index |
 
 ## How It Works
 
@@ -152,62 +128,6 @@ Pickers scan the vault directory structure to dynamically populate selection lis
 | `pickers.area()` | `Areas/*/` | Must be a directory |
 | `pickers.domain()` | `Domains/*/` | Must be a directory |
 
-### Query Engine
-
-The query engine provides Obsidian Dataview-compatible querying directly in Neovim. It supports two block types:
-
-#### DQL Blocks (Dataview Query Language)
-
-````markdown
-```dataview
-TABLE status, priority, due
-FROM "Projects/MyProject/Tasks"
-WHERE status != "Complete"
-SORT priority ASC
-```
-````
-
-**Supported DQL syntax:**
-
-- **Query types:** `TABLE` (with optional `WITHOUT ID`), `LIST`, `TASK`
-- **FROM:** folder paths (`"Projects"`), tags (`#tag`), boolean combinations (`"A" OR "B"`, `"A" AND #tag`), negation (`!"Folder"`, `!#tag`)
-- **WHERE:** comparisons (`=`, `!=`, `<`, `>`, `<=`, `>=`), boolean logic (`AND`, `OR`, `NOT`), `CONTAINS`, field access (`file.path`, `status`), function calls
-- **SORT:** one or more fields with `ASC`/`DESC`
-- **GROUP BY:** group by expression with optional `AS` alias
-- **FLATTEN:** expand array fields into rows
-- **LIMIT:** cap result count
-
-**Built-in functions:** `contains()`, `length()`, `default()`, `choice()`, `date()`, `dur()`, `dateformat()`, `round()`, `min()`, `max()`, `sum()`, `average()`, `lower()`, `upper()`, `split()`, `replace()`, `regexmatch()`, `join()`, `flat()`, `reverse()`, `sort()`, `filter()`, `typeof()`, `number()`, `string()`, `link()`, `nonnull()`, `all()`, `any()`, `none()`, `striptime()`
-
-#### Lua/DataviewJS Blocks
-
-````markdown
-```dataviewjs
-dv.table({"Name", "Status"}, dv.pages('"Projects"')
-  :where(function(p) return p.status == "Active" end)
-  :sort("file.name")
-  :map(function(p) return {p.file.link, p.status} end))
-```
-````
-
-**`dv.*` API:**
-
-| Method | Description |
-|--------|-------------|
-| `dv.pages(source)` | Query pages by folder (`"Folder"`), tag (`#tag`), or boolean expressions |
-| `dv.current()` | Get the current file's page object |
-| `dv.page(path)` | Get a single page by path or filename |
-| `dv.table(headers, rows)` | Render a table |
-| `dv.list(items)` | Render a bullet list |
-| `dv.paragraph(text)` | Render a text paragraph |
-| `dv.header(level, text)` | Render a heading (1–6) |
-| `dv.date(str)` | Parse a date (`"today"`, `"2026-02-18"`, etc.) |
-| `dv.dur(str)` | Parse a duration (`"7 days"`, `"1 month"`) |
-| `dv.file_link(path)` | Create a Link object |
-| `dv.compare(a, b)` | Three-way comparator (-1/0/1) |
-
-**PageArray chaining methods:** `.where()`, `.filter()`, `.sort()`, `.map()`, `.flatMap()`, `.limit()`, `.slice()`, `.count()`, `.first()`, `.last()`, `.array()`, `.values()`, `.groupBy()`, `.forEach()`
-
 ### Vault Index
 
 The index scans all `.md` files in the vault and extracts:
@@ -218,17 +138,17 @@ The index scans all `.md` files in the vault and extracts:
 - **Wikilinks** — `[[path]]` and `[[path|display]]` for outlinks; inlinks are computed automatically
 - **Tasks** — `- [ ] text` and `- [x] text` with inline fields and tags
 
-The index is lazily built on first query and cached for 30 seconds before checking for staleness.
+The index is loaded from `.vault-index/` shortly after start, brought up to date by a background build, and kept current by the file watcher.
 
 **Skipped directories** (`config.index.skip_dirs`) — never walked, so their notes
 are absent from the index entirely: `.obsidian`, `.git`, `.trash`, `.vault-index`,
-`node_modules`.
+`node_modules`, `trash` (notes deleted by hand; matched by name at any depth).
 
 ### Search Exclusions
 
 Separate from the skip list above, `config.search.exclude_dirs` names directories
 whose notes are indexed but never returned by a **search**. It defaults to
-`.obsidian` and `Templates`.
+`.obsidian`, `Templates` and `.zennotes` (ZenNotes' own directory).
 
 The distinction matters. `skip_dirs` removes a directory from the index, which
 also removes it from wikilink resolution, backlinks, completion, tasks and the
@@ -260,19 +180,6 @@ is running inside a vault — see `lua/andrew/utils/obsidian.lua`, which detects
 vault by the presence of a `.obsidian` directory. `.obsidian` itself is also
 excluded unconditionally from the file picker's `fd` command, since that folder
 exists nowhere else.
-
-### Rendering
-
-Query results are displayed as virtual text (extmarks) directly below the code fence. No buffer modifications are made — output is purely visual.
-
-| Result Type | Rendering |
-|-------------|-----------|
-| Table | Box-drawing borders (`┌─┬┐│└─┴┘`), header row, max 60-char columns |
-| List | Bullet points (`•`) |
-| Task List | Grouped by file, `✓` for done, `◯` for open |
-| Paragraph | Word-wrapped at 80 characters |
-| Header | `#` prefix with heading highlight |
-| Error | `✗` symbol with error message |
 
 ## Templates Reference
 

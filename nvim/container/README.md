@@ -75,8 +75,8 @@ answer, so a hover never shows two banners and project symbols stay with
 `fortls`. Completion in Fortran buffers ranks exact matches first, then the
 LSP group (both servers), then snippets (`lua/andrew/fortran/completion_sort.lua`).
 
-Its two diagnostics, `ompDirectiveWithoutFlag` and `mpiArgumentCount`, each
-carry a link into `doc/fortran-extras.md`, which is why `doc/` is in `%files`.
+Its diagnostics (`ompDirectiveWithoutFlag`, `mpiArgumentCount` and the style-guide rules
+after them) each carry a link into `doc/fortran-extras.md`, which is why `doc/` is in `%files`.
 `<leader>cH` opens the link; inside the image there is no `xdg-open`, so the
 useful form on the cluster is to read the file directly:
 `apptainer exec nvim.sif less /opt/nvim/config/nvim/doc/fortran-extras.md`.

@@ -2,7 +2,7 @@
 -- Fortran source scanning (pure Lua, no plugin dependencies)
 -- =============================================================================
 -- Shared substrate for the Fortran symbol picker (andrew.fortran.symbols) and
--- the capitalization checker (andrew.fortran.case). Everything here is plain
+-- the lowercase name checker (andrew.fortran.case). Everything here is plain
 -- Lua over a list of lines so it can be unit-tested headlessly and reused
 -- against both a live buffer (unsaved edits included) and ripgrep output.
 --
@@ -618,20 +618,6 @@ function M.identifiers(masked)
   return out
 end
 
---- Last non-blank byte before `col`, or "" at the start of the line.
----@param masked string
----@param col integer
----@return string
-function M.prev_nonspace(masked, col)
-  for i = col - 1, 1, -1 do
-    local ch = masked:sub(i, i)
-    if not ch:match("%s") then
-      return ch
-    end
-  end
-  return ""
-end
-
 --- Every occurrence of a KNOWN name on a masked line.
 ---
 --- The set is what makes this usable. An unfiltered identifier scan reports
@@ -780,7 +766,7 @@ M.FIXED_EXTENSIONS = { f = true, ["for"] = true, ftn = true, fpp = true, f77 = t
 --- sets plain `fortran` for every Fortran file and records the form in
 --- `b:fortran_fixed_source` instead, so a `.f` file opened normally never
 --- matched and was masked as free form. The visible symptom was a
---- capitalization diagnostic planted inside a `C`-in-column-1 COMMENT, which
+--- case-rule diagnostic planted inside a `C`-in-column-1 COMMENT, which
 --- fixed-form masking blanks and free-form masking does not.
 ---@param bufnr integer
 ---@return boolean
@@ -815,7 +801,7 @@ end
 -- ---------------------------------------------------------------------------
 
 --- Root markers match linting.lua's get_fortran_project_root so the symbol
---- picker, the capitalization check and the workspace linter all agree on what
+--- picker, the case check and the workspace linter all agree on what
 --- "the project" is.
 local ROOT_MARKERS = { ".git", ".fortls", "code" }
 
@@ -853,7 +839,7 @@ end
 local FILE_GLOBS = { "*.f90", "*.f95", "*.f03", "*.f08", "*.f18", "*.f", "*.for", "*.ftn", "*.fpp" }
 
 -- Fortran INCLUDE files. Kept apart from FILE_GLOBS because these are read but
--- never REWRITTEN: the capitalization fixer stays on source files, where the
+-- never REWRITTEN: the case fixer stays on source files, where the
 -- extension is proof the file is Fortran. `.h` is ambiguous -- it is also a C
 -- header -- but a Fortran tree that says `INCLUDE 'common.h'` keeps its whole
 -- declaration section there, and reading one costs nothing: mask() blanks

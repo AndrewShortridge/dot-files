@@ -1,6 +1,9 @@
 local config = require("andrew.vault.config")
 local engine = require("andrew.vault.engine")
 local notify = require("andrew.vault.notify")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
 
 local M = {}
 
@@ -14,6 +17,29 @@ end
 
 --- Session-only sticky project: remembers the last-selected project name.
 M._sticky_project = nil
+
+--- vim.ui.select `format_item` for project names: project glyph, and the
+--- recent glyph after the sticky project. The chosen item stays the bare name.
+---@param sticky_project string|nil
+---@return fun(item: string): string
+local function project_item_formatter(sticky_project)
+  return function(item)
+    local label = rows.ICONS.project .. " " .. item
+    if item == sticky_project then
+      label = label .. " " .. rows.ICONS.recent
+    end
+    return label
+  end
+end
+
+--- vim.ui.select `format_item` that puts `icon` before each item.
+---@param icon string
+---@return fun(item: string): string
+local function icon_item_formatter(icon)
+  return function(item)
+    return icon .. " " .. item
+  end
+end
 
 --- Pick a project from Projects/ that contains a Dashboard.md.
 --- Scans the vault's Projects/ directory for subdirectories containing Dashboard.md.
@@ -44,23 +70,25 @@ function M.project(engine_mod)
   end
 
   -- Promote sticky project to index 1 if it still exists
-  if M._sticky_project then
+  local sticky_project = M._sticky_project
+  if sticky_project then
     for i, name in ipairs(projects) do
-      if name == M._sticky_project then
+      if name == sticky_project then
         table.remove(projects, i)
-        table.insert(projects, 1, M._sticky_project .. " (recent)")
+        table.insert(projects, 1, sticky_project)
         break
       end
     end
   end
 
-  local choice = engine_mod.select(projects, { prompt = "Select project" })
+  local choice = engine_mod.select(projects, {
+    prompt = "Select project",
+    format_item = project_item_formatter(sticky_project),
+  })
   if choice == nil then return nil end
 
-  -- Strip the " (recent)" marker if present
-  local clean = choice:gsub(" %(recent%)$", "")
-  M._sticky_project = clean
-  return clean
+  M._sticky_project = choice
+  return choice
 end
 
 --- Pick a project or "None (General)".
@@ -87,26 +115,37 @@ function M.project_or_none(engine_mod)
   table.sort(projects)
 
   -- Promote sticky project to index 1 if it still exists
-  if M._sticky_project then
+  local sticky_project = M._sticky_project
+  if sticky_project then
     for i, name in ipairs(projects) do
-      if name == M._sticky_project then
+      if name == sticky_project then
         table.remove(projects, i)
-        table.insert(projects, 1, M._sticky_project .. " (recent)")
+        table.insert(projects, 1, sticky_project)
         break
       end
     end
   end
 
-  table.insert(projects, 1, "None (General Meeting)")
+  local none_choice = "None (General Meeting)"
+  table.insert(projects, 1, none_choice)
 
-  local choice = engine_mod.select(projects, { prompt = "Select project" })
+  local format_project = project_item_formatter(sticky_project)
+  local choice = engine_mod.select(projects, {
+    prompt = "Select project",
+    ---@param item string
+    ---@return string
+    format_item = function(item)
+      if item == none_choice then
+        return rows.ICONS.option .. " " .. item
+      end
+      return format_project(item)
+    end,
+  })
   if choice == nil then return nil end
-  if choice == "None (General Meeting)" then return false end
+  if choice == none_choice then return false end
 
-  -- Strip the " (recent)" marker if present
-  local clean = choice:gsub(" %(recent%)$", "")
-  M._sticky_project = clean
-  return clean
+  M._sticky_project = choice
+  return choice
 end
 
 --- Pick an area from Areas/.
@@ -133,7 +172,7 @@ function M.area(engine_mod)
     return nil
   end
 
-  return engine_mod.select(areas, { prompt = "Select area" })
+  return engine_mod.select(areas, { prompt = "Select area", format_item = icon_item_formatter(rows.ICONS.area) })
 end
 
 --- Pick a domain from Domains/.
@@ -160,7 +199,7 @@ function M.domain(engine_mod)
     return nil
   end
 
-  return engine_mod.select(domains, { prompt = "Select domain" })
+  return engine_mod.select(domains, { prompt = "Select domain", format_item = icon_item_formatter(rows.ICONS.domain) })
 end
 
 --- Clear the sticky project.
@@ -176,6 +215,7 @@ end
 
 --- Show an fzf picker of projects and open the selected project's Dashboard.md.
 function M.pick_project()
+  local started = speed.start()
   local projects_dir = engine.vault_path .. "/" .. config.dirs.projects
   local entries = {}
   local handle = vim.uv.fs_scandir(projects_dir)
@@ -199,17 +239,27 @@ function M.pick_project()
     return
   end
 
-  -- Build relative paths so the builtin previewer can render them
-  local dashboard_paths = {}
+  local name_width = 0
   for _, name in ipairs(projects) do
-    dashboard_paths[#dashboard_paths + 1] = name .. "/Dashboard.md"
+    name_width = math.max(name_width, rows.width(name))
   end
 
-  require("fzf-lua").fzf_exec(dashboard_paths, engine.vault_fzf_opts("Projects", {
-    cwd = projects_dir,
+  -- Vault-relative Dashboard paths: fzf-lua's file actions and the builtin
+  -- previewer resolve them against the picker's cwd (the vault).
+  local project_rows = {} ---@type string[]
+  for _, name in ipairs(projects) do
+    project_rows[#project_rows + 1] = rows.file_row({
+      icon = rows.ICONS.project,
+      badges = { rows.pad(rows.paint("text", name), name_width) },
+      path = config.dirs.projects .. "/" .. name .. "/Dashboard.md",
+    })
+  end
+
+  require("fzf-lua").fzf_exec(project_rows, header.apply(engine.vault_fzf_opts("Projects", {
     previewer = "builtin",
     actions = engine.vault_fzf_actions(),
-  }))
+    fzf_opts = speed.fzf_opts(speed.since(started)),
+  })))
 end
 
 function M.setup()

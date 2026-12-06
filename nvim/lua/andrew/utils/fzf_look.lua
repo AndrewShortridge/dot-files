@@ -20,6 +20,34 @@ local M = {}
 --- The snacks picker's input-line icon, used as every fzf-lua prompt.
 M.PROMPT = " "
 
+--- fzf's own `matched/total`, as the info line shows it in every picker.
+M.INFO_COUNTS = "$FZF_MATCH_COUNT/$FZF_TOTAL_COUNT"
+
+--- `text` as one POSIX shell word.
+---@param text string
+---@return string
+local function shell_quote(text)
+  return "'" .. text:gsub("'", [['\'']]) .. "'"
+end
+
+--- The `--info-command` of a picker: `matched/total`, then `suffix` printed
+--- as given (it may carry ANSI colour), or the contents of the file
+--- `suffix_file` names when that is given instead (read on every refresh of
+--- the info line, for pickers whose suffix changes while they are open).
+---@param suffix? string
+---@param suffix_file? string
+---@return string
+function M.info_command(suffix, suffix_file)
+  local counts = 'printf "%s" "' .. M.INFO_COUNTS .. '"'
+  if suffix_file then
+    return counts .. "; cat " .. shell_quote(suffix_file) .. " 2>/dev/null"
+  end
+  if suffix and suffix ~= "" then
+    return counts .. "; printf '%s' " .. shell_quote(suffix)
+  end
+  return 'echo "' .. M.INFO_COUNTS .. '"'
+end
+
 --- fzf-lua options for a picker named `label`: the name goes in the box title,
 --- the prompt becomes the shared icon. Returns a new table; `opts` is not
 --- modified. A `prompt` or `winopts.title` already in `opts` is replaced.
@@ -179,7 +207,7 @@ function M.setup_opts()
       ["--input-border"] = "bottom",
       -- Snacks shows `matched/total`; fzf's stock info also appends the
       -- multi-select count, e.g. `1/5 (0)`.
-      ["--info-command"] = 'echo "$FZF_MATCH_COUNT/$FZF_TOTAL_COUNT"',
+      ["--info-command"] = M.info_command(),
       -- Snacks marks the current row with the cursorline colour only.
       ["--pointer"] = " ",
       ["--gutter"] = " ",

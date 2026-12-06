@@ -3,7 +3,8 @@ local config = require("andrew.vault.config")
 local hl_util = require("andrew.vault.hl_util")
 local engine = require("andrew.vault.engine")
 local date_utils = require("andrew.vault.date_utils")
-local filter_utils = require("andrew.vault.filter_utils")
+local task_filter = require("andrew.vault.task_filter")
+local task_filter_keymaps = require("andrew.vault.task_filter_keymaps")
 local ui = require("andrew.vault.ui")
 local notify = require("andrew.vault.notify")
 local log = require("andrew.vault.vault_log").scope("kanban")
@@ -18,8 +19,6 @@ local ns = vim.api.nvim_create_namespace("vault_kanban")
 --- column_at_cursor (cursor column -> board column) must agree on its byte width.
 local divider_char = "\xe2\x94\x82" -- "│"
 local truncate = date_utils.truncate
-local passes_filter = filter_utils.passes_task_filter
-local filter_cache_key = filter_utils.filter_cache_key
 
 -- ---------------------------------------------------------------------------
 -- Data collection (two-level gen_cache)
@@ -37,7 +36,7 @@ local function columns_cache_key(columns)
 end
 
 -- Level 2: filtered+sorted buckets cached by (generation, filter, columns).
-local _kanban_cache = task_utils.gen_cache(function(_, filter_opts, columns)
+local _kanban_cache = task_utils.gen_cache(function(_, filter, columns)
   local all_items = task_utils.get_raw_tasks()
   if not all_items or #all_items == 0 then return {} end
 
@@ -53,7 +52,7 @@ local _kanban_cache = task_utils.gen_cache(function(_, filter_opts, columns)
   for _, item in ipairs(all_items) do
     local task = item.task
     local mark = task.status or " "
-    if allowed[mark] and passes_filter(task, filter_opts) then
+    if allowed[mark] and task_filter.matches(filter, task) then
       local task_item = task_utils.build_task_item(task, item)
       -- Kanban-specific defensive defaults
       task_item.text = task_item.text or ""
@@ -74,17 +73,17 @@ local _kanban_cache = task_utils.gen_cache(function(_, filter_opts, columns)
 
   return buckets
 end, {
-  key_fn = function(filter_opts, columns)
-    return filter_cache_key(filter_opts) .. "|" .. columns_cache_key(columns)
+  key_fn = function(filter, columns)
+    return filter.query .. "|" .. columns_cache_key(columns)
   end,
 })
 
 ---Collect tasks from the vault index grouped by status mark.
----@param filter_opts table|nil
+---@param filter TaskFilter
 ---@param columns table list of { mark, label }
 ---@return table<string, table[]> buckets keyed by mark
-local function collect_tasks_by_status(filter_opts, columns)
-  return _kanban_cache.get(filter_opts, columns) or {}
+local function collect_tasks_by_status(filter, columns)
+  return _kanban_cache.get(filter, columns) or {}
 end
 
 -- ---------------------------------------------------------------------------
@@ -490,7 +489,8 @@ end
 
 ---@param state table kanban state
 local function redraw(state)
-  local groups = collect_tasks_by_status(state.filter_opts, state.columns)
+  vim.api.nvim_win_set_config(state.win, { title = " " .. task_filter.title("Kanban", state.filter) .. " " })
+  local groups = collect_tasks_by_status(state.filter, state.columns)
 
   -- Count total tasks
   local total = 0
@@ -522,7 +522,7 @@ end
 -- ---------------------------------------------------------------------------
 
 ---Open the Kanban board.
----@param opts table|nil { filter = filter_opts }
+---@param opts table|nil { filter?: TaskFilter }
 function M.kanban(opts)
   opts = opts or {}
 
@@ -560,8 +560,8 @@ function M.kanban(opts)
     return
   end
 
-  local filter_opts = opts.filter or {}
-  local groups = collect_tasks_by_status(filter_opts, columns)
+  local filter = opts.filter or task_filter.new()
+  local groups = collect_tasks_by_status(filter, columns)
 
   -- Count total tasks
   local total = 0
@@ -580,14 +580,15 @@ function M.kanban(opts)
   local col_width = math.floor(width / #columns)
   local board = render_board(groups, col_width, columns)
 
-  local height = math.min(#board.lines, ui_height - 6)
+  local height = math.min(#board.lines + ui.KEY_HINT_ROWS, ui_height - 6)
 
   local float = ui.create_float_display({
-    title = " Kanban ",
+    title = task_filter.title("Kanban", filter),
     lines = board.lines,
     width = width,
     height = height,
     cursor_line = 3, -- first card title row (0-indexed: row 2, 1-indexed: row 3)
+    close_keymaps = false, -- q / <Esc> are in the key table below
   })
 
   if not float or not float.buf then return end
@@ -610,7 +611,7 @@ function M.kanban(opts)
     row_index = ri,
     col_index = ci,
     columns = columns,
-    filter_opts = filter_opts,
+    filter = filter,
     col_width = col_width,
     ns = ns,
   }
@@ -624,185 +625,102 @@ function M.kanban(opts)
     end)
   end
 
-  -- Helper: set keymap on buffer
-  local function map(key, fn, desc)
-    vim.keymap.set("n", key, fn, { buffer = state.buf, nowait = true, desc = desc })
-  end
-
-  -- Navigation: h/l move between columns
-  map("h", function()
+  ---@return table|nil card_position of the card under the cursor
+  ---@return integer[] cursor
+  local function card_under_cursor()
     local cursor = vim.api.nvim_win_get_cursor(state.win)
     local row = cursor[1] - 1 -- 0-indexed
-    local current = find_card_at_cursor(state.card_positions, row, state.row_index, cursor[2], state.col_width, #state.columns)
+    return find_card_at_cursor(state.card_positions, row, state.row_index, cursor[2], state.col_width, #state.columns), cursor
+  end
+
+  --- Move to the nearest card `offset` board columns away (wrapping).
+  ---@param offset integer
+  local function move_column(offset)
+    local current = card_under_cursor()
     if not current then return end
-    local target_col = current.col_index - 1
-    if target_col < 1 then target_col = #state.columns end
+    local target_col = (current.col_index - 1 + offset) % #state.columns + 1
     local target = find_card_in_column(state.card_positions, target_col, current.row, state.col_index)
     if target then
       vim.api.nvim_win_set_cursor(state.win, { target.row + 1, (target_col - 1) * (state.col_width + 3) + 2 })
     end
-  end, "Vault: kanban move to previous column")
+  end
 
-  map("l", function()
-    local cursor = vim.api.nvim_win_get_cursor(state.win)
-    local row = cursor[1] - 1
-    local current = find_card_at_cursor(state.card_positions, row, state.row_index, cursor[2], state.col_width, #state.columns)
-    if not current then return end
-    local target_col = current.col_index + 1
-    if target_col > #state.columns then target_col = 1 end
-    local target = find_card_in_column(state.card_positions, target_col, current.row, state.col_index)
-    if target then
-      vim.api.nvim_win_set_cursor(state.win, { target.row + 1, (target_col - 1) * (state.col_width + 3) + 2 })
-    end
-  end, "Vault: kanban move to next column")
-
-  -- Navigation: j/k move within column
-  map("j", function()
-    local cursor = vim.api.nvim_win_get_cursor(state.win)
-    local row = cursor[1] - 1
-    local current = find_card_at_cursor(state.card_positions, row, state.row_index, cursor[2], state.col_width, #state.columns)
+  --- Move to the card `offset` cards away in the cursor's column.
+  ---@param offset integer
+  local function move_card(offset)
+    local current, cursor = card_under_cursor()
     if not current then return end
     local col_cards = cards_in_column(state.card_positions, current.col_index, state.col_index)
     for i, cp in ipairs(col_cards) do
-      if cp.row == current.row and col_cards[i + 1] then
-        local next_card = col_cards[i + 1]
-        vim.api.nvim_win_set_cursor(state.win, { next_card.row + 1, cursor[2] })
+      local target = col_cards[i + offset]
+      if cp.row == current.row and target then
+        vim.api.nvim_win_set_cursor(state.win, { target.row + 1, cursor[2] })
         return
       end
     end
-  end, "Vault: kanban move to next card")
+  end
 
-  map("k", function()
-    local cursor = vim.api.nvim_win_get_cursor(state.win)
-    local row = cursor[1] - 1
-    local current = find_card_at_cursor(state.card_positions, row, state.row_index, cursor[2], state.col_width, #state.columns)
-    if not current then return end
-    local col_cards = cards_in_column(state.card_positions, current.col_index, state.col_index)
-    for i, cp in ipairs(col_cards) do
-      if cp.row == current.row and i > 1 then
-        local prev_card = col_cards[i - 1]
-        vim.api.nvim_win_set_cursor(state.win, { prev_card.row + 1, cursor[2] })
-        return
+  --- Give the task under the cursor the state `offset` columns away (wrapping).
+  ---@param offset integer
+  local function shift_state(offset)
+    local cp = card_under_cursor()
+    if not cp then return end
+    local current_idx = nil
+    for i, col in ipairs(state.columns) do
+      if col.mark == cp.task.status then
+        current_idx = i
+        break
       end
     end
-  end, "Vault: kanban move to previous card")
+    if not current_idx then return end
+    local new_mark = state.columns[(current_idx - 1 + offset) % #state.columns + 1].mark
+    if set_task_status(cp.task, new_mark) then
+      schedule_redraw(state)
+    end
+  end
 
-  -- Enter: jump to task source
-  map("<CR>", function()
-    local cursor = vim.api.nvim_win_get_cursor(state.win)
-    local row = cursor[1] - 1
-    local cp = find_card_at_cursor(state.card_positions, row, state.row_index, cursor[2], state.col_width, #state.columns)
+  local function jump_to_task()
+    local cp = card_under_cursor()
     if not cp then return end
     local task = cp.task
     state.close()
     vim.cmd("edit +" .. task.line .. " " .. vim.fn.fnameescape(task.abs_path))
-  end, "Vault: kanban jump to task")
+  end
 
-  -- m: move task to next status
-  map("m", function()
-    local cursor = vim.api.nvim_win_get_cursor(state.win)
-    local row = cursor[1] - 1
-    local cp = find_card_at_cursor(state.card_positions, row, state.row_index, cursor[2], state.col_width, #state.columns)
-    if not cp then return end
-    -- Find current column index in columns list by mark
-    local current_idx = nil
-    for i, col in ipairs(state.columns) do
-      if col.mark == cp.task.status then
-        current_idx = i
-        break
-      end
-    end
-    if not current_idx then return end
-    local next_idx = current_idx % #state.columns + 1
-    local new_mark = state.columns[next_idx].mark
-    if set_task_status(cp.task, new_mark) then
+  -- One table binds the keys and draws the key hint.
+  ---@type VaultFloatKey[]
+  local keys = {
+    { hint = "jump", bindings = {
+      { key = "<CR>", run = jump_to_task, desc = "Vault: kanban jump to task" },
+    } },
+    { hint = "next/previous state", bindings = {
+      { key = "m", run = function() shift_state(1) end, desc = "Vault: kanban move task to next status" },
+      { key = "M", run = function() shift_state(-1) end, desc = "Vault: kanban move task to previous status" },
+    } },
+    { hint = "column", secondary = true, bindings = {
+      { key = "h", run = function() move_column(-1) end, desc = "Vault: kanban move to previous column" },
+      { key = "l", run = function() move_column(1) end, desc = "Vault: kanban move to next column" },
+    } },
+    { hint = "card", secondary = true, bindings = {
+      { key = "j", run = function() move_card(1) end, desc = "Vault: kanban move to next card" },
+      { key = "k", run = function() move_card(-1) end, desc = "Vault: kanban move to previous card" },
+    } },
+    { hint = "close", secondary = true, bindings = {
+      { key = "q", run = function() state.close() end, desc = "Vault: kanban close" },
+      { key = "<Esc>", run = function() state.close() end, desc = "Vault: kanban close" },
+    } },
+  }
+  -- f: the filter key group (fp, fd, fs, fS, ft, fP, ff, fr)
+  vim.list_extend(keys, task_filter_keymaps.keys({
+    name = "kanban",
+    get = function() return state.filter end,
+    set = function(updated)
+      state.filter = updated
       schedule_redraw(state)
-    end
-  end, "Vault: kanban move task to next status")
-
-  -- M: move task to previous status
-  map("M", function()
-    local cursor = vim.api.nvim_win_get_cursor(state.win)
-    local row = cursor[1] - 1
-    local cp = find_card_at_cursor(state.card_positions, row, state.row_index, cursor[2], state.col_width, #state.columns)
-    if not cp then return end
-    local current_idx = nil
-    for i, col in ipairs(state.columns) do
-      if col.mark == cp.task.status then
-        current_idx = i
-        break
-      end
-    end
-    if not current_idx then return end
-    local prev_idx = (current_idx - 2) % #state.columns + 1
-    local new_mark = state.columns[prev_idx].mark
-    if set_task_status(cp.task, new_mark) then
-      schedule_redraw(state)
-    end
-  end, "Vault: kanban move task to previous status")
-
-  -- p: prompt for priority filter
-  map("p", function()
-    vim.ui.input({ prompt = "Max priority (1-5, empty to clear): " }, function(input)
-      if input == nil then return end
-      if input == "" then
-        state.filter_opts.priority_max = nil
-      else
-        local n = tonumber(input)
-        if n then state.filter_opts.priority_max = n end
-      end
-      schedule_redraw(state)
-    end)
-  end, "Vault: kanban filter by priority")
-
-  -- d: prompt for due date filter
-  map("d", function()
-    vim.ui.input({ prompt = "Due before (YYYY-MM-DD, empty to clear): " }, function(input)
-      if input == nil then return end
-      if input == "" then
-        state.filter_opts.due_before = nil
-      else
-        state.filter_opts.due_before = input
-      end
-      schedule_redraw(state)
-    end)
-  end, "Vault: kanban filter by due date")
-
-  -- /: prompt for text filter
-  map("/", function()
-    vim.ui.input({ prompt = "Text filter (empty to clear): " }, function(input)
-      if input == nil then return end
-      if input == "" then
-        state.filter_opts.text_pattern = nil
-      else
-        state.filter_opts.text_pattern = input
-      end
-      schedule_redraw(state)
-    end)
-  end, "Vault: kanban filter by text")
-
-  -- P: prompt for project/tag filter
-  map("P", function()
-    vim.ui.input({ prompt = "Project tag (empty to clear): " }, function(input)
-      if input == nil then return end
-      if input == "" then
-        state.filter_opts.project = nil
-      else
-        state.filter_opts.project = input
-      end
-      schedule_redraw(state)
-    end)
-  end, "Vault: kanban filter by project tag")
-
-  -- r: reset all filters
-  map("r", function()
-    state.filter_opts = {}
-    redraw(state)
-  end, "Vault: kanban reset filters")
-
-  -- q / Esc: close
-  map("q", function() state.close() end, "Vault: kanban close")
-  map("<Esc>", function() state.close() end, "Vault: kanban close")
+    end,
+  }))
+  ui.float_keys(float, keys)
+  task_filter_keymaps.name_group(state.buf)
 end
 
 -- ---------------------------------------------------------------------------

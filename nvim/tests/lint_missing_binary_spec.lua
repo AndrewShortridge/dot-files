@@ -31,7 +31,7 @@
 --   * A filter that returns true unconditionally -> fails the missing-binary
 --     case (this is the shipped bug).
 --   * A filter that returns false unconditionally -> fails the present-binary
---     case, i.e. it would silently disable working linters like ruff.
+--     case, i.e. it would silently disable every working linter.
 --   * Dropping the function-cmd branch -> fails the function-cmd case with an
 --     attempt-to-compare / executable(nil) error.
 --
@@ -141,7 +141,7 @@ test("every configured filetype linter is guarded, not just javascript", functio
   -- cppcheck (c/cpp) hit the identical crash; the guard must be global rather
   -- than an eslint special-case.
   local by_ft = lint_stub.linters_by_ft
-  for _, ft in ipairs({ "javascript", "typescript", "vue", "c", "cpp", "python" }) do
+  for _, ft in ipairs({ "javascript", "typescript", "vue", "c", "cpp" }) do
     assert_true(type(by_ft[ft]) == "table", "linters_by_ft must define " .. ft)
   end
   -- The autocmd is filetype-agnostic, so proving the single filter handles an
@@ -171,7 +171,7 @@ test("each trigger lints once, and Fortran skips InsertLeave", function()
   for _, filetype in ipairs({ "fortran", "fortran_free", "fortran_fixed" }) do
     assert_eq(lint_runs("InsertLeave", filetype), 0, filetype .. " must not lint on InsertLeave")
   end
-  assert_eq(lint_runs("InsertLeave", "python"), 1, "other filetypes still lint on InsertLeave")
+  assert_eq(lint_runs("InsertLeave", "javascript"), 1, "other filetypes still lint on InsertLeave")
 end)
 
 _H.finish({ style = "results", exit = "os" })

@@ -5,9 +5,9 @@
 --   ftdetect never sets that: every Fortran file gets filetype `fortran` and
 --   the SOURCE FORM is recorded in `b:fortran_fixed_source`. So a `.f` file
 --   opened normally was masked as FREE form, a `C` in column 1 stopped being a
---   comment, and the capitalization rule planted a diagnostic on the word
---   `size` inside English prose -- then `:FortranCaseFix workspace` rewrote it
---   on disk, because the workspace passes never set `opts.fixed` at all.
+--   comment, and the case rule planted a diagnostic on the word `SIZE` inside
+--   English prose -- then `:FortranCaseFix workspace` rewrote it on disk,
+--   because the workspace passes never set `opts.fixed` at all.
 --
 -- Run with: nvim --headless -u NONE -l tests/audit_fortran_fixed_form_spec.lua
 
@@ -20,10 +20,11 @@ package.path = vim.fn.stdpath("config") .. "/lua/?.lua;" .. package.path
 local scan = require("andrew.fortran.scan")
 local case = require("andrew.fortran.case")
 
--- A fixed-form source whose column-1 comment mentions an intrinsic. Free-form
+-- A fixed-form source whose column-1 comment mentions an intrinsic, in
+-- capitals so the lowercase rule would report it if it were code. Free-form
 -- masking leaves that comment as code; fixed-form masking blanks the line.
 local FIXED_LINES = {
-  "C     This comment uses size(x) in prose",
+  "C     This comment uses SIZE(X) in prose",
   "      SUBROUTINE OLDSUB(N, X)",
   "      INTEGER N",
   "      REAL X(N)",
@@ -94,15 +95,15 @@ test("scan_buffer masks a column-1 comment in a .f buffer", function()
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
 
-test("the capitalization check ignores a column-1 comment", function()
+test("the case check ignores a column-1 comment", function()
   -- Only the intrinsic rule, so the test is about masking and not about which
-  -- keyword classes are enabled.
+  -- other names the rule knows.
   local saved = {
-    keywords = vim.g.fortran_case_keywords,
+    operators = vim.g.fortran_case_operators,
     defined = vim.g.fortran_case_defined,
     units = vim.g.fortran_case_units,
   }
-  vim.g.fortran_case_keywords = false
+  vim.g.fortran_case_operators = false
   vim.g.fortran_case_defined = false
   vim.g.fortran_case_units = false
 
@@ -115,11 +116,11 @@ test("the capitalization check ignores a column-1 comment", function()
   vim.wait(8000, function()
     return count ~= nil
   end)
-  assert_eq(count, 0, "'size' inside a fixed-form comment was reported:")
+  assert_eq(count, 0, "'SIZE' inside a fixed-form comment was reported:")
 
   case.clear()
   vim.api.nvim_buf_delete(buf, { force = true })
-  vim.g.fortran_case_keywords = saved.keywords
+  vim.g.fortran_case_operators = saved.operators
   vim.g.fortran_case_defined = saved.defined
   vim.g.fortran_case_units = saved.units
 end)

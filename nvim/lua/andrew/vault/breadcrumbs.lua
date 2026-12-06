@@ -52,7 +52,11 @@ function _G._vault_breadcrumb_click(minwid)
     vim.cmd("edit " .. vim.fn.fnameescape(dash))
   else
     local ok, fzf = pcall(require, "fzf-lua")
-    if ok then fzf.files({ cwd = target }) end
+    if ok then
+      fzf.files(require("andrew.vault.picker_speed_builtin").timed(
+        require("andrew.vault.picker_header").apply({ cwd = target }, { builtin = "files" })
+      ))
+    end
   end
 end
 

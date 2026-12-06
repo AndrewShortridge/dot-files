@@ -233,4 +233,126 @@ function M.apply_incremental_render(buf, ns_id, prev_lines, lines, highlights)
   return lines
 end
 
+-- ---------------------------------------------------------------------------
+-- Float key hints
+-- ---------------------------------------------------------------------------
+
+--- Rows of a float's height its key hint takes: line 1 is the window bar
+--- (line 2 is in the bottom border and takes none). A float sized to its
+--- content adds these rows.
+M.KEY_HINT_ROWS = 1
+
+---@class VaultFloatBinding
+---@field key string Vim key as bound ("<CR>", "m", "fp")
+---@field run fun()
+---@field desc string keymap description
+
+--- One hint of a float's key hint and the keys it stands for. The same table
+--- binds the keys (bind_float_keys) and draws the hint, so they cannot drift.
+---@class VaultFloatKey
+---@field hint string label after the key(s)
+---@field bindings VaultFloatBinding[] keys shown together as one hint ("h/l column")
+---@field secondary? boolean navigation or closing: hint line 2
+---@field destructive? boolean drawn in the error colour
+---@field group? string drawn on line 1 after the float's other keys, behind this name ("filter")
+
+--- Bind every key of `keys` in a float's buffer.
+---@param buf integer
+---@param keys VaultFloatKey[]
+function M.bind_float_keys(buf, keys)
+  for _, entry in ipairs(keys) do
+    for _, binding in ipairs(entry.bindings) do
+      vim.keymap.set("n", binding.key, binding.run, { buffer = buf, nowait = true, silent = true, desc = binding.desc })
+    end
+  end
+end
+
+--- The two key hint lines of `keys` as highlight chunks (picker_header's
+--- notation, order and colours).
+---@param keys VaultFloatKey[]
+---@return VaultPickerChunk[] first
+---@return VaultPickerChunk[] second
+function M.float_key_hint_lines(keys)
+  local header = require("andrew.vault.picker_header")
+  local own = {} ---@type VaultPickerHint[]
+  local grouped = {} ---@type table<string, VaultPickerHint[]>
+  local group_order = {} ---@type string[]
+  for _, entry in ipairs(keys) do
+    local notations = {} ---@type string[]
+    for _, binding in ipairs(entry.bindings) do
+      notations[#notations + 1] = header.key_notation(binding.key)
+    end
+    ---@type VaultPickerHint
+    local hint = {
+      key = table.concat(notations, "/"),
+      label = entry.hint,
+      secondary = entry.secondary,
+      destructive = entry.destructive,
+    }
+    if entry.group then
+      if not grouped[entry.group] then
+        grouped[entry.group] = {}
+        group_order[#group_order + 1] = entry.group
+      end
+      table.insert(grouped[entry.group], hint)
+    else
+      own[#own + 1] = hint
+    end
+  end
+
+  local first, second = header.float_lines(own)
+  local muted = require("andrew.vault.picker_rows").group_for("muted")
+  for _, name in ipairs(group_order) do
+    if #first > 0 then
+      first[#first + 1] = { "  ", "Normal" }
+    end
+    first[#first + 1] = { name .. " ", muted }
+    vim.list_extend(first, (header.float_lines(grouped[name])))
+  end
+  return first, second
+end
+
+--- Show the key hint of `keys` in a float: line 1 in its window bar, line 2
+--- in its bottom border. Neither is a buffer line, so the float's rows, cursor
+--- motions and highlights are untouched.
+---@param win integer
+---@param keys VaultFloatKey[]
+function M.show_float_key_hint(win, keys)
+  local first, second = M.float_key_hint_lines(keys)
+  local bar = { "%#Normal# " } ---@type string[]
+  for _, chunk in ipairs(first) do
+    bar[#bar + 1] = "%#" .. chunk[2] .. "#" .. (chunk[1]:gsub("%%", "%%%%"))
+  end
+  -- A bar wider than the window loses its end, not its start (`%<` at the end).
+  bar[#bar + 1] = "%<"
+  vim.api.nvim_set_option_value("winbar", table.concat(bar), { win = win, scope = "local" })
+  if #second > 0 then
+    local footer = { { " ", "FloatBorder" } } ---@type VaultPickerChunk[]
+    vim.list_extend(footer, second)
+    footer[#footer + 1] = { " ", "FloatBorder" }
+    vim.api.nvim_win_set_config(win, { footer = footer, footer_pos = "center" })
+  end
+end
+
+--- Bind a float's keys and show them as its key hint.
+---@param float { buf: integer, win: integer }
+---@param keys VaultFloatKey[]
+function M.float_keys(float, keys)
+  M.bind_float_keys(float.buf, keys)
+  M.show_float_key_hint(float.win, keys)
+end
+
+--- Display width of the widest key hint line of `keys`, for a float that
+--- sizes itself to fit it.
+---@param keys VaultFloatKey[]
+---@return integer
+function M.float_key_hint_width(keys)
+  local header = require("andrew.vault.picker_header")
+  local first, second = M.float_key_hint_lines(keys)
+  local first_text = header.chunks_to_line(first)
+  local second_text = header.chunks_to_line(second)
+  -- The window bar starts with a space; the footer has one at each end.
+  return math.max(vim.fn.strdisplaywidth(first_text) + 1, vim.fn.strdisplaywidth(second_text) + 2)
+end
+
 return M

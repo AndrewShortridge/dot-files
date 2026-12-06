@@ -348,15 +348,10 @@ function M.hover(params, cb)
   if not line then
     return cb(nil, nil)
   end
-  -- Asked per request rather than cached: fortls attaches asynchronously after
-  -- this server does (it is a process; this one is a Lua table), so a value
-  -- computed once at attach time would say "no fortls" for the whole session
-  -- of every buffer opened first. The call is a scan of the client list, which
-  -- has a handful of entries.
   local base = {
     lnum = lnum,
     fixed = scan.is_fixed(bufnr),
-    fortls = #vim.lsp.get_clients({ bufnr = bufnr, name = "fortls" }) > 0,
+    fortls = lsp.fortls_serves(bufnr),
   }
 
   -- The probe. Steps 1, 2 and 4 with no ownership information: when they

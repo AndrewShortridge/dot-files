@@ -98,6 +98,40 @@ function M.name_range(lnum, col, len)
 end
 
 -- ---------------------------------------------------------------------------
+-- fortls, the companion server
+-- ---------------------------------------------------------------------------
+
+--- What a host that is not Neovim said about fortls. nil inside Neovim, where
+--- the client list answers.
+---@type boolean|nil
+local declared_fortls = nil
+
+--- Record whether fortls serves the same documents.
+---
+--- For the stdio host (andrew.fortran.lsp_stdio) only: there fortls is a
+--- client of another editor, and this process's client list is always empty.
+---@param present boolean
+function M.declare_fortls(present)
+  declared_fortls = present
+end
+
+--- Does fortls serve this buffer too?
+---
+--- Asked per request rather than cached: fortls attaches asynchronously after
+--- this server does (it is a process; this one is a Lua table), so a value
+--- computed once at attach time would say "no fortls" for the whole session
+--- of every buffer opened first. The call is a scan of the client list, which
+--- has a handful of entries.
+---@param bufnr integer
+---@return boolean
+function M.fortls_serves(bufnr)
+  if declared_fortls ~= nil then
+    return declared_fortls
+  end
+  return #vim.lsp.get_clients({ bufnr = bufnr, name = "fortls" }) > 0
+end
+
+-- ---------------------------------------------------------------------------
 -- Capabilities
 -- ---------------------------------------------------------------------------
 

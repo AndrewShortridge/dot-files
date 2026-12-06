@@ -3,6 +3,9 @@ local notify = require("andrew.vault.notify")
 local text_utils = require("andrew.vault.text_utils")
 local vault_index = require("andrew.vault.vault_index")
 local fzf_look = require("andrew.utils.fzf_look")
+local rows = require("andrew.vault.picker_rows")
+local speed = require("andrew.vault.picker_speed")
+local header = require("andrew.vault.picker_header")
 
 local M = {}
 
@@ -72,6 +75,49 @@ end
 
 M.collect_tags = collect_tags
 
+--- Keyed picker rows for a tag list: hidden key = index into `tags`, then
+--- `glyph`, the tag in its category colour and its note count right-aligned.
+---@param tags string[]
+---@param glyph string
+---@param glyph_role string|nil role of `glyph` (nil: the tag's own colour)
+---@return string[]
+local function tag_rows(tags, glyph, glyph_role)
+  local tag_tree = require("andrew.vault.tag_tree")
+  local idx = vault_index.current()
+  local note_counts = idx and idx:is_ready() and idx:tags_with_counts() or {}
+  local count_width = 0
+  for _, tag in ipairs(tags) do
+    count_width = math.max(count_width, #tostring(note_counts[tag] or 0))
+  end
+  local tag_roles = {} ---@type string[]
+  local cells = {} ---@type VaultPickerCell[][]
+  for index, tag in ipairs(tags) do
+    tag_roles[index] = tag_tree.tag_role(tag)
+    cells[index] = {
+      { tag, tag_roles[index] },
+      { rows.pad_left(tostring(note_counts[tag] or 0), count_width), "muted" },
+    }
+  end
+  local lines = rows.columns(cells)
+  for index, line in ipairs(lines) do
+    lines[index] = rows.keyed(index, rows.paint(glyph_role or tag_roles[index], glyph) .. " " .. line)
+  end
+  return lines
+end
+
+M.tag_rows = tag_rows
+
+--- The tag a keyed row built by tag_rows() stands for.
+---@param tags string[]
+---@param line string|nil
+---@return string|nil
+local function tag_of_row(tags, line)
+  local index = tonumber(rows.key_of(line))
+  return index and tags[index] or nil
+end
+
+M.tag_of_row = tag_of_row
+
 --- Show notes containing a specific tag using fzf-lua grep.
 ---@param tag string the tag name (without #)
 function M.search_tag(tag)
@@ -83,17 +129,20 @@ function M.search_tag(tag)
   local fzf = require("fzf-lua")
   -- Search for both inline #tag and frontmatter "- tag" occurrences
   local pattern = "#" .. fzf.utils.rg_escape(tag) .. "\\b|^\\s+- " .. fzf.utils.rg_escape(tag) .. "\\s*$"
-  fzf.grep(engine.vault_fzf_opts("Tag #" .. tag, {
+  fzf.grep(require("andrew.vault.picker_speed_builtin").timed(header.apply(engine.vault_fzf_opts("Tag #" .. tag, {
     search = pattern,
     no_esc = true,
     rg_opts = engine.rg_base_opts(),
-  }))
+  }), { builtin = "grep" })))
 end
 
 --- Hierarchical tag tree picker.
---- Shows tags in an indented tree with file counts per level.
---- Selecting a tag runs search_tag() to find all notes with that tag.
+--- Shows tags in an indented tree with file counts per level, every node
+--- expanded. Selecting a tag runs search_tag() to find all notes with that
+--- tag; ctrl-e folds or unfolds the tag under the cursor (its parent on a
+--- leaf) and reloads the list, keeping the other folds.
 function M.tag_tree()
+  local started = speed.start()
   local tag_tree = require("andrew.vault.tag_tree")
 
   local idx = vault_index.current()
@@ -109,34 +158,50 @@ function M.tag_tree()
   end
 
   local root = tag_tree.build_tree(tag_counts)
-  local entries = tag_tree.flatten(root)
+  local collapsed = {} ---@type table<string, boolean>
+  local all_entries = tag_tree.flatten(root)
+  local top_level_count = tag_tree.top_level_count(all_entries)
+  -- With no nested tag every row is top-level and the count says nothing new.
+  local summary = top_level_count < #all_entries and (top_level_count .. " top-level") or nil
+
+  --- The rows under the current folds; fzf-lua calls it again on each reload.
+  ---@param fzf_cb fun(entry?: string)
+  local function contents(fzf_cb)
+    for _, entry in ipairs(tag_tree.flatten(root, collapsed)) do
+      fzf_cb(entry)
+    end
+    fzf_cb()
+  end
 
   local fzf = require("fzf-lua")
-  fzf.fzf_exec(entries, fzf_look.titled("Tag tree", {
-    fzf_opts = {
-      ["--ansi"] = "",
-      ["--delimiter"] = "\t",
-      ["--with-nth"] = "2..",
+  fzf.fzf_exec(contents, header.apply(fzf_look.titled("Tag tree", {
+    fzf_opts = speed.fzf_opts(speed.since(started), summary, rows.keyed_fzf_opts({
       ["--no-sort"] = "",
-      ["--header"] = "  ▸/▾ = has children  (direct/total)  Enter = search tag",
-    },
+      -- A fold reloads the list: keep the cursor where it was.
+      ["--track"] = "",
+    })),
     actions = {
-      ["default"] = function(selected)
-        if selected and selected[1] then
-          local full_tag = selected[1]:match("^([^\t]+)")
-          if full_tag then
-            M.search_tag(full_tag)
-          end
+      ["default"] = header.action(function(selected)
+        local full_tag = rows.key_of(selected and selected[1])
+        if full_tag and full_tag ~= "" then
+          M.search_tag(full_tag)
         end
-      end,
+      end, "search tag"),
+      ["ctrl-e"] = header.action(function(selected)
+        local fold_tag = tag_tree.fold_target(root, rows.key_of(selected and selected[1]) or "")
+        if fold_tag then
+          collapsed[fold_tag] = not collapsed[fold_tag] or nil
+        end
+      end, "fold/unfold", { reload = true }),
     },
-  }))
+  }), { note = rows.ICONS.expanded .. "/" .. rows.ICONS.collapsed .. " has children  (direct/total)" }))
 end
 
 --- Two-step tag picker:
 --- 1. Show all unique tags in the vault
 --- 2. On selection, show all notes containing that tag
 function M.tags()
+  local started = speed.start()
   collect_tags(function(tags)
     if #tags == 0 then
       notify.no_tags()
@@ -144,15 +209,18 @@ function M.tags()
     end
 
     local fzf = require("fzf-lua")
-    fzf.fzf_exec(tags, fzf_look.titled("Vault tags", {
+    local tag_lines = tag_rows(tags, rows.ICONS.tag)
+    fzf.fzf_exec(tag_lines, header.apply(fzf_look.titled("Vault tags", {
+      fzf_opts = speed.fzf_opts(speed.since(started), nil, rows.keyed_fzf_opts()),
       actions = {
-        ["default"] = function(selected)
-          if selected and selected[1] then
-            M.search_tag(selected[1])
+        ["default"] = header.action(function(selected)
+          local tag = tag_of_row(tags, selected and selected[1])
+          if tag then
+            M.search_tag(tag)
           end
-        end,
+        end, "search tag"),
       },
-    }))
+    })))
   end)
 end
 
@@ -166,18 +234,40 @@ function M.add_tag()
     end
     tag = vim.trim(tag)
 
+    local started = speed.start()
     local fzf = require("fzf-lua")
     local fd = engine.fd_bin()
     if not fd then
       notify.warn("fd/fdfind not found")
       return
     end
-    local cmd = fd .. " --type f --extension md --base-directory " .. vim.fn.shellescape(engine.vault_path)
+    local listing = vim.system(
+      { fd, "--type", "f", "--extension", "md", "--base-directory", engine.vault_path },
+      { text = true }
+    ):wait()
+    if listing.code ~= 0 then
+      notify.warn("fd failed: " .. vim.trim(listing.stderr or ""))
+      return
+    end
+    local note_rows = {} ---@type string[]
+    for _, relative_path in ipairs(vim.split(listing.stdout or "", "\n", { trimempty = true })) do
+      note_rows[#note_rows + 1] = (relative_path:gsub("^%./", ""))
+    end
+    table.sort(note_rows)
+    -- The action skips notes that already carry the tag; say how many will.
+    local idx = vault_index.current()
+    local already_tagged = idx and idx:is_ready() and #files_with_tag(idx, tag) or 0
+    for index, relative_path in ipairs(note_rows) do
+      note_rows[index] = rows.file_row({ icon = rows.ICONS.note, path = relative_path })
+    end
 
-    fzf.fzf_exec(cmd, engine.vault_fzf_opts("Add #" .. tag .. " to", {
-      fzf_opts = { ["--multi"] = "" },
+    local summary = already_tagged > 0 and (already_tagged .. " already tagged") or nil
+    fzf.fzf_exec(note_rows, header.apply(engine.vault_fzf_opts("Add #" .. tag .. " to", {
+      fzf_opts = speed.fzf_opts(speed.since(started), summary, { ["--multi"] = "" }),
       actions = {
-        ["default"] = function(selected)
+        ---@param selected string[]
+        ---@param opts table fzf-lua options of this picker (carry its cwd)
+        ["default"] = header.action(function(selected, opts)
           if not selected or #selected == 0 then
             return
           end
@@ -186,9 +276,12 @@ function M.add_tag()
           local modified_paths = {}
           -- Use vault index to skip files that already have the tag
           local idx = vault_index.current()
-          for _, rel in ipairs(selected) do
-            local clean = rel:gsub("^%./", "")
-            local path = clean:match("^/") and clean or engine.vault_path .. "/" .. clean
+          for _, row in ipairs(selected) do
+            local path = require("fzf-lua.path").entry_to_file(row, opts).path
+            if not path then
+              goto continue
+            end
+            local clean = rows.relative(path, engine.vault_path)
             -- Index-based existence check: skip file entirely if tag already present
             if idx and idx:is_ready() and file_has_tag(idx, clean, tag) then
               goto continue
@@ -301,9 +394,9 @@ function M.add_tag()
             reload_buffers(modified_paths)
             notify.info("added #" .. tag .. " to " .. updated .. " file(s)")
           end)
-        end,
+        end, "add tag"),
       },
-    }))
+    })))
   end)
 end
 
@@ -311,6 +404,7 @@ end
 --- Shows available tags via fzf, then removes the selected tag from
 --- both YAML frontmatter and inline #tag occurrences in every matching file.
 function M.remove_tag()
+  local started = speed.start()
   collect_tags(function(tags)
     if #tags == 0 then
       notify.no_tags()
@@ -318,13 +412,15 @@ function M.remove_tag()
     end
 
     local fzf = require("fzf-lua")
-    fzf.fzf_exec(tags, fzf_look.titled("Remove tag", {
+    local tag_lines = tag_rows(tags, rows.ICONS.delete, "error")
+    fzf.fzf_exec(tag_lines, header.apply(fzf_look.titled("Remove tag", {
+      fzf_opts = speed.fzf_opts(speed.since(started), nil, rows.keyed_fzf_opts()),
       actions = {
-        ["default"] = function(selected)
-          if not selected or not selected[1] then
+        ["default"] = header.action(function(selected)
+          local tag = tag_of_row(tags, selected and selected[1])
+          if not tag then
             return
           end
-          local tag = selected[1]
 
           -- Find all files containing this tag via vault index
           local idx = vault_index.current()
@@ -440,9 +536,9 @@ function M.remove_tag()
           reload_buffers(files)
 
           notify.info("removed #" .. tag .. " from " .. updated .. " file(s)")
-        end,
+        end, "remove tag", { destructive = true }),
       },
-    }))
+    })))
   end)
 end
 

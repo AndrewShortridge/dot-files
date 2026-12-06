@@ -5,6 +5,4 @@
 -- `:setlocal` (see ftplugin/tex.lua).
 vim.wo[0][0].wrap = false
 
-vim.keymap.set("n", "<leader>cp", function()
-  require("andrew.utils.jsonl_preview").toggle()
-end, { buffer = true, silent = true, desc = "JSONL: toggle the pretty-printed preview of the record under the cursor" })
+require("andrew.jsonl").attach(vim.api.nvim_get_current_buf())

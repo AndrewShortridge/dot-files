@@ -25,7 +25,7 @@
 - [Lint (`<leader>L`)](#lint-leaderl)
   - [Fortran symbols and call sites](#fortran-symbols-and-call-sites)
   - [Fortran references](#fortran-references)
-  - [Fortran capitalization rule](#fortran-capitalization-rule)
+  - [Fortran case rule](#fortran-case-rule)
 - [Type Check (`<leader>a`)](#type-check-leadera)
 - [Trouble / Diagnostics (`<leader>x`)](#trouble--diagnostics-leaderx)
 - [Make / Build (`<leader>m`)](#make--build-leaderm)
@@ -33,6 +33,7 @@
 - [Quit / Session (`<leader>q`)](#quit--session-leaderq)
 - [Vault (`<leader>v`)](#vault-leaderv)
 - [Markdown Editing (`<leader>m` in .md files)](#markdown-editing-leaderm-in-md-files)
+- [JSONL (`<leader>j`)](#jsonl-leaderj)
 - [Bracket Navigation (`]`/`[`)](#bracket-navigation)
 - [Text Objects](#text-objects)
 - [Motions / Jumps (flash.nvim)](#motions--jumps-flashnvim)
@@ -69,6 +70,7 @@ listed before generic ones. Covered by `tests/which_key_icons_spec.lua`.
 | `<leader>f` | Find/Files | fzf-lua fuzzy finder |
 | `<leader>g` | Git | Git operations |
 | `<leader>gh` | Hunks | Gitsigns hunk operations |
+| `<leader>j` | JSONL | Record preview; exists only in JSONL buffers and the record preview |
 | `<leader>l` | Lint | Linting commands |
 | `<leader>m` | Make/Build | Makefile build system (overridden to **Markdown** in `.md` files) |
 | `<leader>o` | _(unused)_ | Was OpenCode AI; keymaps removed 2026-09-06 |
@@ -474,7 +476,7 @@ is for "timeline": `h` could not carry over, `<leader>gh` being the Hunks prefix
 | n | `<leader>gV` | Review a commit | Pick a commit from the log; `<CR>` opens the review tab on the files that commit changed. The picker's other keys are `<leader>gl`'s |
 | n | `<leader>gw` | Review a git worktree | Pick one of the repository's worktrees; `<CR>` opens the review tab on what that checkout holds and this one does not: its commits since the two last had one in common, plus its uncommitted changes. `<C-a>` / `<C-x>` add / delete a worktree |
 | n | `<leader>gt` | File history | Commits that touched the current file; `<CR>` on one shows its diff |
-| n | `<leader>gT` | Repository history | Every commit with its changed files |
+| n | `<leader>gT` | Repository history | Every commit, newest first; `<CR>` on a commit opens the review tab on the files it changed, and `q` there returns to the list |
 
 Inside the review tab the plugin binds its own buffer-local keys and removes
 them when the tab closes. `g?` lists all of them; the ones used most:
@@ -691,16 +693,15 @@ is now purely Rust.
 | Mode | Key | Description | How to Use |
 |------|-----|-------------|------------|
 | n | `<leader>Ll` | Run linters for current buffer | Triggers the configured linter for current filetype |
-| n | `<leader>Lm` | Run ruff (Python) | Manually run Python linter |
 | n | `<leader>Lf` | Toggle Fortran linter | Cycle through available Fortran compilers for linting |
 | n | `<leader>LF` | Run Fortran linter (debug mode) | Verbose output for troubleshooting lint issues |
 | n | `<leader>Lw` | Lint entire Fortran workspace | Lint all `.f90` files in `code/` directory |
 | n | `<leader>LW` | Clear workspace diagnostics | Remove all workspace-level lint diagnostics |
-| n | `<leader>Lc` | Check Fortran capitalization | Flags intrinsics and project procedures that are not ALL CAPS |
-| n | `<leader>LC` | Fix Fortran capitalization (buffer) | Uppercases every flagged name in the current buffer |
-| n | `<leader>Lt` | Toggle the capitalization check | Turns the on-save style check on and off (`vim.g.fortran_case_check`) |
+| n | `<leader>Lc` | Check Fortran name case | Flags intrinsics, project procedures, unit names and `.and.`-style operators that are not lowercase |
+| n | `<leader>LC` | Fix Fortran name case (buffer) | Lowercases every flagged name in the current buffer |
+| n | `<leader>Lt` | Toggle the case check | Turns the on-save style check on and off (`vim.g.fortran_case_check`) |
 
-**Linters by filetype:** Python (ruff), Fortran (gfortran/mpiifx/ifort/ifx/nagfor), JS/TS (eslint), C/C++ (cppcheck)
+**Linters by filetype:** Fortran (gfortran/mpiifx/ifort/ifx/nagfor), JS/TS (eslint), C/C++ (cppcheck). Python is linted by the ruff language server as you type.
 
 ### Fortran symbols and call sites
 
@@ -798,7 +799,7 @@ at all, only the dummy argument `t`; `TYPE(State) :: s` declares `s`,
 
 **Include files are scanned too** (`*.h`, `*.inc`, `*.fh`), because that is
 where F77-descended projects keep their entire declaration section. The
-capitalization fixer still writes only to source files.
+case fixer still writes only to source files.
 
 What the scan handles, none of which a `grep -w call` gets right:
 
@@ -857,33 +858,42 @@ This picker keeps a source-line column, which the symbol pickers drop.
 Unlike the symbol picker this one matches on the **whole row**: every row names
 the same symbol, so the useful way to narrow is by file or by surrounding code.
 
-### Fortran capitalization rule
+### Fortran case rule
 
-**Source:** `lua/andrew/fortran/case.lua`, `lua/andrew/fortran/intrinsics.lua`, `lua/andrew/fortran/keywords.lua`
+**Source:** `lua/andrew/fortran/case.lua`, `lua/andrew/fortran/intrinsics.lua`
 
-House style: every intrinsic procedure, every procedure the project defines,
-and every language keyword is written in FULL CAPITALS:
+House style: Fortran is written in **lowercase** -- keywords, intrinsics,
+project procedures, unit names and operators alike:
 
 ```fortran
-MODULE SOLVER
-  USE PHYSICS, ONLY: HEATING
-  IMPLICIT NONE
-  PUBLIC :: STEP
-  TYPE :: STATE
-    LOGICAL :: active = .TRUE.
-  END TYPE STATE
-CONTAINS
-  SUBROUTINE STEP(s)
-    TYPE(STATE), INTENT(INOUT) :: s
-    IF (s%active .AND. .NOT. (s%t .LT. 0.0d0)) THEN
-      CALL HEATING(s%t)
-    END IF
-  END SUBROUTINE STEP
-END MODULE SOLVER
+module solver
+  use physics, only: heating
+  implicit none
+  public :: step
+  type :: state
+    logical :: active = .true.
+  end type state
+contains
+  subroutine step(s)
+    type(state), intent(inout) :: s
+    if (s%active .and. .not. (s%t < 0.0d0)) then
+      call heating(s%t)
+    end if
+  end subroutine step
+end module solver
 ```
 
-Variable names (`s`, `active`), comments, string literals and numeric literals
-are never touched.
+The check is split three ways so nothing is reported twice:
+
+| Who | Checks |
+|-----|--------|
+| fortitude `S233` (LSP) | language keywords, type specifiers, `intent(in/out/inout)`, `.true.` / `.false.` |
+| fortitude `MOD021` (LSP) | `.eq.` `.ne.` `.lt.` `.le.` `.gt.` `.ge.` -- its fix rewrites them to `==` `/=` `<` `<=` `>` `>=` |
+| this rule | intrinsic procedures in call position, procedures the project defines, module / submodule / program / derived-type names, and `.and.` `.or.` `.not.` `.eqv.` `.neqv.` |
+
+fortitude does not look at procedure or unit names, nor at the logical
+operators, so those are what this rule keeps. Variable names, comments, string
+literals and numeric literals are never touched.
 
 Fortran is case-insensitive, so the rewrite can never change what the code
 means.
@@ -897,53 +907,29 @@ on read and on write, and also as part of `<leader>Ll` (buffer) and
 |---------|--------|
 | `:FortranCaseCheck` | Check the current buffer |
 | `:FortranCaseCheck workspace` | Check every source file under the project root, and fill the quickfix list |
-| `:FortranCaseFix` | Uppercase every flagged name in the current buffer |
+| `:FortranCaseFix` | Lowercase every flagged name in the current buffer |
 | `:FortranCaseFix workspace` | Same across the whole project (asks first -- files not open in a buffer are written straight to disk) |
 | `:FortranCaseClear` | Drop this rule's diagnostics |
 | `:FortranCaseToggle` | Turn the on-save check on / off |
 
-**Procedures.** `NAME(` in invocation position, `CALL NAME` with any whitespace
-between the two, and `SUBROUTINE NAME` / `END SUBROUTINE NAME` so a procedure
-and its calls cannot end up half-capitalized. Names the project does not define
+**Procedures.** `name(` in invocation position, `call name` with any whitespace
+between the two, and `subroutine name` / `end subroutine name` so a procedure
+and its calls cannot end up half-converted. Names the project does not define
 and that are not intrinsics are never touched -- `arr(3)` and `Heating(t)` are
 the same syntax, so an unknown name could be either.
 
 Type specifications are excluded: `real(8) :: x` is a declaration and
 `y = real(i)` is an intrinsic call, and they are the same six characters --
 names that are both a type keyword and an intrinsic (`real`, `logical`, `len`,
-`int`, `char`, `cmplx`, `dble`, `kind`) are skipped in declaration position.
+`int`, `char`, `cmplx`, `dble`, `kind`) are skipped in declaration position,
+where the word is the type keyword S233 already checks.
 
-**Language keywords**, in five classes (`lua/andrew/fortran/keywords.lua`):
-
-| Class | Covers |
-|-------|--------|
-| `control` | `if` `then` `else` `do` `while` `select` `case` `default` `end` `cycle` `exit` `goto` `where` `forall` `associate` `block` `return` `stop` `call` |
-| `unit` | `program` `module` `subroutine` `function` `interface` `contains` `use` `only` `result` `recursive` `pure` `elemental` `procedure` |
-| `declaration` | `implicit` `none` `integer` `real` `character` `type` `class` `dimension` `allocatable` `pointer` `parameter` `intent` `public` `private` ... |
-| `io` | `write` `read` `print` `open` `close` `inquire` `rewind` `flush` `format` |
-| `memory` | `allocate` `deallocate` `nullify` |
-| `operator` | `.and.` `.or.` `.not.` `.eqv.` `.neqv.` `.true.` `.false.` `.eq.` `.ne.` `.lt.` `.le.` `.gt.` `.ge.` |
-
-The `operator` class is matched by its **dots**, not as identifiers, and only
-the letters between them are rewritten -- so `.and.` becomes `.AND.` and the
-replacement stays the same width. The dots are also what makes it safe: `and`,
-`not` and `true` are all legal Fortran variable names, but `.and.` cannot be
-anything else. For the same reason the three guards below do not apply to it --
-`logical :: flag = .true.` sits right of a `::` and is still checked.
-
-**Fortran reserves nothing** -- `integer :: if` is legal, so every keyword is
-also a possible variable name. Uppercasing a variable is harmless but noisy, so
-three positional guards suppress the shapes a variable of that name is written
-in: right of a `::` (the declaration list is variable names), after a `%`
-(`obj%count`), and followed by `=` (`format = '(A)'`, `iostat=ios`, `p => x`,
-`type == 3`). A keyword introduces or terminates a statement, so it is never
-followed by `=`.
-
-Words too common as variable names for those guards to cover are left out of
-the lists entirely -- `value`, `data`, `target`, `len`, `kind`, `error`, and
-every I/O specifier (`unit`, `file`, `status`, `iostat`, ...), which are always
-written `name=` anyway. `in` / `out` / `inout` are checked positionally, only
-inside `intent(...)`.
+**Logical operators.** `.and.` `.or.` `.not.` `.eqv.` `.neqv.` are matched by
+their **dots**, not as identifiers, and only the letters between them are
+rewritten -- so `.AND.` becomes `.and.` and the replacement stays the same
+width. The dots are also what makes it safe: `and` and `not` are legal Fortran
+variable names, but `.and.` cannot be anything else, so
+`logical :: done = .NOT. ok` is checked even though it sits right of a `::`.
 
 **Unit names.** Module, submodule, program and derived-type names are checked
 too (`vim.g.fortran_case_units`). They are not procedures, so they get a rule of
@@ -965,7 +951,7 @@ out of it: `real :: state_of_charge` is untouched.
 
 **Import and access lists.** `use m, only: Heating` and `public :: Heating`
 name existing procedures with no parentheses and no `call`, so they get one
-more rule -- without it a procedure's *calls* would be capitalized while the
+more rule -- without it a procedure's *calls* would be lowercased while the
 line that exports it was not. The entity list of a `public` / `private` /
 `protected` / `external` / `intrinsic` / `import` statement, and everything
 after `only:`, is names. The entity list of a *type declaration* is not:
@@ -982,7 +968,7 @@ also defines a function called `Energy`.
 | `vim.g.fortran_case_defined` | `true` | Check procedures the project defines |
 | `vim.g.fortran_case_documented` | `false` | Also check the names in `snippets/fortran-docs.json` (MPI, OpenMP, custom) |
 | `vim.g.fortran_case_all_calls` | `false` | Also require `CALL` targets the project does not define (external libraries) |
-| `vim.g.fortran_case_keywords` | `true` | `false` disables the keyword rule; a list picks classes, e.g. `{ "control", "operator" }` |
+| `vim.g.fortran_case_operators` | `true` | Check `.and.` `.or.` `.not.` `.eqv.` `.neqv.` |
 | `vim.g.fortran_case_units` | `true` | Check module / submodule / program / derived-type **names** |
 
 ---
@@ -1105,21 +1091,6 @@ Create new notes from templates. Each opens a prompt for the note title and auto
 | n | `<leader>vfp` | Project picker | Quick jump to any project dashboard |
 | n | `<leader>vfS` | Saved searches | Run previously saved search queries |
 
-### Query (`<leader>vq`)
-
-**Source:** `lua/andrew/vault/query/init.lua`
-
-Renders Dataview-like query blocks written in vault query syntax:
-
-| Mode | Key | Description | How to Use |
-|------|-----|-------------|------------|
-| n | `<leader>vqr` | Render query block under cursor | Place cursor in a query block and render its output |
-| n | `<leader>vqa` | Render all query blocks in file | Render every query block in the current file |
-| n | `<leader>vqc` | Clear query output under cursor | Remove rendered output for one query |
-| n | `<leader>vqx` | Clear all query outputs | Remove all rendered outputs in file |
-| n | `<leader>vqq` | Toggle query block | Render or clear the query under cursor |
-| n | `<leader>vqi` | Rebuild query index | Reindex vault for query engine |
-
 ### Edit (`<leader>ve`)
 
 **Source:** `lua/andrew/vault/rename.lua`, `extract.lua`, `export.lua`
@@ -1134,7 +1105,7 @@ Renders Dataview-like query blocks written in vault query syntax:
 
 ### Tasks (`<leader>vx`)
 
-**Source:** `lua/andrew/vault/tasks.lua`, `quicktask.lua`
+**Source:** `lua/andrew/vault/tasks.lua`, `quicktask.lua`, `task_kanban.lua`, `task_timeline.lua`
 
 | Mode | Key | Description | How to Use |
 |------|-----|-------------|------------|
@@ -1142,6 +1113,25 @@ Renders Dataview-like query blocks written in vault query syntax:
 | n | `<leader>vxa` | All tasks | List all tasks including completed |
 | n | `<leader>vxs` | Tasks by state | Filter tasks by their state (picker) |
 | n | `<leader>vxq` | Quick task capture | Quickly add a task to current note or daily log |
+| n | `<leader>vxk` | Kanban board | Tasks in one column per task state |
+| n | `<leader>vxl` | Task timeline | Tasks by due date around today |
+
+**Filter keys** inside the kanban board and the timeline (`task_filter.lua`,
+`task_filter_keymaps.lua`). Each key asks for one clause of the filter; an
+empty answer clears that clause, and the clauses combine with AND. The float's
+title shows the filter in use, written in the search language, which is also
+what the clauses mean: `fd <7d` is `task-due:<7d` in a vault search.
+
+| Mode | Key | Filter by | Answer |
+|------|-----|-----------|--------|
+| n | `fp` | Priority | `2` (at most 2), `>=2`, `1..3` |
+| n | `fd` | Due date | `2026-12-01`, `<7d`, `this-week`, `2026-12-01..2026-12-31` |
+| n | `fs` | Scheduled date | same forms as `fd` |
+| n | `fS` | Task state | `open`, `in-progress`, `done`, `cancelled`, `deferred` |
+| n | `ft` | Text | words in the task |
+| n | `fP` | Project tag | `project` (also matches `project/alpha`), `#project/alpha` |
+| n | `ff` | Search-language task filter | `task-due:<7d task-priority:<=2 -waiting`, `plan OR trip`; only `task-*` conditions and words |
+| n | `fr` | Reset | clears every clause |
 
 ### Check (`<leader>vc`)
 
@@ -1272,6 +1262,44 @@ Renders Dataview-like query blocks written in vault query syntax:
 | n | `<leader>mz` | Toggle callout fold | Collapse/expand an Obsidian callout block (render-markdown) |
 | n | `<leader>mj` | Jump to/from footnote | Toggle between footnote reference `[^1]` and its definition |
 | n | `<leader>mn` | List all footnotes | Browse all footnotes in current file |
+
+---
+
+## JSONL (`<leader>j`)
+
+**Source:** `lua/andrew/jsonl/init.lua`, `lua/andrew/jsonl/record_preview.lua` (buffer-local)
+
+The group exists only in JSONL buffers and in the record preview, the split
+that shows the record under the cursor as formatted JSON beside the file.
+Everywhere else `<leader>j` is free.
+
+| Mode | Key | Description | Scope | How to Use |
+|------|-----|-------------|-------|------------|
+| n | `<leader>jr` | JSONL: toggle the record preview of the record under the cursor | JSONL file, record preview | In the file: opens the preview to the right, focus stays in the file; pressed again, closes it, whichever form it shows. In the preview: closes it |
+| n | `<leader>jR` | JSONL: toggle showing the record under the cursor in full in the record preview | JSONL file, record preview | In the file: with the preview closed, opens it in full form; otherwise shows the record under the cursor in full form, and pressed again, shows it trimmed again; focus stays in the file. In the preview: changes the form of the record it shows, focus stays in the preview |
+| n | `q` | JSONL: close the record preview | Record preview only | `q` in the file still records a macro |
+
+**Full form.** The preview shows a record in its trimmed form: long arrays
+and strings are cut, with a trim marker saying how much more there is, and
+the title counts the places, as in `record 2 of 3 · 3 KB · trimmed in 2 places`.
+`<leader>jR` shows the record in its full form, with nothing trimmed at any
+depth, and the title then ends in `· full`. The size in the title is the
+record's in both forms, so it is there before the full form is asked for;
+there is no prompt and no size limit. A move to another record returns to the
+trimmed form, and so does the record shown in full when the cursor comes back
+to it; a move sideways along the record keeps the full form. The full form is
+JSON text with the record's value, its keys in their order and its numbers as
+written: yanked from the preview (`ggyG` in its window), it pastes as JSON.
+
+**Folding.** Neovim's own fold keys work in the record preview's window
+(`<C-w>l` from the file), which folds the record by indentation. `za` closes
+the object or array the cursor's line belongs to, leaving the lines that open
+and close it visible, and `za` again opens it. `zM` closes everything, leaving
+an outline of the record: its first line, one fold and its last line. `zR`
+opens everything again. A record, and each form of it after `<leader>jR`,
+always appears from its first line and unfolded, whatever was closed or
+scrolled to before. These keys are not mappings of this config, so the table
+above does not list them.
 
 ---
 
@@ -1835,10 +1863,10 @@ Variants: `;ve` = `\varepsilon`, `;vq` = `\vartheta`, `;vf` = `\varphi`
 | `:FortranSymbols` | Fortran definitions **and call sites** in this buffer | fortran/symbols.lua |
 | `:FortranSymbolsWorkspace` | Fortran definitions **and call sites** across the project | fortran/symbols.lua |
 | `:FortranReferences [name]` | Every use of one Fortran name (default: word under cursor) | fortran/symbols.lua |
-| `:FortranCaseCheck [workspace]` | Check procedure-name capitalization | fortran/case.lua |
-| `:FortranCaseFix [workspace]` | Uppercase intrinsic / project procedure names | fortran/case.lua |
-| `:FortranCaseClear` | Clear capitalization diagnostics | fortran/case.lua |
-| `:FortranCaseToggle` | Toggle the on-save capitalization check | fortran/case.lua |
+| `:FortranCaseCheck [workspace]` | Check the case of procedure, unit and operator names | fortran/case.lua |
+| `:FortranCaseFix [workspace]` | Lowercase intrinsic / project procedure / unit / operator names | fortran/case.lua |
+| `:FortranCaseClear` | Clear the case-rule diagnostics | fortran/case.lua |
+| `:FortranCaseToggle` | Toggle the on-save case check | fortran/case.lua |
 
 ---
 
@@ -1849,7 +1877,9 @@ Variants: `;ve` = `\varepsilon`, `;vq` = `\vartheta`, `;vf` = `\varphi`
 | lua_ls | Lua | Conda path, workspace libs |
 | fortls | Fortran | Project symbols; paired with the in-process `fortran-extras` server |
 | fortran-extras | Fortran | In-process Lua LSP: MPI/OpenMP hover, signature help, completion |
-| pylsp | Python | Jedi-based completion |
+| ty | Python | Type checking + hover, completion, goto, signature help, inlay hints |
+| ruff | Python | Imports and linting; `ruff format` runs from conform |
+| basedpyright | Python | Only the checks ty and ruff lack (diagnostics + code actions) |
 | ctags_lsp | C/C++ | For Fortran ISO_C_BINDING headers |
 | rust-analyzer | Rust | Via rustaceanvim plugin |
 

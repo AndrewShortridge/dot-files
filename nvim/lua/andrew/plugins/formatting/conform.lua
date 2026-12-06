@@ -132,10 +132,12 @@ return {
           stdin = true,
         },
 
-        -- fprettify: Fortran formatter (from conda)
+        -- fprettify: Fortran formatter (from conda). `--case 1 1 1 1` writes
+        -- keywords, intrinsic procedures, operators and constants in
+        -- lowercase, the house style (as Helix's languages.toml formatter).
         fprettify = {
           command = conda_fprettify,
-          args = { "--indent=2", "--whitespace=2", "-" },
+          args = { "--indent=2", "--whitespace=2", "--case", "1", "1", "1", "1", "-" },
           stdin = true,
         },
 
