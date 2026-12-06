@@ -13,3 +13,7 @@ container/*.sif.*
 # Scratch clones of plugins kept for reading. Ignored so lua_ls (which honours
 # .gitignore) leaves them out of the workspace diagnostics.
 /temp/
+
+# Session transcripts (~80 MB) for trying the JSONL viewer: data, not config,
+# and may hold private content.
+/example-jsonl-data/
