@@ -22,16 +22,27 @@ import os
 import sys
 import unittest
 
-# repo root on sys.path so `from kittens.* import ...` works.
-sys.path.insert(
-    0, os.path.join(os.path.dirname(__file__), "..", "..", "..")
-)
+# repo root on sys.path so `from kittens.* import ...` works, and scripts/ for
+# the Workspace kitten's command names (kitty_workspaces.kitten_command).
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from kittens.chord_trie import build, navigate, sections, Leaf  # noqa: E402
+from kittens.chord_trie import build, navigate, sections, Leaf, Prefix  # noqa: E402
 from kittens.which_key_nav import (  # noqa: E402
-    char_to_key, display_key, resolve_key,
+    char_to_key,
+    display_key,
+    resolve_key,
 )
 from kittens import which_key_spec as spec_mod  # noqa: E402
+from kitty_workspaces.kitten_command import (  # noqa: E402
+    NEXT,
+    PREVIOUS,
+    SAVE_RECIPE,
+    SELECT,
+    SIDEBAR_FOCUS,
+    SIDEBAR_TOGGLE,
+    kitten_action,
+)
 
 
 # A matches_fn fake: matches() is True only for the key names in `truthy`.
@@ -77,9 +88,7 @@ class ResolveKey(unittest.TestCase):
     def test_first_declared_candidate_wins(self):
         # When matches_fn would be True for several candidates, the FIRST in
         # declared order is returned (drives `for candidate in candidates`).
-        got = resolve_key(
-            ["shift+h", "h"], _fake_matches(["shift+h", "h"]), "H"
-        )
+        got = resolve_key(["shift+h", "h"], _fake_matches(["shift+h", "h"]), "H")
         self.assertEqual(got, "shift+h")
 
     def test_matches_precedes_glyph_fallback(self):
@@ -94,6 +103,7 @@ class ResolveKey(unittest.TestCase):
             if candidate == "boom":
                 raise ValueError("bad key name")
             return candidate == "c"
+
         got = resolve_key(["boom", "c"], matches, "c")
         self.assertEqual(got, "c")
 
@@ -105,20 +115,16 @@ class ResolveKey(unittest.TestCase):
 # walk from the root (flat migration -> every path is a single key). The
 # scrollback action is the EXPANDED kitten form (NOT the kitty_scrollback_nvim
 # alias) — kitty @ action does not expand action_alias.
-_SCROLLBACK = (
-    "kitten "
-    "/home/andrew/.local/share/nvim/lazy/kitty-scrollback.nvim/"
-    "python/kitty_scrollback_nvim.py"
-)
+_SCROLLBACK = "kitten /home/andrew/.local/share/nvim/lazy/kitty-scrollback.nvim/python/kitty_scrollback_nvim.py"
 
 CONF_CHORDS = [
-    (["bar"],   "launch --location=vsplit --cwd=current"),
+    (["bar"], "launch --location=vsplit --cwd=current"),
     (["minus"], "launch --location=hsplit --cwd=current"),
-    (["c"],     "close_window"),
-    (["h"],     "neighboring_window left"),
-    (["j"],     "neighboring_window down"),
-    (["k"],     "neighboring_window up"),
-    (["l"],     "neighboring_window right"),
+    (["c"], "close_window"),
+    (["h"], "neighboring_window left"),
+    (["j"], "neighboring_window down"),
+    (["k"], "neighboring_window up"),
+    (["l"], "neighboring_window right"),
     (["shift+h"], "move_window left"),
     (["shift+j"], "move_window down"),
     (["shift+k"], "move_window up"),
@@ -145,21 +151,40 @@ CONF_CHORDS = [
     (["0"], "goto_tab -1"),
     (["slash"], _SCROLLBACK),
     # added post-cutover (copy mode)
-    (["left_bracket"],
-     "launch --type=overlay --stdin-source=@screen_scrollback "
-     "--stdin-add-formatting --stdin-add-line-wrap-markers "
-     "/home/andrew/.config/kitty/scripts/copy-mode.sh"),
+    (
+        ["left_bracket"],
+        "launch --type=overlay --stdin-source=@screen_scrollback "
+        "--stdin-add-formatting --stdin-add-line-wrap-markers "
+        "/home/andrew/.config/kitty/scripts/copy-mode.sh",
+    ),
     (["shift+slash"], "command_palette"),
-    (["s"], "launch --type=overlay --cwd=current "
-            "/home/andrew/.config/kitty/scripts/session-picker.sh"),
-    (["shift+s"], "launch --type=overlay --cwd=current "
-                  "/home/andrew/.config/kitty/scripts/ksession-save-prompt.sh"),
-    (["f"], "launch --type=overlay --cwd=current "
-            "/home/andrew/.config/kitty/scripts/tab-picker.sh"),
-    (["v"], "launch --type=overlay --cwd=current "
-            "/home/andrew/.config/kitty/scripts/scrollback-viewer.sh"),
-    (["o"], "launch --type=overlay --cwd=current "
-            "/home/andrew/.config/kitty/scripts/project-loader.sh"),
+    # added post-cutover (Drawer, workspaces-drawer issue 01)
+    (["d"], "launch --type=background --cwd=current /home/andrew/.config/kitty/scripts/drawer.py toggle"),
+    (["s"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/session-picker.sh"),
+    (["shift+s"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/ksession-save-prompt.sh"),
+    (["f"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/tab-picker.sh"),
+    (["v"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/scrollback-viewer.sh"),
+    (["o"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/project-loader.sh"),
+]
+
+
+# The `g` Workspaces group (workspaces-drawer issue 02's key table): the only
+# prefix, every chord a NEW two-key path, so no migrated keystroke changes.
+def _kitten(*subcommand):
+    return " ".join(kitten_action(*subcommand))
+
+
+WORKSPACE_CHORDS = [
+    (["g", "o"], "goto_session /home/andrew/.config/kitty/workspaces"),
+    (["g", "c"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/workspace_create.py"),
+    (["g", "s"], _kitten(SAVE_RECIPE)),
+    (["g", "0"], "goto_session -1"),
+    (["g", "x"], "close_session ."),
+    (["g", "n"], _kitten(NEXT)),
+    (["g", "p"], _kitten(PREVIOUS)),
+    *[(["g", str(n)], _kitten(SELECT, str(n))) for n in range(1, 10)],
+    (["g", "b"], _kitten(SIDEBAR_TOGGLE)),
+    (["g", "f"], _kitten(SIDEBAR_FOCUS)),
 ]
 
 
@@ -171,16 +196,21 @@ class SpecIntegrity(unittest.TestCase):
 
     def test_all_conf_chords_present(self):
         # Guard against silently dropping (or adding) a chord: the 27 migrated
-        # chords plus `w` (pane picker), `1`-`9`/`0` (numbered tabs) and `[`
-        # (copy mode), all added after the cutover.
-        self.assertEqual(len(CONF_CHORDS), 39)
-        self.assertEqual(len(spec_mod.SPEC), 39)
+        # chords plus `w` (pane picker), `1`-`9`/`0` (numbered tabs), `[`
+        # (copy mode) and `d` (Drawer), all added after the cutover, plus the
+        # one `g` prefix holding the 18 Workspace chords.
+        self.assertEqual(len(CONF_CHORDS), 40)
+        self.assertEqual(len(WORKSPACE_CHORDS), 18)
+        self.assertEqual(len(spec_mod.SPEC), 41)
+        g_node = navigate(build(spec_mod.SPEC), "g").node
+        self.assertEqual(len(g_node.order), len(WORKSPACE_CHORDS))
 
     def test_every_conf_chord_dispatches_exact_action(self):
         # Walk the trie per key in each path; the terminal node must be a Leaf
-        # whose action equals the OLD conf action string exactly.
+        # whose action equals the OLD conf action string exactly (and, for the
+        # `g` group, issue 02's key table).
         root = build(spec_mod.SPEC)
-        for key_path, expected in CONF_CHORDS:
+        for key_path, expected in CONF_CHORDS + WORKSPACE_CHORDS:
             with self.subTest(chord=">".join(key_path)):
                 node = root
                 result = None
@@ -189,7 +219,8 @@ class SpecIntegrity(unittest.TestCase):
                     if hasattr(result, "node"):
                         node = result.node
                 self.assertIsInstance(
-                    result, Leaf,
+                    result,
+                    Leaf,
                     "chord %r did not resolve to a leaf" % ">".join(key_path),
                 )
                 self.assertEqual(result.action, expected)
@@ -204,16 +235,18 @@ class SpecIntegrity(unittest.TestCase):
         self.assertNotIn("kitty_scrollback_nvim ", result.action + " ")
         self.assertEqual(result.action, _SCROLLBACK)
 
-    def test_spec_is_flat_no_groups(self):
-        # The faithful migration is flat: every native chord is a top-level
-        # leaf, so navigate(root, key) yields a Leaf for every spec key (never
-        # a Prefix). This encodes the "matching today's keystrokes exactly"
-        # decision — no synthetic w/t group that would change keystrokes.
-        # Popup grouping is the display-only "section" label instead.
+    def test_migrated_chords_stay_top_level_and_g_is_the_only_prefix(self):
+        # Every migrated chord keeps its exact keystroke: a single key that
+        # resolves to a Leaf at the root (no synthetic w/t group). New chords
+        # may only live in a NEW group, and `g` (Workspaces) is the only one.
+        # Popup grouping of the flat chords is the display-only "section".
         root = build(spec_mod.SPEC)
-        for key in root.order:
-            with self.subTest(key=key):
-                self.assertIsInstance(navigate(root, key), Leaf)
+        for key_path, _ in CONF_CHORDS:
+            with self.subTest(chord=">".join(key_path)):
+                self.assertEqual(len(key_path), 1)
+                self.assertIsInstance(navigate(root, key_path[0]), Leaf)
+        prefixes = [k for k in root.order if isinstance(navigate(root, k), Prefix)]
+        self.assertEqual(prefixes, ["g"])
 
     def test_every_spec_key_is_reachable_by_typing_its_glyph(self):
         # A real keypress that produces text reaches the driver through
@@ -238,13 +271,29 @@ class SpecIntegrity(unittest.TestCase):
         secs = sections(build(spec_mod.SPEC))
         self.assertEqual(
             [label for label, _ in secs],
-            ["Windows", "Navigate", "Tabs", "Go to tab", "Sessions", "Tools"],
+            ["Windows", "Navigate", "Tabs", "Go to tab", "Sessions", "Tools", "Workspaces"],
         )
-        self.assertEqual(sum(len(rows) for _, rows in secs), len(CONF_CHORDS))
-        # The numbered-tab rows live together so filter_tab_entries trims one
-        # section, never leaving a header over an empty block.
+        # The migrated chords plus the one `g` group row.
+        self.assertEqual(sum(len(rows) for _, rows in secs), len(CONF_CHORDS) + 1)
+        self.assertEqual(dict(secs)["Workspaces"], [("g", "+workspaces", True)])
+        # The numbered-tab rows live together so filter_numbered_sections trims
+        # one section, never leaving a header over an empty block.
         goto = dict(secs)["Go to tab"]
         self.assertEqual([k for k, _, _ in goto], list("1234567890"))
+
+    def test_workspace_group_sections(self):
+        # Inside `g`: the Workspace chords, then `1`-`9` together under their
+        # own header (trimmed to the open Workspaces), then the Sidebar.
+        g_node = navigate(build(spec_mod.SPEC), "g").node
+        secs = sections(g_node)
+        self.assertEqual(
+            [(label, [k for k, _, _ in rows]) for label, rows in secs],
+            [
+                ("Workspaces", ["o", "c", "s", "0", "x", "n", "p"]),
+                ("Go to Workspace", list("123456789")),
+                ("Sidebar", ["b", "f"]),
+            ],
+        )
 
 
 if __name__ == "__main__":

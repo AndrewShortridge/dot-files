@@ -1,0 +1,81 @@
+"""Workspace model: the open Workspaces of one OS window in Workspace order, and the names new Workspaces may take. Pure, no I/O.
+
+Navigation and the Sidebar consume these rows and nothing else; none of them
+re-derives Workspace order or the active Workspace.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Final
+
+_NEW_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
+
+
+@dataclass(frozen=True, slots=True)
+class TabSnapshot:
+    workspace: str | None
+    """Name of the Workspace the tab belongs to; None when it belongs to none."""
+
+
+@dataclass(frozen=True, slots=True)
+class OSWindowSnapshot:
+    tabs: tuple[TabSnapshot, ...]
+    """Every tab of the OS window in tab-bar order, unfiltered."""
+    active_workspace: str | None
+    """Workspace of the active tab; None when it belongs to none."""
+    sidebar_window_id: int | None = None
+    """The Sidebar's window when the Sidebar is docked in this OS window."""
+    sidebar_focused: bool = False
+    """The Sidebar has keyboard focus: it is the active window of the focused OS window."""
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceRow:
+    name: str
+    index: int
+    """1-based position in Workspace order."""
+    is_active: bool
+    tab_count: int
+
+
+def workspace_rows(snapshot: OSWindowSnapshot) -> tuple[WorkspaceRow, ...]:
+    """The open Workspaces in Workspace order: the order of each Workspace's first tab."""
+    tab_counts = Counter(tab.workspace for tab in snapshot.tabs if tab.workspace is not None)
+    return tuple(
+        WorkspaceRow(name=name, index=index, is_active=name == snapshot.active_workspace, tab_count=count)
+        for index, (name, count) in enumerate(tab_counts.items(), start=1)
+    )
+
+
+def active_row(rows: Iterable[WorkspaceRow]) -> WorkspaceRow | None:
+    """The active Workspace's row; None when the active tab belongs to no Workspace."""
+    return next((row for row in rows if row.is_active), None)
+
+
+def visible_tab_count(snapshot: OSWindowSnapshot) -> int | None:
+    """How many tabs the tab bar shows (kitty.conf `tab_bar_filter session:~`); None when unknowable.
+
+    On a tab of a Workspace, kitty shows that Workspace's tabs and those of no
+    Workspace. On a tab of no Workspace, it also shows the tabs of the
+    Workspace switched to last, which `ls` does not report: None.
+    """
+    if snapshot.active_workspace is None:
+        return None
+    return sum(1 for tab in snapshot.tabs if tab.workspace in (None, snapshot.active_workspace))
+
+
+def new_name_problem(name: str) -> str | None:
+    """Why `name` cannot name a new Workspace; None when it can.
+
+    1-64 of A-Z a-z 0-9 . _ -, so the name is safe as a recipe file stem and in
+    kitty's command lines. It never starts with `.` or `-`: a recipe named
+    `.x` would be a hidden file, and `--add-to-session=.` means the source
+    window's session rather than a session named `.`.
+    """
+    if _NEW_NAME.fullmatch(name) is None:
+        return f"{name!r} is not a Workspace name: use 1-64 of A-Z a-z 0-9 . _ -, starting with a letter, digit or _"
+    return None

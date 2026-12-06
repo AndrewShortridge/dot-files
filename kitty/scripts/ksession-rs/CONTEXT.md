@@ -50,7 +50,8 @@ ultimately to `Program::BareShell`.
 
 **Synthetic window**:
 A `model::Window` injected at capture time to represent a tab that filtered
-to zero real kitty windows (every window was `is_self` or an overlay child).
+to zero real kitty windows (every window was `is_self`, an overlay child, or
+marked with the `ksession_skip=1` user var).
 Carries a reserved high `kitty_id >= SYNTHETIC_ID_FLOOR` (default
 `u64::MAX - 1024`) so the patcher can distinguish it from a real window.
 The §C.1 patcher emits a `launch /bin/bash -l` line for each synthetic

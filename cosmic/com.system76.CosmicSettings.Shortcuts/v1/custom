@@ -94,4 +94,10 @@
         ],
         key: "b",
     ): Spawn("/home/andrew/.local/bin/bookmarks --popup --menu"),
+    (
+        modifiers: [
+            Super,
+        ],
+        key: "grave",
+    ): Spawn("/home/andrew/.config/kitty/scripts/drawer.py toggle"),
 }

@@ -60,29 +60,61 @@
 # directory on sys.path first so the sibling top-level imports resolve. (Under
 # the unit tests the modules are imported as kittens.* with repo root on the
 # path, so the second branch still covers that case.)
+# The capture thread's remote-control client (kitty_remote) and the Workspace
+# model behind the popup's numbered-row counts (kitty_workspaces) live in
+# <config>/scripts and are imported lazily by that thread, so that directory
+# goes on sys.path too, after everything else.
 import os as _os
 import sys as _sys
+
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+_sys.path.append(_os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "scripts"))
 
 try:
     from chord_trie import build, sections
     import which_key_spec as _spec_mod
-    from which_key_cache import load_or_build
+    from which_key_cache import cache_dir, load_or_build
     from which_key_nav import (
-        nav_step, char_to_key, display_key, resolve_key, filter_tab_entries,
-        Descend, Dispatch, Pop, CANCEL, STAY, KEY_ESC, KEY_BACKSPACE,
-        buffered_key_decision, HONOR, SOFT_BELL, BEL,
+        nav_step,
+        char_to_key,
+        display_key,
+        resolve_key,
+        filter_numbered_sections,
+        Descend,
+        Dispatch,
+        Pop,
+        CANCEL,
+        STAY,
+        KEY_ESC,
+        KEY_BACKSPACE,
+        buffered_key_decision,
+        HONOR,
+        SOFT_BELL,
+        BEL,
     )
     from which_key_layout import layout_sections
     from which_key_timing import DELAY_S, remaining_delay
 except ImportError:  # imported as kittens.* under the test sys.path
     from kittens.chord_trie import build, sections
     from kittens import which_key_spec as _spec_mod
-    from kittens.which_key_cache import load_or_build
+    from kittens.which_key_cache import cache_dir, load_or_build
     from kittens.which_key_nav import (
-        nav_step, char_to_key, display_key, resolve_key, filter_tab_entries,
-        Descend, Dispatch, Pop, CANCEL, STAY, KEY_ESC, KEY_BACKSPACE,
-        buffered_key_decision, HONOR, SOFT_BELL, BEL,
+        nav_step,
+        char_to_key,
+        display_key,
+        resolve_key,
+        filter_numbered_sections,
+        Descend,
+        Dispatch,
+        Pop,
+        CANCEL,
+        STAY,
+        KEY_ESC,
+        KEY_BACKSPACE,
+        buffered_key_decision,
+        HONOR,
+        SOFT_BELL,
+        BEL,
     )
     from kittens.which_key_layout import layout_sections
     from kittens.which_key_timing import DELAY_S, remaining_delay
@@ -111,6 +143,7 @@ _HEADER_SGR = ("\x1b[1;4;97m", "\x1b[22;24;39m")
 
 # --- interactive main (runs in the overlay subprocess, has a tty) ----------
 
+
 def main(args):
     # kitty imports kept local so the module imports under plain python3.
     from kittens.tui.loop import Loop
@@ -138,11 +171,16 @@ def main(args):
             # the thread finishes. [] = capture failed -> blank background.
             self._bg_lines = []
             self._bg_ready = None
-            # Number of tabs in the OS window the leader was pressed in, so
-            # the popup lists only the numbered-tab chords that can target a
-            # real tab (filter_tab_entries). Fetched in the same background
-            # thread as the snapshot. None = unknown -> show every chord.
+            # Live counts for the popup's numbered rows (filter_numbered_
+            # sections): the tabs `goto_tab N` reaches in the OS window the
+            # leader was pressed in (tab_bar_filter hides other Workspaces'
+            # tabs), and that OS window's open Workspaces. Fetched in the same
+            # background thread as the snapshot. None = unknown -> show every
+            # chord: the socket query failed, or (tabs) the active tab is in
+            # no Workspace, where kitty also shows the tabs of the Workspace
+            # switched to last and `ls` cannot tell which that is.
             self._tab_count = None
+            self._workspace_count = None
             # Set once the chord has resolved (a leaf dispatched, Esc/Backspace
             # cancelled) and the loop is quitting — used to stop draining
             # spawn-window keys after one of them already ended the chord.
@@ -179,8 +217,7 @@ def main(args):
             age = _process_age_s()
             delay = DELAY_S if age is None else remaining_delay(age)
             _wk_test_log("age %r delay %r" % (age, delay))
-            self._timer_id = self.asyncio_loop.call_later(
-                delay, self._on_deadline)
+            self._timer_id = self.asyncio_loop.call_later(delay, self._on_deadline)
 
         # -- spawn-window buffered-key drain (issue 07) ---------------------
         def _drain_buffered_keys(self):
@@ -247,6 +284,7 @@ def main(args):
             except Exception:
                 pass
             import os
+
             for fd in (1, 2, 0):
                 try:
                     ts = os.get_terminal_size(fd)
@@ -269,7 +307,8 @@ def main(args):
             #
             # `state:overlay_parent` matches the window THIS overlay sits over —
             # the window the leader was pressed in — deterministically, via the
-            # overlay relationship (kitty knows `self` from KITTY_WINDOW_ID). Do
+            # overlay relationship (the client names this overlay as the
+            # command's `kitty_window_id`, from KITTY_WINDOW_ID). Do
             # NOT use `recent:N`: that tracks the most-recently-active window in
             # the focused os-window, so it resolves to whatever is focused, not
             # our parent (verified: recent:1 grabbed an unrelated window).
@@ -281,48 +320,27 @@ def main(args):
             # kitty has focused this overlay, which can lag the spawn) overlaps
             # the WAIT_FIRST delay. draw() waits on _bg_ready with a bound.
             # Best-effort: any failure leaves _bg_lines == [] -> blank background.
-            import json
+            import os
             import threading
             import time
+
             self._bg_ready = threading.Event()
 
             def capture():
-                # Tab count first: `ls` needs no focus so it never retries, and
-                # it must be in hand before the first draw. Unfiltered on
-                # purpose — a window `match` prunes non-matching tabs from the
-                # reply — so locate our OS window by the `is_self` marker kitty
-                # sets from the kitty_window_id _rc sends (this overlay's id;
-                # it lives in the parent's tab, hence the parent's OS window).
-                # ls returns its JSON document as a STRING in `data`.
-                resp = _rc("ls", {})
-                if resp is not None and resp.get("ok"):
-                    try:
-                        for osw in json.loads(resp["data"]):
-                            if any(w.get("is_self")
-                                   for t in osw["tabs"] for w in t["windows"]):
-                                self._tab_count = len(osw["tabs"])
-                                break
-                    except (KeyError, TypeError, ValueError):
-                        pass
-                rows = []
+                from kitty_remote.client import KittyRemoteControl
+
+                rc = KittyRemoteControl(timeout=0.3)
+                address = os.environ.get("KITTY_LISTEN_ON", "")
+                window_id = _self_window_id()
                 t0 = time.time()
-                for _attempt in range(8):
-                    resp = _rc("get-text", {"match": "state:overlay_parent",
-                                            "ansi": True, "extent": "screen"})
-                    if resp is None:
-                        break  # transport failure: retrying cannot help
-                    if resp.get("ok") and resp.get("data"):
-                        # One row per newline; drop a trailing empty split.
-                        rows = resp["data"].split("\n")
-                        if rows and rows[-1] == "":
-                            rows.pop()
-                        break
-                    # Typically "No matching windows": kitty has not focused
-                    # this overlay yet, so state:overlay_parent is unresolvable.
-                    time.sleep(0.02)
-                _wk_test_log("capture rows=%d attempts=%d tabs=%r %.1fms" % (
-                    len(rows), _attempt + 1, self._tab_count,
-                    (time.time() - t0) * 1000))
+                # Counts first: `ls` needs no focus so it never retries, and
+                # they must be in hand before the first draw.
+                self._tab_count, self._workspace_count = _numbered_row_counts(rc, address, window_id)
+                rows = _parent_screen(rc, address, window_id)
+                _wk_test_log(
+                    "capture rows=%d tabs=%r workspaces=%r %.1fms"
+                    % (len(rows), self._tab_count, self._workspace_count, (time.time() - t0) * 1000)
+                )
                 self._bg_lines = rows
                 self._bg_ready.set()
 
@@ -337,18 +355,18 @@ def main(args):
             bleeds through them."""
             node = self.stack[-1]
             total_rows, total_cols = self._dimensions()
-            # The capture thread also fills _tab_count; wait for it (bounded)
-            # BEFORE the grid is laid out so the filter sees the live count.
+            # The capture thread also fills the counts; wait for it (bounded)
+            # BEFORE the grid is laid out so the filter sees the live counts.
             # The same wait covers the snapshot painted further down.
             if self._bg_ready is not None:
                 self._bg_ready.wait(0.3)
-            secs = [
-                (label, filter_tab_entries(rows, self._tab_count))
-                for label, rows in sections(node)
-            ]
+            secs = filter_numbered_sections(sections(node), self._tab_count, self._workspace_count)
             # Keys bold magenta, headers bold underline, descriptions plain.
             block = layout_sections(
-                secs, total_cols, key_sgr=_KEY_SGR, header_sgr=_HEADER_SGR,
+                secs,
+                total_cols,
+                key_sgr=_KEY_SGR,
+                header_sgr=_HEADER_SGR,
             )
 
             # Band: a full-width rule separates the snapshot from the entries,
@@ -382,7 +400,7 @@ def main(args):
             for offset, text in enumerate(band):
                 row = top + offset + 1  # 1-based for the cursor move op
                 self.write("\x1b[%d;1H" % row)  # CSI row;1 H -> move cursor
-                self.write("\x1b[2K")           # clear row: drop snapshot beneath
+                self.write("\x1b[2K")  # clear row: drop snapshot beneath
                 self.write(text)
             _wk_test_log("t_draw %.6f" % __import__("time").time())
 
@@ -409,9 +427,7 @@ def main(args):
                 # resolved, which _apply treats as STAY/no-op (popup stays
                 # open).
                 candidates = self.stack[-1].order
-                resolved = resolve_key(
-                    candidates, key_event.matches, key_event.text
-                )
+                resolved = resolve_key(candidates, key_event.matches, key_event.text)
                 if resolved:
                     self._apply(resolved)
 
@@ -511,11 +527,13 @@ def main(args):
 
 # --- impure helpers (run in the overlay subprocess) -------------------------
 
+
 def _process_age_s():
     """Seconds since this process was forked, from Linux /proc (starttime is
     stamped at fork, i.e. essentially at the leader keypress). None where
     /proc is unavailable or unparsable; the caller then falls back to DELAY_S."""
     import os
+
     try:
         with open("/proc/self/stat") as fh:
             stat = fh.read()
@@ -523,147 +541,217 @@ def _process_age_s():
             uptime = float(fh.read().split()[0])
         # Fields after the ")" that closes comm start at field 3; starttime is
         # field 22 -> index 19.
-        start_ticks = int(stat[stat.rindex(")") + 2:].split()[19])
+        start_ticks = int(stat[stat.rindex(")") + 2 :].split()[19])
         return uptime - start_ticks / os.sysconf("SC_CLK_TCK")
     except Exception:
         return None
 
 
-def _rc(cmd, payload, timeout=0.3):
-    """One kitty remote-control roundtrip straight over the listen socket,
-    bypassing a `kitty @` subprocess (~50ms spawn) and kitty.remote_control
-    (~50ms import). Speaks the documented wire frame
-    `ESC P @kitty-cmd <json> ESC \\`; the response uses the same framing.
-    Returns the decoded response dict, or None on any failure (no socket in
-    the environment, connect/timeout error, malformed reply)."""
-    import json
+def _numbered_row_counts(rc, address, window_id):
+    """(visible tabs, open Workspaces) of the OS window holding this overlay,
+    for filter_numbered_sections; None for a count that is unknown.
+
+    `ls` unfiltered on purpose (a window `match` prunes non-matching tabs from
+    the reply): os_window_snapshot locates our OS window by this overlay's id,
+    which lives in the parent's tab, hence the parent's OS window. The visible
+    tab count is None on a tab of no Workspace (kitty_workspaces.domain.
+    visible_tab_count), so the popup then lists every `goto_tab` row."""
+    from kitty_remote.client import RemoteControlError
+    from kitty_workspaces.domain import visible_tab_count, workspace_rows
+    from kitty_workspaces.kitty_snapshot import os_window_snapshot
+
+    try:
+        tree = rc.ls(address)
+    except (OSError, ValueError, RemoteControlError):
+        return None, None
+    snapshot = os_window_snapshot(tree, window_id=window_id)
+    if snapshot is None:
+        return None, None
+    return visible_tab_count(snapshot), len(workspace_rows(snapshot))
+
+
+def _parent_screen(rc, address, window_id):
+    """The visible rows (ANSI, SGR colors kept) of the window this overlay sits
+    over; [] when they cannot be had, which draws a blank background.
+
+    `state:overlay_parent` resolves against `kitty_window_id` (this overlay),
+    and only once kitty has focused the overlay, which can lag the spawn:
+    until then kitty answers "No matching windows" (RemoteControlError), so
+    that retries. A transport failure (OSError: no socket, timeout; ValueError:
+    no unix address, malformed reply) cannot improve by retrying."""
+    import time
+
+    from kitty_remote.client import RemoteControlError
+
+    payload = {"match": "state:overlay_parent", "ansi": True, "extent": "screen"}
+    for _attempt in range(8):
+        try:
+            text = rc.call(address, "get-text", payload, kitty_window_id=window_id)
+        except RemoteControlError:
+            text = None
+        except (OSError, ValueError):
+            return []
+        if text:
+            # One row per newline; drop a trailing empty split.
+            rows = text.split("\n")
+            if rows[-1] == "":
+                rows.pop()
+            return rows
+        time.sleep(0.02)
+    return []
+
+
+def _self_window_id():
+    """This overlay's kitty window id (KITTY_WINDOW_ID), or None outside kitty."""
     import os
-    import socket
-    addr = os.environ.get("KITTY_LISTEN_ON", "")
-    if not addr.startswith("unix:"):
-        return None
+
     try:
-        from kitty.constants import version
-    except Exception:
-        return None
-    path = addr[len("unix:"):]
-    if path.startswith("@"):  # abstract socket namespace
-        path = "\0" + path[1:]
-    # kitty_window_id tells kitty which window is "self" — without it,
-    # self-relative matches like state:overlay_parent resolve to nothing.
-    cmd_obj = {"cmd": cmd, "version": list(version), "payload": payload}
-    try:
-        cmd_obj["kitty_window_id"] = int(os.environ["KITTY_WINDOW_ID"])
+        return int(os.environ["KITTY_WINDOW_ID"])
     except (KeyError, ValueError):
-        pass
-    prefix = b"\x1bP@kitty-cmd"
-    frame = prefix + json.dumps(cmd_obj).encode("utf-8") + b"\x1b\\"
-    try:
-        with socket.socket(socket.AF_UNIX) as s:
-            s.settimeout(timeout)
-            s.connect(path)
-            s.sendall(frame)
-            buf = b""
-            while not buf.endswith(b"\x1b\\"):
-                chunk = s.recv(1 << 16)
-                if not chunk:
-                    break
-                buf += chunk
-        if not buf.startswith(prefix):
-            return None
-        return json.loads(buf[len(prefix):-2])
-    except Exception:
         return None
 
 
-# --- impure dispatch (runs in the overlay subprocess) ----------------------
+# --- dispatch: the sh scripts are pure, _dispatch_action runs them ----------
+
+DISPATCH_LOG_NAME = "dispatch.log"
+FAILURE_TITLE = "which-key: action failed"
+# How long the detached dispatch waits before acting, so this overlay has
+# closed by then (see _run_detached).
+_TEARDOWN_S = 0.2
+# The failure window's program: the message ($1) and the log it went to ($2),
+# shown until Enter.
+_FAILURE_PAGER = ("sh", "-c", 'printf "%s\\n\\nLogged to %s. Press Enter to close.\\n" "$1" "$2"; read -r _', "sh")
+
+
+def dispatch_log_path():
+    """Where failed dispatches are logged: dispatch.log in the which-key cache dir."""
+    return _os.path.join(cache_dir(), DISPATCH_LOG_NAME)
+
+
+def dispatch_script(exe, parent_id, action, log_path):
+    """sh for the detached dispatch: once the overlay has closed, focus the
+    parent window and run `action` on it (`kitty @ action` runs on the ACTIVE
+    window and ignores -m, so focusing first is what targets the parent). If
+    either step fails, the action does not run and the failure is reported."""
+    focus = _sh(exe, "@", "focus-window", "--match", "id:%d" % parent_id)
+    act = _sh(exe, "@", "action", *action.split())
+    report = failure_report(exe, "`%s` failed:" % action, log_path)
+    return "sleep %s; if ! out=$({ %s && %s; } 2>&1); then %s; fi" % (_TEARDOWN_S, focus, act, report)
+
+
+def lookup_failure_script(exe, action, output, log_path):
+    """sh reporting that the window under the overlay was not found, so
+    `action` never ran; `output` is what the lookup said."""
+    what = "found no window under the popup to run `%s` on:" % action
+    return "sleep %s; out=%s; %s" % (_TEARDOWN_S, _sh(output), failure_report(exe, what, log_path))
+
+
+def failure_report(exe, what, log_path):
+    """sh that appends `what` and the failed command's output ($out), with a
+    timestamp, to `log_path`, and shows the same text in an overlay on kitty's
+    active window until Enter. Errors opening that window go to the log too."""
+    log = _sh(log_path)
+    window = _sh(exe, "@", "launch", "--type=overlay", "--title", FAILURE_TITLE, *_FAILURE_PAGER)
+    return "; ".join(
+        (
+            'msg=$(%s "$(date \'+%%F %%T\')" %s "$out")' % (_sh("printf", "%s which-key: %s\n%s"), _sh(what)),
+            "mkdir -p %s" % _sh(_os.path.dirname(log_path)),
+            "printf '%%s\\n' \"$msg\" >>%s" % log,
+            '%s "$msg" %s >/dev/null 2>>%s' % (window, log, log),
+        )
+    )
+
+
+def _sh(*words):
+    """`words` as one sh command line."""
+    from shlex import join
+
+    return join(words)
+
 
 def _dispatch_action(action):
     """Run the chosen chord's action against the window the leader was pressed
     in. Called from main() right after the loop ends. Steps:
       1. resolve the overlay's parent window id (state:overlay_parent) NOW, while
          this overlay is still alive and the relationship resolves, then
-      2. dispatch `kitty @ action -m id:<parent> <action...>` from a short-delayed
-         DETACHED process, so it runs AFTER this overlay has torn down.
+      2. dispatch `action` on it from a short-delayed DETACHED process, so it
+         runs AFTER this overlay has closed (dispatch_script).
 
     The delay+detach is essential, not cosmetic: window-manipulation actions
     (close_window, close_tab, move_window, neighboring_window) resolve against
     the topmost window at the parent's slot. While the overlay is up, THAT is the
     overlay itself — so a synchronous close_window would close the overlay, not
-    the user's window. Dispatching once the overlay is gone targets the real
-    parent cleanly. The parent is matched by concrete id because kitty's action
+    the user's window, and a Workspace recipe saved meanwhile would hold the
+    overlay. The parent is matched by concrete id because kitty's action
     window-matching no-ops on the `state:overlay_parent` selector but works on an
-    id. Best-effort — any failure leaves the chord a silent no-op."""
-    import os
+    id. Any failure, the parent lookup's included, is logged to
+    dispatch_log_path() and shown in a kitty window (failure_report)."""
+    from kitty.constants import kitty_exe
+
+    exe = kitty_exe()
+    parent_id, output = _overlay_parent(exe)
+    _wk_test_log("resolved action=%r parent_id=%r" % (action, parent_id))
+    if parent_id is None:
+        _run_detached(lookup_failure_script(exe, action, output, dispatch_log_path()))
+    else:
+        _run_detached(dispatch_script(exe, parent_id, action, dispatch_log_path()))
+
+
+def _overlay_parent(exe):
+    """(id of the window under this overlay, "") or, when it cannot be found,
+    (None, the lookup's error output).
+
+    `state:overlay_parent` is FOCUS-DEPENDENT in kitty 0.47: it only resolves
+    while this overlay is the focused window, and returns NO matching windows
+    (empty stdout, rc=1) otherwise. The dangerous window is the FAST PATH:
+    `ctrl+space` then a chord key typed within 100ms can quit the loop and reach
+    here BEFORE kitty's GUI loop has finished applying focus to the
+    freshly-launched overlay, so the very first lookup comes back empty. Retry a
+    few times with a short sleep to let focus settle."""
     import json
-    import shlex
     import subprocess
     import time
-    try:
-        from kitty.constants import kitty_exe
-        exe = kitty_exe()
-    except Exception:
-        exe = "kitty"
-    try:
-        # Resolve the overlay's parent window id. `state:overlay_parent` is
-        # FOCUS-DEPENDENT in kitty 0.47: it only resolves while this overlay is
-        # the focused window, and returns NO matching windows (empty stdout,
-        # rc=1) otherwise — at which point json.loads("") would raise and the
-        # chord would silently no-op. The dangerous window is the FAST PATH:
-        # `ctrl+space` then a chord key typed within 100ms can quit the loop and
-        # reach here BEFORE kitty's GUI loop has finished applying focus to the
-        # freshly-launched overlay, so the very first lookup comes back empty.
-        # Retry a few times with a short sleep to let focus settle; each attempt
-        # tolerates empty/garbage stdout instead of crashing on it.
-        ids = []
-        for _attempt in range(6):
+
+    output = ""
+    for _attempt in range(6):
+        try:
             ls = subprocess.run(
-                [exe, "@", "ls", "-m", "state:overlay_parent"],
-                capture_output=True, text=True, timeout=2, env=os.environ,
+                [exe, "@", "ls", "-m", "state:overlay_parent"], capture_output=True, text=True, timeout=2
             )
-            try:
-                ids = [w["id"] for osw in json.loads(ls.stdout)
-                       for tab in osw["tabs"] for w in tab["windows"]]
-            except Exception:
-                ids = []  # empty/non-JSON stdout (overlay not yet focused)
-            if ids:
-                break
-            time.sleep(0.02)
-        _wk_test_log("resolved action=%r parent_ids=%s attempts=%d"
-                     % (action, ids, _attempt + 1))
-        if not ids:
-            return
-        # `kitty @ action <name>` runs the mappable action on the ACTIVE window
-        # and ignores -m (verified: `action -m id:X close_window` closes the
-        # focused window, not X). So focus the parent FIRST, then run the action
-        # on it. focus-window DOES honor --match. In normal use focus is already
-        # on the parent once the overlay closes, so the focus step is a no-op;
-        # it just makes targeting deterministic.
-        focus = [exe, "@", "focus-window", "--match", "id:%d" % ids[0]]
-        act = [exe, "@", "action", *action.split()]
-        # Detached so it outlives this kitten; the short sleep lets the overlay
-        # close first. start_new_session detaches from our process group.
-        inner = "sleep 0.2; %s; %s" % (
-            " ".join(shlex.quote(c) for c in focus),
-            " ".join(shlex.quote(c) for c in act),
-        )
-        if os.environ.get("WK_TEST_LOG"):
-            q = shlex.quote(os.environ["WK_TEST_LOG"])
-            inner = "sleep 0.2; %s; %s >>%s 2>&1; echo dispatched-detached >>%s" % (
-                " ".join(shlex.quote(c) for c in focus),
-                " ".join(shlex.quote(c) for c in act), q, q)
-        subprocess.Popen(
-            ["sh", "-c", inner], start_new_session=True, env=os.environ,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-    except Exception as e:
-        _wk_test_log("EXC %r" % e)
+        except (OSError, subprocess.SubprocessError) as e:
+            return None, str(e)
+        try:
+            ids = [w["id"] for osw in json.loads(ls.stdout) for tab in osw["tabs"] for w in tab["windows"]]
+        except ValueError:
+            ids = []  # empty stdout: the overlay is not focused yet
+        if ids:
+            return ids[0], ""
+        output = ls.stderr or ls.stdout
+        time.sleep(0.02)
+    return None, output
+
+
+def _run_detached(script):
+    """Run `script` under sh in its own session, so it outlives this kitten,
+    holding NO handle on this overlay's pty (stdin included): kitty closes a
+    window only once every handle on its pty is closed, so an inherited stdin
+    would keep the overlay open while the script runs."""
+    import subprocess
+
+    return subprocess.Popen(
+        ["sh", "-c", script],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 def _wk_test_log(msg):
     # Opt-in test hook: only writes when the WK_TEST_LOG env var names a file
     # (set by the e2e test harness via `launch --env`). No-op in normal use.
     import os
+
     path = os.environ.get("WK_TEST_LOG")
     if not path:
         return
@@ -680,12 +768,14 @@ def _wk_test_log(msg):
 # lives in kittens.tui.handler, importable ONLY inside the kitty runtime, so we
 # apply it lazily — the module still imports under plain python3 for the tests.
 
+
 def handle_result(args, answer, target_window_id, boss):
     return  # action dispatched in main(); nothing to do here
 
 
 try:  # only succeeds inside the kitty runtime
     from kittens.tui.handler import result_handler
+
     handle_result = result_handler(no_ui=False)(handle_result)
 except ImportError:
     pass

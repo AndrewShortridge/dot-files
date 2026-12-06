@@ -1,0 +1,67 @@
+# Lint, type and test config for the Drawer and Workspaces features
+# (scripts/drawer.py, scripts/sidebar.py, scripts/workspace_kitten.py, the
+# Workspace watchers and their packages). The ruff rules mirror omp's Python
+# config; basedpyright runs in
+# strict mode. Scoped by explicit include lists so the legacy files are not
+# swept in; each new feature file is added here when it lands.
+
+[tool.ruff]
+line-length = 120
+indent-width = 4
+target-version = "py311"
+include = [
+    "scripts/drawer.py",
+    "scripts/sidebar.py",
+    "scripts/workspace_kitten.py",
+    "scripts/workspace_create.py",
+    "scripts/kitty_workspaces_watcher.py",
+    "scripts/kitty_sidebar_autostart.py",
+    "scripts/kitty_remote/*.py",
+    "scripts/kitty_drawer/*.py",
+    "scripts/kitty_workspaces/*.py",
+    "scripts/tests/remote/*.py",
+    "scripts/tests/drawer/*.py",
+    "scripts/tests/workspaces/*.py",
+]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # isort
+    "UP",      # pyupgrade
+    "B",       # flake8-bugbear
+    "C4",      # comprehensions
+    "PIE",     # misc lints
+    "RUF100",  # unused noqa directives
+]
+ignore = [
+    "E501",  # long lines; the formatter handles real cases
+]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.basedpyright]
+include = [
+    "scripts/drawer.py",
+    "scripts/sidebar.py",
+    "scripts/workspace_kitten.py",
+    "scripts/workspace_create.py",
+    "scripts/kitty_workspaces_watcher.py",
+    "scripts/kitty_sidebar_autostart.py",
+    "scripts/kitty_remote",
+    "scripts/kitty_drawer",
+    "scripts/kitty_workspaces",
+    "scripts/tests/remote",
+    "scripts/tests/drawer",
+    "scripts/tests/workspaces",
+]
+pythonVersion = "3.11"
+typeCheckingMode = "strict"
+# The test dirs mirror unittest discover's `-s <dir>` on sys.path, so each
+# suite's sibling support module (drawer_support, live_support) resolves.
+extraPaths = ["scripts", "scripts/tests/drawer", "scripts/tests/workspaces"]
+
+[tool.pytest.ini_options]
+pythonpath = ["scripts"]
