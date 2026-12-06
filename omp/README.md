@@ -26,7 +26,7 @@ was only set live (it also keeps a `config.yml.bak-<time>` of what it replaces).
 | 2 | Diagnostics on edit | `lsp.*`, `task.enableLsp` in `agent/config.yml` | every `edit`/`write` result, the main agent's and its subagents', carries those servers' diagnostics |
 | 3 | Format on edit | `hooks/post/format.ts` | the language's formatter from languages.toml runs on every edit/write |
 | 4 | Enforced rules | `rules/*.md` | unambiguous violations are stopped before they land |
-| 5 | Principles | `RULES.md` | the user's checking principles, as rules for the agent |
+| 5 | Principles | `RULES.md` | the user's checking and architecture principles, as rules for the agent |
 
 ## Layer 1: language servers (`gen-lsp.py` → `lsp.json`)
 
@@ -222,7 +222,9 @@ Try a rule: `omp ttsr test --rule rules/python-bare-suppression.md --source tool
 
 ## Layer 5: principles (`RULES.md`)
 
-The user's principles as short imperative rules. omp loads
+The user's principles as short imperative rules, in three sections: strict
+checking, writing code the strict checks accept, and architecture (learned
+from the Ghostty and Zed sources, stated for any language). omp loads
 `~/.omp/agent/RULES.md` as the sticky rule `RULES` into every session's system
 prompt (always-apply; readable as `rule://RULES`), subagents included.
 
