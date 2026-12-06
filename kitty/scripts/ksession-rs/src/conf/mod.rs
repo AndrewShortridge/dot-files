@@ -653,11 +653,12 @@ pub fn render(skeleton: &str, session: &SessionFile) -> Result<String, KError> {
         }
 
         if is_launch_line(body) {
-            // Drop transient overlay windows (e.g. the ctrl+space>shift+s
-            // save-prompt that triggered this very save) that kitty's session
-            // skeleton lists but `filter_windows` excluded from the model.
-            // Emitting nothing stops restore from re-spawning them.
-            if !is_filtered_overlay_launch(body, &by_id) {
+            // Drop windows `filter_windows` excluded from the model that
+            // kitty's session skeleton still lists: transient overlays (e.g.
+            // the ctrl+space>shift+s save-prompt that triggered this very
+            // save) and skip-marked docks. Emitting nothing stops restore
+            // from re-spawning them.
+            if !is_filtered_launch(body, &by_id) {
                 out_tmp.push_str(&patch_launch(body, &by_id));
                 out_tmp.push_str(nl);
             }
@@ -719,16 +720,29 @@ fn is_launch_line(body: &str) -> bool {
     rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())
 }
 
-/// True when a skeleton `launch` line describes an overlay window
-/// (`--type=overlay`) that was NOT captured into the model — its
-/// `kitty-unserialize-data` id is absent from `by_id`, or it has no id.
+/// User var that marks a window as "never save" (`launch --var ksession_skip=1`).
+/// The Sidebar dock and Tab drawer docks set it: they are UI, not project state.
+const SKIP_USER_VAR: &str = "ksession_skip";
+
+/// True when the user var `name=value` marks its window as never saved.
+/// Single owner of the skip rule for both the captured model (`filter_windows`
+/// in save.rs) and the skeleton launch lines (`is_filtered_launch`).
+#[must_use]
+pub fn is_skip_user_var(name: &str, value: &str) -> bool {
+    name == SKIP_USER_VAR && value == "1"
+}
+
+/// True when a skeleton `launch` line describes a window `filter_windows`
+/// (save.rs) dropped from the model: one carrying the skip user var
+/// (`--var=ksession_skip=1` or `--var ksession_skip=1`), or an overlay
+/// (`--type=overlay`) that was NOT captured — its `kitty-unserialize-data`
+/// id is absent from `by_id`, or it has no id.
 ///
 /// `kitty @ ls --output-format=session` dumps every live window, including
 /// transient overlays like the ctrl+space>shift+s save-prompt that triggers the
-/// save. `filter_windows` (save.rs) drops those from the captured model, so they
-/// never land in `by_id`; without this guard the renderer would pass the
-/// overlay's `launch --type=overlay …` line straight through and kitty would
-/// re-spawn the save-prompt on every restore.
+/// save and skip-marked docks. Without this guard the renderer would pass their
+/// `launch …` lines straight through and kitty would re-spawn them on every
+/// restore.
 ///
 /// `set_layout_state` may still reference the dropped window's id, but kitty
 /// maps layout-state ids via the `kitty-unserialize-data` token and silently
@@ -736,9 +750,9 @@ fn is_launch_line(body: &str) -> bool {
 /// the blob stays opaque.
 ///
 /// Only the option region (before argv) is scanned, mirroring `patch_launch`'s
-/// tokenisation, so a `--type=overlay` substring inside an argv `-c '…'` string
-/// cannot trigger a false drop.
-fn is_filtered_overlay_launch(line: &str, by_id: &HashMap<u64, &Window>) -> bool {
+/// tokenisation, so a `--type=overlay` or `--var=ksession_skip=1` substring
+/// inside an argv `-c '…'` string cannot trigger a false drop.
+fn is_filtered_launch(line: &str, by_id: &HashMap<u64, &Window>) -> bool {
     let tokens = shlex_split(line);
     let mut iter = tokens.into_iter().skip(1); // skip "launch"
     let mut in_argv = false;
@@ -764,7 +778,19 @@ fn is_filtered_overlay_launch(line: &str, by_id: &HashMap<u64, &Window>) -> bool
             }
             continue;
         }
-        if t == "--var" || t == "--env" {
+        if let Some(v) = t.strip_prefix("--var=") {
+            if is_skip_var_assignment(v) {
+                return true;
+            }
+            continue;
+        }
+        if t == "--var" {
+            if iter.next().is_some_and(|v| is_skip_var_assignment(&v)) {
+                return true;
+            }
+            continue;
+        }
+        if t == "--env" {
             iter.next(); // two-token option: skip value so it isn't read as argv
             continue;
         }
@@ -774,6 +800,13 @@ fn is_filtered_overlay_launch(line: &str, by_id: &HashMap<u64, &Window>) -> bool
         in_argv = true; // first non-option token: argv begins
     }
     is_overlay && unserialize_id.map_or(true, |id| !by_id.contains_key(&id))
+}
+
+/// True when a `--var` value `name=value` is the skip user var.
+fn is_skip_var_assignment(assignment: &str) -> bool {
+    assignment
+        .split_once('=')
+        .is_some_and(|(name, value)| is_skip_user_var(name, value))
 }
 
 // ---------- conf parser ----------
@@ -1228,6 +1261,44 @@ mod tests {
             out.contains("echo"),
             "argv with an overlay substring must be kept, not dropped: {out}"
         );
+    }
+
+    #[test]
+    fn render_drops_ksession_skip_launch_lines() {
+        // Skip-marked docks (Sidebar, Tab drawer) are listed by kitty's
+        // skeleton but must never reach the conf, in either `--var` spelling.
+        // Other values of the var, and the var inside argv, are kept.
+        let w = mk_window(5, Program::BareShell);
+        let s = SessionFile {
+            name: "x".into(),
+            created_at: ts(),
+            schema: 1,
+            kitty_version: String::new(),
+            os_windows: vec![OsWindow {
+                tabs: vec![Tab {
+                    title: None,
+                    layout: "splits".into(),
+                    active_window_idx: 0,
+                    windows: vec![w],
+                }],
+            }],
+        };
+        let skel = "new_tab\nlayout splits\n\
+            launch 'kitty-unserialize-data={\"id\": 5}' /bin/bash -l\n\
+            launch 'kitty-unserialize-data={\"id\": 6}' --var=ksession_skip=1 /usr/bin/sidebar-eq\n\
+            launch 'kitty-unserialize-data={\"id\": 7}' --var ksession_skip=1 /usr/bin/drawer-sp\n\
+            launch 'kitty-unserialize-data={\"id\": 8}' --var=ksession_skip=0 /usr/bin/kept-zero\n\
+            launch 'kitty-unserialize-data={\"id\": 9}' /bin/sh -c 'echo --var=ksession_skip=1'\n\
+            focus\n";
+        let out = render(skel, &s).unwrap();
+        assert!(
+            !out.contains("sidebar-eq"),
+            "`--var=` form must drop: {out}"
+        );
+        assert!(!out.contains("drawer-sp"), "`--var ` form must drop: {out}");
+        assert!(out.contains("kept-zero"), "ksession_skip=0 is kept: {out}");
+        assert!(out.contains("echo"), "argv substring is kept: {out}");
+        assert!(out.contains("--var=ksession_id=uid-5"), "got: {out}");
     }
 
     #[test]

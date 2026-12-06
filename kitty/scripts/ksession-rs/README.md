@@ -5,6 +5,10 @@ embedded nvim editor state, less/man file positions, shell context, tmux
 session structure, and ANSI scrollback — into a kitty session file that
 restores the layout.
 
+Save leaves out the save-prompt overlay and every window launched with the
+user var `ksession_skip=1` (`launch --var ksession_skip=1`), such as the
+Sidebar dock and Tab drawer docks.
+
 ## Requirements
 
 - Rust toolchain (stable)

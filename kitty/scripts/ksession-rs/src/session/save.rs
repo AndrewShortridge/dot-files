@@ -7,7 +7,8 @@
 //!
 //! The orchestrator is responsible for:
 //! - Resolving target OS windows (`--all` / `KITTY_WINDOW_ID` / focused).
-//! - Filtering self + overlay windows (matches ksession.sh:684-686).
+//! - Filtering self, overlay and `ksession_skip=1` windows (matches
+//!   ksession.sh:684-686 plus the skip marker).
 //! - The polluted-title sanitizer (ksession.sh:691-712).
 //! - The shell-descendant promotion that selects `fg_pid`/`fg_exe`
 //!   (ksession.sh:518-554).
@@ -699,7 +700,8 @@ fn resolve_targets(
     Ok(ls.iter().take(1).collect())
 }
 
-/// Filter overlay + self windows from a tab. Mirrors ksession.sh:684-686.
+/// Filter overlay, self and skip-marked windows from a tab. Mirrors
+/// ksession.sh:684-686.
 ///
 /// An overlay window has `overlay_parent: Some(0)` - it's the parent overlay itself.
 /// Overlay children have `overlay_parent: Some(n)` where n > 0.
@@ -715,6 +717,9 @@ fn resolve_targets(
 /// as a spurious extra window. Excluding `KITTY_WINDOW_ID` is the reliable,
 /// transport-independent guard. When unset (CLI save from elsewhere) this is a
 /// no-op.
+///
+/// Windows carrying the skip user var ([`conf::is_skip_user_var`]) are dropped
+/// too: the Sidebar dock and Tab drawer docks are UI, not project state.
 fn filter_windows(tab: &kitty::ls::Tab) -> Vec<&kitty::ls::Window> {
     let self_id: Option<u64> = std::env::var("KITTY_WINDOW_ID")
         .ok()
@@ -727,6 +732,11 @@ fn filter_windows(tab: &kitty::ls::Tab) -> Vec<&kitty::ls::Window> {
             None => true,     // Keep normal windows
             Some(0) => false, // DROP overlay windows (the parent overlay)
             Some(_) => false, // DROP overlay children
+        })
+        .filter(|w| {
+            !w.user_vars
+                .iter()
+                .any(|(name, value)| conf::is_skip_user_var(name, value))
         })
         .collect()
 }
@@ -1286,6 +1296,23 @@ mod tests {
         // Window 3: no overlay_parent -> KEEP
         // Window 4: overlay_parent=0 (overlay itself) -> DROP
         assert_eq!(ids, vec![3]);
+    }
+
+    #[test]
+    fn filter_windows_drops_only_ksession_skip_equal_to_one() {
+        let tab: kitty::ls::Tab = serde_json::from_value(serde_json::json!({
+            "id": 1,
+            "windows": [
+                { "id": 1u64, "pid": 100u32, "user_vars": { "ksession_skip": "1" } },
+                { "id": 2u64, "pid": 200u32, "user_vars": { "ksession_skip": "0" } },
+                { "id": 3u64, "pid": 300u32, "user_vars": { "ksession_skip": "" } },
+                { "id": 4u64, "pid": 400u32, "user_vars": { "other": "1" } },
+                { "id": 5u64, "pid": 500u32 },
+            ]
+        }))
+        .expect("tab json parses");
+        let ids: Vec<u64> = filter_windows(&tab).iter().map(|w| w.id).collect();
+        assert_eq!(ids, vec![2, 3, 4, 5]);
     }
 
     // ---------- tag_cache_paths ----------
