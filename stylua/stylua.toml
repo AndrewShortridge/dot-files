@@ -1,0 +1,9 @@
+# User-level StyLua configuration: used for Lua files with no stylua.toml /
+# .stylua.toml in their directory or above (the nvim config has its own, also
+# 2 spaces). StyLua reads it only with --search-parent-directories, which both
+# editors pass (Helix's languages.toml formatter, nvim's conform).
+# Run: stylua --search-parent-directories FILE
+
+# Indent with 2 spaces; StyLua's own default is tabs.
+indent_type = "Spaces"
+indent_width = 2
