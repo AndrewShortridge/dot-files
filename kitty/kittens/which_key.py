@@ -10,9 +10,11 @@
 # shown and the loop becomes STICKY for the rest of the chord. A fast first key
 # that descends into a group also goes STICKY (level 2+ has no further delay).
 #
-# Once STICKY the popup lists every valid continuation key + its description,
-# anchored at the bottom of the window, and stays open until the user selects a
-# leaf, presses Esc, or Backspaces out at the root. Selecting a sub-prefix
+# Once STICKY the popup lists every valid continuation key + its description
+# in a framed box at the bottom-right of the tab area (the float host in
+# scripts/kitty_float places it; which_key_box sizes and frames it), and stays
+# open until the user selects a leaf, presses Esc, or Backspaces out at the
+# root. Selecting a sub-prefix
 # redraws immediately with that prefix's entries (sub-prefixes show as a single
 # `+group` row). A leaf dispatches its action and closes. Esc cancels with no
 # action. Backspace pops one level; at the root it cancels. An unbound key is
@@ -23,26 +25,32 @@
 # idle-timer re-arm). The pure two-state machine and the DELAY_S / BUDGET_S
 # constants live in which_key_timing; the STICKY per-key reducer is nav_step.
 # The live deadline is BUDGET_S from the kitten's PROCESS START (not from
-# handler init), so the spawn cost counts against the budget; the background
-# screen snapshot is fetched over the remote-control socket in a thread that
+# handler init), so the spawn cost counts against the budget; the counts behind
+# the numbered rows are fetched over the remote-control socket in a thread that
 # overlaps that wait.
-# The richer wcwidth/multi-column grid layout lives in which_key_layout.layout
-# (issue 06); draw() calls it with the real screen width, replacing the issue-03
-# minimal single-column which_key_nav.layout_block. The trie disk
-# cache (issue 05) now backs the module-scope build via which_key_cache.
-# load_or_build, so an unchanged spec is deserialized rather than re-parsed.
+# Box: at the deadline (and on every level change after it) the kitten lays out
+# the level, asks the float host for the box that needs (kitty_float.protocol.
+# request, capped by the AREA_ENV the host set at launch) and draws once the
+# host has resized its screen to that box. Every pane stays visible around it,
+# so nothing of the window beneath is copied in. Losing focus (a click on the
+# box focuses the pane under it, or another window or app takes focus) cancels
+# the chord, so the box never floats over a pane being typed in.
+# The multi-column grid layout lives in which_key_layout (issue 06); the
+# kitten lays the level out at the content width of the box it asks for
+# (which_key_box), the area the host announced. The trie disk cache (issue 05)
+# backs the module-scope build via which_key_cache.load_or_build, so an
+# unchanged spec is deserialized rather than re-parsed.
 #
-# Architecture (custom kitty kitten, two-phase):
-#   main(args)            -> runs in the overlay SUBPROCESS (real tty). Draws
-#                            the popup, reads keys, walks the trie via the pure
-#                            nav_step reducer, and returns the chosen action
-#                            string (or "" to cancel).
-#   handle_result(...)    -> runs IN the kitty process. Dispatches the action
-#                            against the underlying window via boss.
+# Architecture (custom kitty kitten, runs in the overlay SUBPROCESS):
+#   main(args)            -> on the overlay's real tty: draws the popup, reads
+#                            keys, walks the trie via the pure nav_step
+#                            reducer, and dispatches the chosen action itself
+#                            (see the end of main).
+#   handle_result(...)    -> a no-op kept for the kitten framework.
 #
 # IMPORTANT: no kitty imports at module scope, so the pure core (the trie +
 # nav reducer + layout) imports cleanly under plain python3 for the unit tests.
-# All kitty imports live inside main()/handle_result().
+# All kitty imports live inside _popup_types()/handle_result's guard.
 
 # --- pure core (imported by tests; NO kitty imports) ----------------------
 
@@ -60,10 +68,10 @@
 # directory on sys.path first so the sibling top-level imports resolve. (Under
 # the unit tests the modules are imported as kittens.* with repo root on the
 # path, so the second branch still covers that case.)
-# The capture thread's remote-control client (kitty_remote) and the Workspace
-# model behind the popup's numbered-row counts (kitty_workspaces) live in
-# <config>/scripts and are imported lazily by that thread, so that directory
-# goes on sys.path too, after everything else.
+# The remote-control client behind the numbered-row counts (kitty_remote), the
+# Workspace model (kitty_workspaces) and the float protocol (kitty_float) live
+# in <config>/scripts, so that directory goes on sys.path too, after
+# everything else.
 import os as _os
 import sys as _sys
 
@@ -92,6 +100,7 @@ try:
         SOFT_BELL,
         BEL,
     )
+    from which_key_box import HEADER_SGR, KEY_SGR, box_size, content_width, render, title
     from which_key_layout import layout_sections
     from which_key_timing import DELAY_S, remaining_delay
 except ImportError:  # imported as kittens.* under the test sys.path
@@ -116,8 +125,10 @@ except ImportError:  # imported as kittens.* under the test sys.path
         SOFT_BELL,
         BEL,
     )
+    from kittens.which_key_box import HEADER_SGR, KEY_SGR, box_size, content_width, render, title
     from kittens.which_key_layout import layout_sections
     from kittens.which_key_timing import DELAY_S, remaining_delay
+from kitty_float.protocol import AREA_ENV, BoxSize, parse, request
 
 # Build the trie once at import time, via the mtime-keyed disk cache (issue 05):
 # on an unchanged which_key_spec.py the trie is deserialized from
@@ -127,28 +138,50 @@ except ImportError:  # imported as kittens.* under the test sys.path
 # (_TRIE consumed by main()) is unchanged.
 _TRIE = load_or_build(_spec_mod.__file__, _spec_mod.SPEC, build)
 
-# Popup styling: key cells bold in the active theme's magenta (ANSI palette
-# slot 5 via SGR 35), descriptions in the default foreground. Palette-indexed
-# on purpose: kitty resolves the slot from the live theme, so switching themes
-# (themes kitten / `kitty @ set-colors`) restyles the popup with no code or
-# lookup here. Passed to layout() as a width-neutral (on, off) pair so the
-# grid math never sees the escapes; off = bold off (22) + default fg (39).
-_KEY_SGR = ("\x1b[1;35m", "\x1b[22;39m")
-# Section headers: bold + underline in bright white (ANSI palette slot 15 via
-# SGR 97), a step brighter than the default foreground the descriptions use,
-# so they read as labels over the magenta key cells. off = bold off (22) +
-# underline off (24) + default fg (39).
-_HEADER_SGR = ("\x1b[1;4;97m", "\x1b[22;24;39m")
+# How long a size request waits for the host's resize before drawing at the
+# screen's current size (the host clamped it to the size it already had).
+_RESIZE_FALLBACK_S = 0.15
 
 
 # --- interactive main (runs in the overlay subprocess, has a tty) ----------
 
+# The focus report kitty sends once focus tracking is on (CSI O; CSI I is the
+# focus-in, which the popup does not need).
+FOCUS_OUT = "O"
+
 
 def main(args):
-    # kitty imports kept local so the module imports under plain python3.
+    loop_type, driver_type = _popup_types()
+    loop = loop_type()
+    handler = driver_type()
+    loop.loop(handler)
+    # Dispatch the chosen action HERE, in the overlay subprocess, while the
+    # overlay window is still alive — NOT by returning it for handle_result.
+    # handle_result runs during overlay teardown, when kitty's `launch` action
+    # chokes resolving the now-dead active window (a KeyError on its weakref);
+    # the map form `launch --type=overlay kitten ...` does not invoke
+    # handle_result at all. Dispatching from here against the parent window by
+    # explicit id is the path verified to actually perform the action. Return
+    # "" so handle_result (if a future kitty ever calls it) is a clean no-op.
+    if handler.action:
+        _dispatch_action(handler.action)
+    return ""
+
+
+def _popup_types():
+    """The popup's (Loop, Handler) classes, built on kitty's tui: importable
+    only in kitty's runtime, so the module still imports under plain python3."""
     from kittens.tui.loop import Loop
     from kittens.tui.handler import Handler
-    from kittens.tui.operations import clear_screen, set_cursor_visible
+    from kittens.tui.operations import Mode, clear_screen, set_cursor_position, set_cursor_visible, set_mode
+
+    class PopupLoop(Loop):
+        # kitty's Loop drops focus reports; hand the focus-out to the popup.
+        def _on_csi(self, csi):
+            if csi == FOCUS_OUT:
+                self.handler.on_focus_out()
+            else:
+                super()._on_csi(csi)
 
     class WhichKeyDriver(Handler):
         def __init__(self):
@@ -163,22 +196,27 @@ def main(args):
             # STICKY — no timer, every key goes straight through nav_step.
             self._shown = False
             self._timer_id = None
-            # Snapshot of the underlying window's screen (list of ANSI row
-            # strings) so the popup floats OVER the live terminal content like
-            # nvim/Helix which-key instead of blanking the overlay. Captured in
-            # a background thread started from initialize() so it overlaps the
-            # WAIT_FIRST delay instead of adding to it; _bg_ready is set when
-            # the thread finishes. [] = capture failed -> blank background.
-            self._bg_lines = []
-            self._bg_ready = None
+            # The largest box the float host can place (AREA_ENV, set when it
+            # launched this overlay). None without a host (the plain overlay
+            # map): the box then sits at the bottom-right of this screen.
+            self._area = parse(_os.environ.get(AREA_ENV, ""))
+            # The box last asked for and the content width its layout used
+            # (set by _show_level, which always runs before the first draw),
+            # and the draw armed until the host's resize for it arrives.
+            self._requested = None
+            self._layout_width = None
+            self._resize_fallback = None
             # Live counts for the popup's numbered rows (filter_numbered_
             # sections): the tabs `goto_tab N` reaches in the OS window the
             # leader was pressed in (tab_bar_filter hides other Workspaces'
-            # tabs), and that OS window's open Workspaces. Fetched in the same
-            # background thread as the snapshot. None = unknown -> show every
-            # chord: the socket query failed, or (tabs) the active tab is in
-            # no Workspace, where kitty also shows the tabs of the Workspace
-            # switched to last and `ls` cannot tell which that is.
+            # tabs), and that OS window's open Workspaces. Fetched in a
+            # background thread started from initialize(), so the socket
+            # roundtrip overlaps the WAIT_FIRST delay; _counts_ready is set
+            # when it finishes. None = unknown -> show every chord: the socket
+            # query failed, or (tabs) the active tab is in no Workspace, where
+            # kitty also shows the tabs of the Workspace switched to last and
+            # `ls` cannot tell which that is.
+            self._counts_ready = None
             self._tab_count = None
             self._workspace_count = None
             # Set once the chord has resolved (a leaf dispatched, Esc/Backspace
@@ -188,8 +226,9 @@ def main(args):
 
         def initialize(self):
             _wk_test_log("t_init %.6f" % __import__("time").time())
-            self.write(set_cursor_visible(False))
-            self._start_background_capture()
+            # Focus tracking on, so losing focus reaches on_focus_out.
+            self.write(set_cursor_visible(False) + set_mode(Mode.FOCUS_TRACKING))
+            self._start_count_query()
             # Spawn-window guard (issue 07 / story 30): consume any key the user
             # typed before the overlay grabbed the tty. Honor it where it maps
             # to a real transition at this level; otherwise drop it rather than
@@ -255,7 +294,7 @@ def main(args):
                 return
             self._timer_id = None
             self._shown = True  # enter STICKY
-            self.draw()
+            self._show_level()
 
         def _cancel_timer(self):
             # Disarm the WAIT_FIRST deadline (a key arrived first). The asyncio
@@ -271,12 +310,10 @@ def main(args):
         # -- rendering ------------------------------------------------------
         def _dimensions(self):
             # (rows, cols) of the overlay window. kitty 0.47 exposes the size as
-            # self.screen_size, a ScreenSize with .rows/.cols (NOT .columns —
-            # accessing .columns raises AttributeError, which previously dropped
-            # us into the fallback: width 80 and a top-anchored band). It can
-            # still read 0 before the first resize event, so fall back to the
-            # controlling tty, then a 24x80 default. Used for BOTH the grid width
-            # and the bottom-anchor row math so they always agree.
+            # self.screen_size, a ScreenSize with .rows/.cols (NOT .columns).
+            # It can still read 0 before the first resize event, so fall back
+            # to the controlling tty, then a 24x80 default. Used for BOTH the
+            # box size and the draw's bottom-right anchor so they always agree.
             try:
                 ss = self.screen_size
                 if ss.rows and ss.cols:
@@ -294,115 +331,104 @@ def main(args):
                     pass
             return 24, 80
 
-        def _term_width(self):
-            # Grid width in columns (see _dimensions for the size sourcing).
-            return self._dimensions()[1]
+        def _screen_box(self):
+            # The overlay's screen as a box size (see _dimensions).
+            rows, cols = self._dimensions()
+            return BoxSize(cols, rows)
 
-        def _start_background_capture(self):
-            # Snapshot the UNDERLYING window's screen so the popup can float over
-            # the live terminal content (nvim/Helix look) instead of blanking the
-            # opaque overlay. A kitten overlay is a separate opaque kitty window —
-            # kitty never blends it with the window beneath — so the only way to
-            # "see through" is to repaint a copy of that window's cells here.
-            #
-            # `state:overlay_parent` matches the window THIS overlay sits over —
-            # the window the leader was pressed in — deterministically, via the
-            # overlay relationship (the client names this overlay as the
-            # command's `kitty_window_id`, from KITTY_WINDOW_ID). Do
-            # NOT use `recent:N`: that tracks the most-recently-active window in
-            # the focused os-window, so it resolves to whatever is focused, not
-            # our parent (verified: recent:1 grabbed an unrelated window).
-            # ansi preserves SGR colors, extent=screen returns exactly the
-            # visible rows.
-            #
-            # Runs in a daemon thread so the socket roundtrip (~10ms, plus
-            # focus-settle retries: state:overlay_parent only resolves once
-            # kitty has focused this overlay, which can lag the spawn) overlaps
-            # the WAIT_FIRST delay. draw() waits on _bg_ready with a bound.
-            # Best-effort: any failure leaves _bg_lines == [] -> blank background.
-            import os
+        def _start_count_query(self):
+            # Fetch the numbered-row counts in a daemon thread so the socket
+            # roundtrip (~10ms) overlaps the WAIT_FIRST delay; _block waits on
+            # _counts_ready with a bound. Best-effort: a failed query leaves
+            # both counts None, which shows every numbered chord.
             import threading
             import time
 
-            self._bg_ready = threading.Event()
+            self._counts_ready = threading.Event()
 
-            def capture():
+            def query():
                 from kitty_remote.client import KittyRemoteControl
 
                 rc = KittyRemoteControl(timeout=0.3)
-                address = os.environ.get("KITTY_LISTEN_ON", "")
-                window_id = _self_window_id()
+                address = _os.environ.get("KITTY_LISTEN_ON", "")
                 t0 = time.time()
-                # Counts first: `ls` needs no focus so it never retries, and
-                # they must be in hand before the first draw.
-                self._tab_count, self._workspace_count = _numbered_row_counts(rc, address, window_id)
-                rows = _parent_screen(rc, address, window_id)
+                self._tab_count, self._workspace_count = _numbered_row_counts(rc, address, _self_window_id())
                 _wk_test_log(
-                    "capture rows=%d tabs=%r workspaces=%r %.1fms"
-                    % (len(rows), self._tab_count, self._workspace_count, (time.time() - t0) * 1000)
+                    "counts tabs=%r workspaces=%r %.1fms"
+                    % (self._tab_count, self._workspace_count, (time.time() - t0) * 1000)
                 )
-                self._bg_lines = rows
-                self._bg_ready.set()
+                self._counts_ready.set()
 
-            threading.Thread(target=capture, daemon=True).start()
+            threading.Thread(target=query, daemon=True).start()
 
+        def _block(self, width):
+            # The current level laid out `width` columns wide: rows grouped
+            # under their section headers, keys bold magenta, headers bold
+            # underline, descriptions plain. Waits (bounded) for the counts so
+            # the numbered rows are filtered with the live values.
+            if self._counts_ready is not None:
+                self._counts_ready.wait(0.3)
+            secs = filter_numbered_sections(sections(self.stack[-1]), self._tab_count, self._workspace_count)
+            return layout_sections(secs, width, key_sgr=KEY_SGR, header_sgr=HEADER_SGR)
+
+        def _title(self):
+            return title([display_key(k) for k in self.breadcrumb])
+
+        def _show_level(self):
+            """Ask for the box the current level needs and draw it once the
+            screen has that size: now when it already has, else on the host's
+            resize (on_resize), or after _RESIZE_FALLBACK_S when the host had
+            nothing to resize (it clamped the box to the size it already had).
+            Without a float host nobody resizes this screen, so draw now.
+            A request the host will answer with a resize clears the screen in
+            the same write: until the redraw the box shows blank, never the
+            previous level's frame at the new size."""
+            area = self._area or self._screen_box()
+            self._layout_width = content_width(area)
+            self._requested = box_size(self._block(self._layout_width), self._title(), area)
+            self._cancel_resize_fallback()
+            if self._area is None or self._screen_box() == self._requested:
+                self.write(request(self._requested))
+                self.draw()
+            else:
+                self.write(clear_screen() + request(self._requested))
+                self._resize_fallback = self.asyncio_loop.call_later(_RESIZE_FALLBACK_S, self.draw)
+
+        def _cancel_resize_fallback(self):
+            if self._resize_fallback is not None:
+                self._resize_fallback.cancel()
+                self._resize_fallback = None
+
+        def on_resize(self, new_size):
+            # The host resized the box (a size request, or the kitty window
+            # changed size): redraw at the new size. Hidden (WAIT_FIRST) there
+            # is nothing drawn to redo.
+            super().on_resize(new_size)
+            if self._shown:
+                self.draw()
+
+        @Handler.atomic_update
         def draw(self):
-            """Paint a snapshot of the underlying window as the background, then
-            overlay the bottom-anchored band: a full-width rule, the breadcrumb
-            header (if descended) followed by the wcwidth-aware multi-column grid
-            block (rows grouped under their section headers), last line on the
-            bottom row. The band rows are cleared first so the snapshot never
-            bleeds through them."""
-            node = self.stack[-1]
-            total_rows, total_cols = self._dimensions()
-            # The capture thread also fills the counts; wait for it (bounded)
-            # BEFORE the grid is laid out so the filter sees the live counts.
-            # The same wait covers the snapshot painted further down.
-            if self._bg_ready is not None:
-                self._bg_ready.wait(0.3)
-            secs = filter_numbered_sections(sections(node), self._tab_count, self._workspace_count)
-            # Keys bold magenta, headers bold underline, descriptions plain.
-            block = layout_sections(
-                secs,
-                total_cols,
-                key_sgr=_KEY_SGR,
-                header_sgr=_HEADER_SGR,
-            )
-
-            # Band: a full-width rule separates the snapshot from the entries,
-            # so the popup reads as a distinct panel at the bottom. Heavy box
-            # glyph in bold bright white (same SGR family as the headers) so
-            # the edge stands out against the dimmed snapshot. At the root the
-            # section headers label the block; a breadcrumb line is added only
-            # once descended into a prefix (trail of keys so far).
-            band = ["\x1b[1;97m%s\x1b[22;39m" % ("━" * total_cols)]
-            if self.breadcrumb:
-                trail = " ".join(display_key(k) for k in self.breadcrumb)
-                band.append("which-key: %s" % trail)
-            band.extend(block)
-
-            self.write(clear_screen())
-
-            # Background snapshot: paint the captured rows top-down. The
-            # capture thread normally finished during the WAIT_FIRST delay
-            # (and draw already waited on _bg_ready above, bounded, so a dead
-            # socket can only cost a blank background, never a hung popup).
-            # Reset SGR after each row so a trailing color can't tint the next
-            # row or the band.
-            for i, line in enumerate(self._bg_lines[:total_rows]):
-                self.write("\x1b[%d;1H" % (i + 1))
-                self.write(line)
-                self.write("\x1b[0m")
-
-            # Anchor so the last band line sits on the bottom row of the window.
-            top = max(0, total_rows - len(band))
-            self.write("\x1b[0m")
-            for offset, text in enumerate(band):
-                row = top + offset + 1  # 1-based for the cursor move op
-                self.write("\x1b[%d;1H" % row)  # CSI row;1 H -> move cursor
-                self.write("\x1b[2K")  # clear row: drop snapshot beneath
-                self.write(text)
-            _wk_test_log("t_draw %.6f" % __import__("time").time())
+            """Draw the box, as one synchronized update: the current level
+            framed under its title, at the bottom-right of the screen (which
+            under the float host is the box itself). The box is the size last
+            asked for, cut to the screen when the host clamped it; the content
+            keeps the layout the size was computed from unless the box got
+            narrower (re-laying it out for a box sized to it could pack fewer
+            columns)."""
+            self._cancel_resize_fallback()
+            screen = self._screen_box()
+            wanted = self._requested
+            size = wanted.clamped(screen)
+            width = self._layout_width if size.columns == wanted.columns else content_width(size)
+            lines = render(self._block(width), self._title(), size)
+            top = screen.lines - size.lines
+            left = screen.columns - size.columns
+            out = [clear_screen()]
+            for offset, line in enumerate(lines):
+                out.append(set_cursor_position(left, top + offset) + line)
+            self.write("".join(out))
+            _wk_test_log("t_draw %.6f %dx%d" % (__import__("time").time(), size.columns, size.lines))
 
         # -- input ----------------------------------------------------------
         def on_text(self, text, in_bracketed_paste=False):
@@ -445,7 +471,7 @@ def main(args):
                     self._shown = True  # enter STICKY
                     self.stack.append(result.node)
                     self.breadcrumb.append(key)
-                    self.draw()
+                    self._show_level()
                 elif isinstance(result, Dispatch):
                     self._cancel_timer()
                     self.action = result.action
@@ -467,12 +493,12 @@ def main(args):
             if isinstance(result, Descend):
                 self.stack.append(result.node)
                 self.breadcrumb.append(key)
-                self.draw()
+                self._show_level()
             elif isinstance(result, Pop):
                 self.stack.pop()
                 if self.breadcrumb:
                     self.breadcrumb.pop()
-                self.draw()
+                self._show_level()
             elif isinstance(result, Dispatch):
                 self.action = result.action
                 self._done = True
@@ -509,20 +535,15 @@ def main(args):
             self._done = True
             self.quit_loop(0)
 
-    loop = Loop()
-    handler = WhichKeyDriver()
-    loop.loop(handler)
-    # Dispatch the chosen action HERE, in the overlay subprocess, while the
-    # overlay window is still alive — NOT by returning it for handle_result.
-    # handle_result runs during overlay teardown, when kitty's `launch` action
-    # chokes resolving the now-dead active window (a KeyError on its weakref);
-    # the map form `launch --type=overlay kitten ...` does not invoke
-    # handle_result at all. Dispatching from here against the parent window by
-    # explicit id is the path verified to actually perform the action. Return
-    # "" so handle_result (if a future kitty ever calls it) is a clean no-op.
-    if handler.action:
-        _dispatch_action(handler.action)
-    return ""
+        def on_focus_out(self):
+            # Focus moved away (a click on the box focuses the pane under it,
+            # or another window or app took focus): cancel the chord, so the
+            # box never floats over a pane the user is typing in.
+            self.action = ""
+            self._done = True
+            self.quit_loop(0)
+
+    return PopupLoop, WhichKeyDriver
 
 
 # --- impure helpers (run in the overlay subprocess) -------------------------
@@ -568,37 +589,6 @@ def _numbered_row_counts(rc, address, window_id):
     if snapshot is None:
         return None, None
     return visible_tab_count(snapshot), len(workspace_rows(snapshot))
-
-
-def _parent_screen(rc, address, window_id):
-    """The visible rows (ANSI, SGR colors kept) of the window this overlay sits
-    over; [] when they cannot be had, which draws a blank background.
-
-    `state:overlay_parent` resolves against `kitty_window_id` (this overlay),
-    and only once kitty has focused the overlay, which can lag the spawn:
-    until then kitty answers "No matching windows" (RemoteControlError), so
-    that retries. A transport failure (OSError: no socket, timeout; ValueError:
-    no unix address, malformed reply) cannot improve by retrying."""
-    import time
-
-    from kitty_remote.client import RemoteControlError
-
-    payload = {"match": "state:overlay_parent", "ansi": True, "extent": "screen"}
-    for _attempt in range(8):
-        try:
-            text = rc.call(address, "get-text", payload, kitty_window_id=window_id)
-        except RemoteControlError:
-            text = None
-        except (OSError, ValueError):
-            return []
-        if text:
-            # One row per newline; drop a trailing empty split.
-            rows = text.split("\n")
-            if rows[-1] == "":
-                rows.pop()
-            return rows
-        time.sleep(0.02)
-    return []
 
 
 def _self_window_id():

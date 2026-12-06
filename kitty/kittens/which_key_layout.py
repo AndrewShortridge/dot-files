@@ -3,16 +3,17 @@
 #
 # This module is the full grid layout: it takes a node's rows grouped into
 # sections (chord_trie.sections(node) -> [(label, [(key, desc, is_group)])])
-# plus the terminal width and returns the rendered popup lines. It replaces the
-# minimal single-column `layout_block` (issue 03) at the renderer —
-# which_key.py::draw() calls `layout_sections(sections(node), term_width)`;
+# plus the box's content width and returns the rendered popup lines.
+# which_key.py lays out the current level with `layout_sections(sections(node),
+# width)` at the content width of the box it asks the float host for;
 # `layout(entries, term_width)` is the flat (headerless) special case.
 #
 # Design (combining Helix + which-key.nvim):
-#   - Display widths are computed with a wcwidth-equivalent width (`str_width`),
-#     so wide / East-Asian / combining characters in keys and descriptions stay
-#     aligned. Padding is by DISPLAY width, never str.ljust (which counts code
-#     points and would break the separator column on wide glyphs).
+#   - Display widths come from text_cells (scripts/text_cells.py, the one
+#     display-width owner), so wide / East-Asian / combining characters in keys
+#     and descriptions stay aligned. Padding is by DISPLAY width, never
+#     str.ljust (which counts code points and would break the separator
+#     column on wide glyphs).
 #   - Entries pack into multiple columns when numerous: a single rendered box
 #     width is computed, then box_count / height / column-first fill per the
 #     which-key.nvim formula.
@@ -27,15 +28,14 @@
 #   - Descriptions are truncated (with an ellipsis) on narrow terminals rather
 #     than wrapped chaotically — no line ever exceeds the terminal width.
 #
-# PURE: no kitty imports, no terminal, no I/O. Stdlib only (`unicodedata`,
-# `math`), so it imports under plain python3 / kitty's bundled python alike and
-# the unit tests run with zero third-party deps. In particular the display
-# width is derived from `unicodedata` (combining/control -> 0, East-Asian W|F
-# -> 2, else 1), which is column-equivalent to the `wcwidth` package for the
-# relevant cases but needs no third-party dependency (PRD: pure-stdlib).
+# PURE: no kitty imports, no terminal, no I/O. Stdlib only, plus text_cells
+# from <config>/scripts (on sys.path in the kitten and the tests alike), so it
+# imports under plain python3 / kitty's bundled python and the unit tests run
+# with zero third-party deps (PRD: pure-stdlib).
 
 import math
-import unicodedata
+
+from text_cells import cell_width, truncate
 
 # Same dual import idiom as the sibling modules: top-level when path-launched as
 # a custom kitten, package-qualified under the test sys.path.
@@ -47,71 +47,20 @@ except ImportError:  # imported as kittens.* under the test sys.path
 
 # --- constants -------------------------------------------------------------
 
-SEP = "→"           # separator glyph between the key cell and the description
-COL_SEP = " │ "     # gutter between packed grid columns: a vertical rule
+SEP = "→"  # separator glyph between the key cell and the description
+COL_SEP = " │ "  # gutter between packed grid columns: a vertical rule
 SPACING = len(COL_SEP)  # gutter display width (COL_SEP is all width-1 chars)
 GROUP_PREFIX = "+"  # leading marker on group key cells
 
 # Fixed inner padding inside one box: "<keycell>  <SEP>  <desc>".
-_PAD = 2            # two spaces on each side of the separator
+_PAD = 2  # two spaces on each side of the separator
 
 
-# --- display width (wcwidth-equivalent, pure stdlib) -----------------------
-
-def char_width(ch):
-    """Display width of a single character, in terminal columns.
-
-    Combining marks and C0/C1 control characters (incl. NUL) occupy 0 columns;
-    East-Asian Wide/Fullwidth characters occupy 2; everything else 1. This is
-    column-equivalent to wcwidth.wcwidth for the cases this layout meets, with
-    no third-party dependency."""
-    o = ord(ch)
-    if o == 0:
-        return 0
-    if o < 32 or 0x7F <= o < 0xA0:  # C0 / DEL / C1 controls
-        return 0
-    if unicodedata.combining(ch):
-        return 0
-    if unicodedata.east_asian_width(ch) in ("W", "F"):
-        return 2
-    return 1
-
-
-def str_width(s):
-    """Display width of a string in terminal columns (the wcwidth-equivalent
-    sum of per-character widths). This is the alignment unit the whole layout
-    pads and truncates by."""
-    return sum(char_width(c) for c in s)
-
-
-assert str_width(COL_SEP) == SPACING, "COL_SEP must be width-1 characters only"
-
-
-def truncate(s, max_width):
-    """Cut `s` to at most `max_width` DISPLAY columns.
-
-    If the string is cut, the result ends with '…' (width 1) and the whole
-    result (including the ellipsis) still fits within `max_width`. Width-aware,
-    so a wide glyph is never half-emitted. `max_width <= 0` -> "".
-    """
-    if max_width <= 0:
-        return ""
-    if str_width(s) <= max_width:
-        return s
-    # Need room for the trailing ellipsis (width 1).
-    budget = max_width - 1
-    out = []
-    used = 0
-    for ch in s:
-        w = char_width(ch)
-        if used + w > budget:
-            break
-        out.append(ch)
-        used += w
-    return "".join(out) + "…"
+assert cell_width(COL_SEP) == SPACING, "COL_SEP must be width-1 characters only"
 
 
 # --- entry sorting / cell formatting ---------------------------------------
+
 
 def sort_entries(entries):
     """STABLE partition: plain (is_group False) rows first in declared order,
@@ -138,9 +87,9 @@ def format_cells(entries):
 # --- the public entry points -------------------------------------------------
 
 # Column line kinds (internal): what one row of one packed column holds.
-_HEADER = 0   # payload: section label
-_CELL = 1     # payload: (key_cell, desc, is_group)
-_BLANK = 2    # separator between two sections stacked in the same column
+_HEADER = 0  # payload: section label
+_CELL = 1  # payload: (key_cell, desc, is_group)
+_BLANK = 2  # separator between two sections stacked in the same column
 
 
 def layout(entries, term_width, key_sgr=None):
@@ -179,12 +128,11 @@ def layout_sections(sections, term_width, key_sgr=None, header_sgr=None):
 
     all_cells = [c for _, cells in units for c in cells]
     n = len(all_cells)
-    sep_w = str_width(SEP)
-    key_w = max(str_width(kc) for kc, _, _ in all_cells)
+    sep_w = cell_width(SEP)
+    key_w = max(cell_width(kc) for kc, _, _ in all_cells)
     # Columns consumed by everything except the description in one box.
     fixed = key_w + _PAD + sep_w + _PAD
-    header_w = max((str_width(lb) for lb, _ in units if lb is not None),
-                   default=0)
+    header_w = max((cell_width(lb) for lb, _ in units if lb is not None), default=0)
 
     # Cap the description column so a single box never exceeds the terminal.
     max_desc = term_width - fixed
@@ -195,7 +143,7 @@ def layout_sections(sections, term_width, key_sgr=None, header_sgr=None):
         desc_w = max_desc
         box_count = 1
     else:
-        natural_desc = max(str_width(d) for _, d, _ in all_cells)
+        natural_desc = max(cell_width(d) for _, d, _ in all_cells)
         desc_w = min(natural_desc, max_desc)
         # Widest possible column: a box, or a header label if that is wider.
         box_width_full = max(fixed + desc_w, min(header_w, term_width))
@@ -216,9 +164,9 @@ def layout_sections(sections, term_width, key_sgr=None, header_sgr=None):
     # does by the time one column holds everything.
     total = sum(len(cells) + (label is not None) for label, cells in units)
     height = max(
-        1, math.ceil(total / box_count),
-        max((len(cells) + 1 for label, cells in units if label is not None),
-            default=0),
+        1,
+        math.ceil(total / box_count),
+        max((len(cells) + 1 for label, cells in units if label is not None), default=0),
     )
     while True:
         columns = _pack(units, height)
@@ -231,16 +179,14 @@ def layout_sections(sections, term_width, key_sgr=None, header_sgr=None):
     widths = []
     for col in columns:
         cells = [p for kind, p in col if kind == _CELL]
-        kw = max((str_width(kc) for kc, _, _ in cells), default=0)
+        kw = max((cell_width(kc) for kc, _, _ in cells), default=0)
         if show_desc:
-            dw = min(max((str_width(d) for _, d, _ in cells), default=0),
-                     desc_w)
+            dw = min(max((cell_width(d) for _, d, _ in cells), default=0), desc_w)
             bw = kw + _PAD + sep_w + _PAD + dw
         else:
             dw = 0
             bw = kw
-        hw = max((str_width(p) for kind, p in col if kind == _HEADER),
-                 default=0)
+        hw = max((cell_width(p) for kind, p in col if kind == _HEADER), default=0)
         widths.append((kw, dw, max(bw, min(hw, term_width))))
 
     k_on, k_off = key_sgr if key_sgr else ("", "")
@@ -262,10 +208,14 @@ def layout_sections(sections, term_width, key_sgr=None, header_sgr=None):
                 boxes.append((text, h_on + text + h_off))
             else:
                 kc, desc, _ = payload
-                pad = " " * (kw - str_width(kc))
+                pad = " " * (kw - cell_width(kc))
                 if show_desc:
                     rest = "%s%s%s%s%s" % (
-                        pad, " " * _PAD, SEP, " " * _PAD, truncate(desc, dw),
+                        pad,
+                        " " * _PAD,
+                        SEP,
+                        " " * _PAD,
+                        truncate(desc, dw),
                     )
                 else:
                     rest = pad
@@ -281,7 +231,7 @@ def layout_sections(sections, term_width, key_sgr=None, header_sgr=None):
         for ci in range(last + 1):
             plain, styled = boxes[ci] if boxes[ci] is not None else ("", "")
             if ci != last:
-                styled += " " * (widths[ci][2] - str_width(plain)) + COL_SEP
+                styled += " " * (widths[ci][2] - cell_width(plain)) + COL_SEP
             parts.append(styled)
         lines.append("".join(parts).rstrip())
     return lines

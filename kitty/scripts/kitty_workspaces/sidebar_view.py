@@ -20,7 +20,8 @@ import enum
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from kitty_workspaces.cells import cell_width, fit
+from text_cells import cell_width, fit
+
 from kitty_workspaces.domain import WorkspaceRow, active_row
 
 HEADER = "Workspaces"

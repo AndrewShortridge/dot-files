@@ -88,9 +88,11 @@ def load_kitten(path: Path) -> HandleResult:
 
 
 def kitten_copy(directory: Path) -> Path:
-    """A copy of the kitten and its packages in `directory`, to change on disk; the copy's path."""
+    """A copy of the kitten, its loader and the code it loads in `directory`, to change on disk; the copy's path."""
     for package in ("kitty_workspaces", "kitty_remote"):
         shutil.copytree(KITTEN.parent / package, directory / package, ignore=shutil.ignore_patterns("__pycache__"))
+    for module in ("kitten_loading.py", "text_cells.py"):
+        shutil.copy2(KITTEN.parent / module, directory)
     return Path(shutil.copy2(KITTEN, directory))
 
 
@@ -186,6 +188,8 @@ class CodeOnDiskTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.enterContext(mock.patch.dict(sys.modules))
+        # kitty imports the loader beside the kitten it runs first; each test's kitty runs its own.
+        sys.modules.pop("kitten_loading", None)
 
     def scratch(self) -> Path:
         return Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ws-kitten-")))

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import unittest
 
-from kitty_workspaces.cells import cell_width
 from kitty_workspaces.domain import WorkspaceRow
 from kitty_workspaces.sidebar_view import LineStyle, render
+from text_cells import cell_width
 
 
 def row(index: int, name: str, tab_count: int = 1, *, active: bool = False) -> WorkspaceRow:

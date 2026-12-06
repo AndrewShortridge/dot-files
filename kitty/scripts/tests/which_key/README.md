@@ -56,13 +56,15 @@ _spec_mod.SPEC, build)`), which remains terminal-interactive and is verified
 manually: delete `~/.cache/which_key/which_key_trie.pickle`, trigger the leader
 twice, and confirm the file appears and is reused.
 
+`test_text_cells.py` covers the one display-width owner every popup and
+Sidebar line is laid out by (`scripts/text_cells.py`): widths as kitty draws
+them (expected values from kitty's own `wcswidth` — abc/CJK/fullwidth,
+combining and spacing marks, zero width joiner, controls), `truncate` with a
+trailing `…` that never half-emits a wide glyph, `pad`/`fit` to an exact
+width, and SGR escapes taking no cells.
+
 `test_layout.py` covers the pure popup grid layout (`which_key_layout.
-layout(entries, term_width) -> lines`, issue 06): column widths via a
-stdlib-`unicodedata` display width (`char_width`/`str_width`) that is
-wcwidth-equivalent for the relevant cases yet needs NO third-party dep
-(asserted by literal expected columns — abc/CJK/fullwidth/combining/`→` — never
-importing the `wcwidth` package, since kitty's bundled python lacks it);
-width-aware `truncate` with a trailing `…` that never half-emits a wide glyph;
+layout(entries, term_width) -> lines`, issue 06):
 the groups-after-plain stable `sort_entries`; and the public `layout`'s
 column-first multi-column packing & thresholds (`box_count = max(1,
 (width+SPACING)//(box_width+SPACING))`, `height = ceil(n/box_count)`, fill
@@ -81,12 +83,9 @@ column-first, and each column is only as wide as its own rows/header. The
 tests pin `layout(e, w) == layout_sections([(None, e)], w)` at many widths, the
 no-split rule at the exact two-box width, gutter continuity past short
 columns, per-column widths, header truncation on narrow terminals, and that
-`header_sgr` wraps labels only and is width-neutral. The overlay render/anchor
-(`WhichKeyDriver.draw()` calls `layout_sections(...)` on
-`filter_numbered_sections(sections(node), ...)`) stays terminal-interactive and is verified
-manually: trigger `ctrl+shift+f3`, descend into a crowded prefix to see
-multi-column packing, then shrink the window to watch descriptions truncate with
-`…` rather than wrap.
+`header_sgr` wraps labels only and is width-neutral. The driver lays out
+`filter_numbered_sections(sections(node), ...)` with `layout_sections(...)` at
+the content width of the box it asks the float host for (see `test_box.py`).
 
 `test_robustness.py` covers the issue-07 hardening contract across the existing
 pure modules plus the new spawn-window / soft-bell logic. It asserts, all via
@@ -151,3 +150,31 @@ and confirm every chord still fires: splits `|`/`-`, close `c`, focus
 `s`/`S`/`f`/`v`/`o`; plus the fast-path no-flash (type a known key within
 ~200ms of the leader), the sticky popup after a longer pause, and Esc /
 Backspace to cancel.
+
+`test_box.py` covers the floating box (`kittens/which_key_box`): the size the
+kitten asks the float host for (`box_size`: content plus the rounded frame,
+SGR escapes ignored, widened for a long title, clamped to the area the host
+announces in `KITTY_FLOAT_AREA`) and the screen it draws into the box it gets
+(`render`: exactly the box's lines and columns, title in the top edge, content
+too tall cut with `…`, no frame on a box too small for one), plus the live
+spec's root laid out for several areas fitting its box uncut. The box's
+styling (`KEY_SGR`, `HEADER_SGR`, `FRAME_SGR`, `TITLE_SGR`) is public there and
+the tests use it, never a copy.
+
+`test_popup.py` covers the popup's terminal behaviour (`which_key.
+_popup_types`), built on stand-ins for the parts of kitty's tui it uses
+(kitty's own `kittens` package is shadowed by this repo's under the tests):
+focus reports are turned on and a focus-out (`CSI O`) cancels the chord with
+no action, before or after the box shows, while other reports still reach
+kitty's loop; each size request goes out in one write with a screen clear in
+front, so the box never shows a stale frame at its new size; and the redraw
+after the host's resize is one synchronized update filling the box from its
+top-left cell.
+
+Placement, the hidden-until-delay box, resizes and the box per level run live
+on a private kitty: `WHICH_KEY_LIVE=1 bash scripts/tests/float/run.sh`
+(`scripts/tests/float/test_live_float.py`,
+`scripts/tests/float/test_live_which_key_popup.py`). The `g s` recipe chord
+stays with the Workspaces live suite:
+`WORKSPACES_LIVE=1 bash scripts/tests/workspaces/run.sh`
+(`test_live_which_key.py`).

@@ -11,15 +11,11 @@ Reload after editing config: `ctrl+shift+f5` (or `kitty @ load-config`).
 ## Conventions used below
 
 - **Leader** = `ctrl+space` chord prefix. Tap and release `ctrl+space`, then
-  tap the next key. No need to hold. The leader is now driven by the
-  **which-key kitten** plus a declarative chord spec
-  (`kittens/which_key_spec.py`), not by native `map ctrl+space>…` lines.
-  Pressing `ctrl+space` arms a ~200ms budget measured from the keypress: a
-  known chord key typed within that window fires immediately with no popup;
-  otherwise a which-key
-  popup appears at the bottom of the window listing the continuations and stays
-  open (sticky) until you pick a leaf, press `Esc`, or `Backspace` out. To
-  add/change a chord, edit `kittens/which_key_spec.py`.
+  tap the next key. No need to hold. The leader is driven by the **which-key
+  kitten** plus a declarative chord spec (`kittens/which_key_spec.py`), not by
+  native `map ctrl+space>…` lines; "Leader chord" under Custom bindings says
+  how the popup behaves. To add/change a chord, edit
+  `kittens/which_key_spec.py`.
 - "Shadowed" = a default kitty binding that this config replaces with
   something else. The default action is no longer reachable on that key.
 
@@ -131,15 +127,43 @@ tier.
 
 ### Leader chord (`ctrl+space > …`)
 
-Defined in `kittens/which_key_spec.py`. The popup appears ~200ms after the
-keypress (known keys typed within that window fire with no popup) and is
-cancellable with `Esc` or `Backspace`. Its rows are grouped under headers —
-Windows, Navigate, Tabs, Go to tab, Sessions, Tools, Workspaces — set by each
-entry's `"section"` label in the spec (display only; the keystroke is still
-`ctrl+space > key`). `g` is the only prefix group: `ctrl+space > g` opens a
-second popup under Workspaces, Go to Workspace and Sidebar headers. Tunable:
-`BUDGET_S` in `kittens/which_key_timing.py`; the floor is the kitten's own
-spawn (~180ms).
+Defined in `kittens/which_key_spec.py`. Pressing `ctrl+space` arms a ~200ms
+budget measured from the keypress: a known chord key typed within that window
+fires at once with no popup; otherwise the popup appears and stays open
+(sticky) until you pick a leaf, press `Esc`, or `Backspace` out of the root.
+Its rows are grouped under headers — Windows, Navigate, Tabs, Go to tab,
+Sessions, Tools, Workspaces — set by each entry's `"section"` label in the spec
+(display only; the keystroke is still `ctrl+space > key`). `g` is the only
+prefix group: `ctrl+space > g` opens a second popup under Workspaces, Go to
+Workspace and Sidebar headers. Tunable: `BUDGET_S` in
+`kittens/which_key_timing.py`; the floor is the kitten's own spawn (~180ms).
+
+The popup is a floating box with a rounded frame (in the active-border colour)
+whose top edge reads `which-key` plus the keys typed so far. It is sized to the
+current level and sits at the bottom-right of the tab area, one cell in from
+the edges, across splits; the panes around it stay visible and are never
+resized, and it resizes when you descend into `g`. Keys are captured from the
+moment `ctrl+space` is pressed, while the box is still invisible. Anything that
+takes focus from the popup cancels the chord with no action: clicking the box
+(which focuses the pane under it), clicking another pane, or switching to
+another window or app. Pressing `ctrl+space` again while the box is open
+closes it instead of opening a second one; press it again to open a new one.
+
+Known limitation: the largest box is fixed when `ctrl+space` is pressed. If
+the kitty window grows while the popup is open, the box stays capped at the
+old size until it is next opened. With the Sidebar open in two kitty
+windows at different font sizes, that cap can be slightly off; the box is
+still kept inside the tab area.
+
+The box is placed by `scripts/which_key_float.py`, which relies on kitty
+internals (`scripts/kitty_float`); if a kitty upgrade removes one,
+`ctrl+space` shows an error naming it. To go back to the plain popup (a
+full-pane overlay with the box at its bottom-right), replace the
+`map ctrl+space` line in `kitty.conf` with:
+
+```
+map ctrl+space launch --type=overlay --cwd=current kitten /home/andrew/.config/kitty/kittens/which_key.py
+```
 
 If a chord's action fails, a `which-key: action failed` window shows the
 error until `Enter`, and the error is appended to
