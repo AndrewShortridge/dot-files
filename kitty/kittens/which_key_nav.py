@@ -20,8 +20,10 @@
 # custom kitten, package-qualified under the test sys.path.
 try:
     from chord_trie import navigate, Leaf, Prefix, NO_MATCH
+    from which_key_spec import GOTO_TAB, GOTO_WORKSPACE
 except ImportError:  # imported as kittens.* under the test sys.path
     from kittens.chord_trie import navigate, Leaf, Prefix, NO_MATCH
+    from kittens.which_key_spec import GOTO_TAB, GOTO_WORKSPACE
 
 
 # --- normalized control-key tokens -----------------------------------------
@@ -35,8 +37,10 @@ KEY_BACKSPACE = "<backspace>"
 # Distinct from chord_trie's Prefix/Leaf so the driver branches on INTENT
 # (descend / dispatch / pop / cancel / stay), not on raw trie shape.
 
+
 class Descend:
     """nav_step result: key led into a sub-prefix; driver pushes + redraws."""
+
     __slots__ = ("node",)
 
     def __init__(self, node):
@@ -45,6 +49,7 @@ class Descend:
 
 class Dispatch:
     """nav_step result: key chose a leaf; driver dispatches the action+exits."""
+
     __slots__ = ("action",)
 
     def __init__(self, action):
@@ -53,6 +58,7 @@ class Dispatch:
 
 class Pop:
     """nav_step result: Backspace above root; driver pops to `node` + redraws."""
+
     __slots__ = ("node",)
 
     def __init__(self, node):
@@ -61,6 +67,7 @@ class Pop:
 
 class _Cancel:
     """Singleton: Esc, or Backspace at root -> close popup with no action."""
+
     __slots__ = ()
 
     def __repr__(self):
@@ -69,6 +76,7 @@ class _Cancel:
 
 class _Stay:
     """Singleton: unbound key -> ignore, popup stays open (no redraw needed)."""
+
     __slots__ = ()
 
     def __repr__(self):
@@ -80,6 +88,7 @@ STAY = _Stay()
 
 
 # --- nav_step (the testable STICKY reducer) --------------------------------
+
 
 def nav_step(stack, key):
     """Pure STICKY-state transition.
@@ -118,8 +127,8 @@ def nav_step(stack, key):
 # is DROPPED rather than fed in, so a stray/garbled byte from the spawn race
 # never mis-dispatches into the wrong action or leaves a half-consumed chord.
 
-HONOR = "honor"   # apply this key through the normal _apply path
-DROP = "drop"     # discard this buffered key (unbound / unsafe)
+HONOR = "honor"  # apply this key through the normal _apply path
+DROP = "drop"  # discard this buffered key (unbound / unsafe)
 
 
 def buffered_key_decision(stack, key):
@@ -134,7 +143,7 @@ def buffered_key_decision(stack, key):
     PURE — does NOT mutate `stack`; it only inspects via nav_step.
     """
     result = nav_step(stack, key)
-    if result is STAY:           # unbound at this level -> unsafe to apply
+    if result is STAY:  # unbound at this level -> unsafe to apply
         return (DROP, STAY)
     return (HONOR, result)
 
@@ -203,26 +212,36 @@ def display_key(key_name):
     if key_name in _KEY_TO_DISPLAY:
         return _KEY_TO_DISPLAY[key_name]
     if key_name.startswith("shift+"):
-        rest = key_name[len("shift+"):]
+        rest = key_name[len("shift+") :]
         if len(rest) == 1 and rest.isascii() and rest.isalpha():
             return rest.upper()
     return key_name
 
 
-# --- filter_tab_entries (popup shows only the tabs that exist) --------------
+# --- numbered-row filters (popup shows only targets that exist) -------------
 # The spec binds `1`..`9` -> goto_tab N and `0` -> goto_tab -1 (last-visited
-# tab) unconditionally; the trie is static and cached, so those chords always
-# dispatch. The POPUP, however, should only list the tabs the OS window really
-# has. This is a pure display filter over chord_trie.entries() rows; the driver
-# feeds it the live tab count (fetched over remote control in the background
-# capture thread) and passes the result to layout(). Unknown count (None, e.g.
-# the socket query failed) -> show everything rather than hide valid chords.
+# tab) at the root, and `g 1`..`g 9` -> select Workspace N, unconditionally;
+# the trie is static and cached, so those chords always dispatch. The POPUP,
+# however, should only list targets that really exist. These are pure display
+# filters over chord_trie.sections() output, each scoped to its own section so
+# a count never hides another node's digits (`g 0` stays regardless of tabs).
+# The driver feeds the live counts (fetched over remote control in the
+# background capture thread): the tabs `goto_tab N` can reach under
+# tab_bar_filter, and the open Workspaces. Unknown count (None: the socket
+# query failed, or the active tab is in no Workspace, where kitty also shows
+# the tabs of the Workspace switched to last) -> show everything rather than
+# hide valid chords.
 
-_TAB_DIGITS = frozenset("123456789")
+_DIGITS = frozenset("123456789")
+
+
+def _target_exists(key, count):
+    """A `1`..`9` key targets an existing item iff int(key) <= count."""
+    return key not in _DIGITS or int(key) <= count
 
 
 def filter_tab_entries(rows, tab_count):
-    """Pure: drop numbered-tab rows that cannot target an existing tab.
+    """Pure: drop numbered-tab rows that cannot target a reachable tab.
 
     `rows` is chord_trie.entries() output ([(key, desc, is_group), ...]).
     A `1`..`9` row survives iff int(key) <= tab_count; the `0` (last-visited
@@ -232,15 +251,34 @@ def filter_tab_entries(rows, tab_count):
     """
     if tab_count is None:
         return list(rows)
+    return [row for row in rows if _target_exists(row[0], tab_count) and (row[0] != "0" or tab_count >= 2)]
+
+
+def filter_workspace_entries(rows, workspace_count):
+    """Pure: drop `1`..`9` rows beyond the open Workspace count.
+
+    Every other row (`0` = last Workspace included) is kept verbatim, in
+    order. workspace_count None -> rows unchanged.
+    """
+    if workspace_count is None:
+        return list(rows)
+    return [row for row in rows if _target_exists(row[0], workspace_count)]
+
+
+def filter_numbered_sections(secs, tab_count, workspace_count):
+    """Pure: trim chord_trie.sections() output to the live targets.
+
+    The "Go to tab" section goes through filter_tab_entries(tab_count), the
+    "Go to Workspace" section through filter_workspace_entries
+    (workspace_count); every other section is kept verbatim, in order.
+    """
     out = []
-    for row in rows:
-        key = row[0]
-        if key in _TAB_DIGITS:
-            if int(key) > tab_count:
-                continue
-        elif key == "0" and tab_count < 2:
-            continue
-        out.append(row)
+    for label, rows in secs:
+        if label == GOTO_TAB:
+            rows = filter_tab_entries(rows, tab_count)
+        elif label == GOTO_WORKSPACE:
+            rows = filter_workspace_entries(rows, workspace_count)
+        out.append((label, rows))
     return out
 
 
@@ -256,6 +294,7 @@ def filter_tab_entries(rows, tab_count):
 # tests pass a fake), it returns the first candidate whose matches_fn is True,
 # else falls back to char_to_key(text). Keeping the impure KeyEvent OUT of this
 # function makes the resolution unit-testable with a plain callable.
+
 
 def resolve_key(candidates, matches_fn, text):
     """Pure: resolve a key-event to a spec key name.

@@ -13,29 +13,42 @@ import sys
 import unittest
 
 # repo root on sys.path so `from kittens.* import ...` works.
-sys.path.insert(
-    0, os.path.join(os.path.dirname(__file__), "..", "..", "..")
-)
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
-from kittens.chord_trie import build, navigate, entries, Prefix  # noqa: E402
+from kittens import which_key_spec  # noqa: E402
+from kittens.chord_trie import build, navigate, entries, sections, Prefix  # noqa: E402
 from kittens.which_key_nav import (  # noqa: E402
-    nav_step, layout_block, char_to_key, display_key, filter_tab_entries,
-    Descend, Dispatch, Pop, CANCEL, STAY, KEY_ESC, KEY_BACKSPACE,
+    nav_step,
+    layout_block,
+    char_to_key,
+    display_key,
+    filter_tab_entries,
+    filter_workspace_entries,
+    filter_numbered_sections,
+    Descend,
+    Dispatch,
+    Pop,
+    CANCEL,
+    STAY,
+    KEY_ESC,
+    KEY_BACKSPACE,
 )
 
 # A small fixture spec: leaves + one nested group with second-level leaves,
 # in a deliberately non-alphabetical order to prove order is preserved.
 FIXTURE_SPEC = [
-    {"key": "c",     "action": "close_window", "desc": "close window"},
-    {"key": "bar",   "action": "launch --location=vsplit --cwd=current",
-     "desc": "split vertical"},
-    {"key": "minus", "action": "launch --location=hsplit --cwd=current",
-     "desc": "split horizontal"},
-    {"key": "w", "group": "window", "children": [
-        {"key": "h", "action": "neighboring_window left", "desc": "focus left"},
-        {"key": "j", "action": "neighboring_window down", "desc": "focus down"},
-        {"key": "k", "action": "neighboring_window up",   "desc": "focus up"},
-    ]},
+    {"key": "c", "action": "close_window", "desc": "close window"},
+    {"key": "bar", "action": "launch --location=vsplit --cwd=current", "desc": "split vertical"},
+    {"key": "minus", "action": "launch --location=hsplit --cwd=current", "desc": "split horizontal"},
+    {
+        "key": "w",
+        "group": "window",
+        "children": [
+            {"key": "h", "action": "neighboring_window left", "desc": "focus left"},
+            {"key": "j", "action": "neighboring_window down", "desc": "focus down"},
+            {"key": "k", "action": "neighboring_window up", "desc": "focus up"},
+        ],
+    },
 ]
 
 
@@ -55,8 +68,8 @@ class NavStep(unittest.TestCase):
     def test_root_leaf_dispatches(self):
         # Leaf key at root -> Dispatch with the action string (close popup).
         cases = [
-            ("c",     "close_window"),
-            ("bar",   "launch --location=vsplit --cwd=current"),
+            ("c", "close_window"),
+            ("bar", "launch --location=vsplit --cwd=current"),
             ("minus", "launch --location=hsplit --cwd=current"),
         ]
         for key, action in cases:
@@ -69,9 +82,7 @@ class NavStep(unittest.TestCase):
         # Group key at root -> Descend; the node exposes the sub-entries.
         result = nav_step(_root_stack(), "w")
         self.assertIsInstance(result, Descend)
-        self.assertEqual(
-            [k for k, _, _ in entries(result.node)], ["h", "j", "k"]
-        )
+        self.assertEqual([k for k, _, _ in entries(result.node)], ["h", "j", "k"])
 
     def test_root_unbound_stays(self):
         self.assertIs(nav_step(_root_stack(), "z"), STAY)
@@ -102,10 +113,10 @@ class NavStep(unittest.TestCase):
     def test_does_not_mutate_stack(self):
         # Purity: nav_step never mutates the passed stack, whatever the result.
         for stack_factory, key in [
-            (_root_stack, "c"),       # Dispatch
-            (_root_stack, "w"),       # Descend
-            (_root_stack, "z"),       # STAY
-            (_root_stack, KEY_ESC),   # CANCEL
+            (_root_stack, "c"),  # Dispatch
+            (_root_stack, "w"),  # Descend
+            (_root_stack, "z"),  # STAY
+            (_root_stack, KEY_ESC),  # CANCEL
             (_group_stack, KEY_BACKSPACE),  # Pop
         ]:
             with self.subTest(key=key):
@@ -172,7 +183,7 @@ class DisplayKey(unittest.TestCase):
             ("c", "c"),
             ("shift+h", "H"),
             ("shift+s", "S"),
-            ("shift+f3", "shift+f3"),   # no single glyph: verbatim
+            ("shift+f3", "shift+f3"),  # no single glyph: verbatim
         ]
         for key_name, expected in cases:
             with self.subTest(key_name=key_name):
@@ -240,6 +251,73 @@ class FilterTabEntries(unittest.TestCase):
         out = filter_tab_entries(self.ROWS, 2)
         self.assertEqual(out[1], ("1", "tab 1", False))
         self.assertEqual(out[-1], ("g", "+group", True))
+
+
+class FilterWorkspaceEntries(unittest.TestCase):
+    ROWS = [
+        ("o", "open workspace recipe", False),
+        ("0", "last workspace", False),
+        ("1", "workspace 1", False),
+        ("2", "workspace 2", False),
+        ("9", "workspace 9", False),
+        ("b", "toggle sidebar", False),
+    ]
+
+    def test_count_bounds_digits_and_zero_always_stays(self):
+        cases = [
+            # no Workspace open: nothing to jump to, `0` still flips back
+            (0, ["o", "0", "b"]),
+            (1, ["o", "0", "1", "b"]),
+            (2, ["o", "0", "1", "2", "b"]),
+            (12, ["o", "0", "1", "2", "9", "b"]),
+        ]
+        for count, expected in cases:
+            with self.subTest(workspace_count=count):
+                got = filter_workspace_entries(self.ROWS, count)
+                self.assertEqual([r[0] for r in got], expected)
+
+    def test_unknown_count_keeps_everything(self):
+        self.assertEqual(filter_workspace_entries(self.ROWS, None), self.ROWS)
+
+
+class FilterNumberedSections(unittest.TestCase):
+    # The real spec: digits at the root are goto_tab, under `g` they are
+    # Workspaces, so each count must only ever trim its own section.
+    def setUp(self):
+        root = build(which_key_spec.SPEC)
+        self.root_secs = sections(root)
+        self.g_secs = sections(navigate(root, "g").node)
+
+    @staticmethod
+    def _keys(secs):
+        return {label: [r[0] for r in rows] for label, rows in secs}
+
+    def test_tab_count_trims_only_root_go_to_tab(self):
+        root = self._keys(filter_numbered_sections(self.root_secs, 2, 0))
+        self.assertEqual(root["Go to tab"], ["1", "2", "0"])
+        # The workspace count never reaches root rows.
+        self.assertEqual(root["Tabs"], self._keys(self.root_secs)["Tabs"])
+        self.assertEqual(root["Workspaces"], ["g"])
+
+    def test_one_tab_never_hides_g_0(self):
+        # One reachable tab drops the root `0`, but `g 0` (last Workspace)
+        # lives in another section and stays.
+        root = self._keys(filter_numbered_sections(self.root_secs, 1, 3))
+        self.assertEqual(root["Go to tab"], ["1"])
+        g = self._keys(filter_numbered_sections(self.g_secs, 1, 3))
+        self.assertEqual(g["Workspaces"], ["o", "c", "s", "0", "x", "n", "p"])
+        self.assertEqual(g["Go to Workspace"], ["1", "2", "3"])
+        self.assertEqual(g["Sidebar"], ["b", "f"])
+
+    def test_workspace_count_trims_g_digits_regardless_of_tabs(self):
+        g = self._keys(filter_numbered_sections(self.g_secs, 9, 2))
+        self.assertEqual(g["Go to Workspace"], ["1", "2"])
+        g = self._keys(filter_numbered_sections(self.g_secs, 0, 0))
+        self.assertEqual(g["Go to Workspace"], [])
+
+    def test_unknown_counts_keep_everything(self):
+        self.assertEqual(filter_numbered_sections(self.root_secs, None, None), self.root_secs)
+        self.assertEqual(filter_numbered_sections(self.g_secs, None, None), self.g_secs)
 
 
 if __name__ == "__main__":

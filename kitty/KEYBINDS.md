@@ -54,6 +54,7 @@ stack them:
 | `a + Enter` | `Super+Return` | COSMIC: launch kitty (custom) |
 | `a + Space` | `Super+space` | COSMIC: launcher (custom) |
 | `; + k + b` | `Super+Shift+b` | COSMIC: bookmarks picker (`~/.local/bin/bookmarks --popup`, custom) |
+| `` a + ` `` | `Super+grave` | COSMIC: toggle the Drawer (`~/.config/kitty/scripts/drawer.py`, custom); same Drawer as `ctrl+space > d` in the leader table |
 | `a + f + hjkl` | `Super+Ctrl+hjkl` | COSMIC: prev/next workspace |
 | `; + Tab` | `Super+Tab` | COSMIC: window switcher |
 | `j + key` / `f + key` | `Ctrl+key` | `Ctrl+c/v/z/…`, `Ctrl+l` clear, `Ctrl+k` kill-line, fzf `Ctrl+j/k` |
@@ -133,10 +134,16 @@ tier.
 Defined in `kittens/which_key_spec.py`. The popup appears ~200ms after the
 keypress (known keys typed within that window fire with no popup) and is
 cancellable with `Esc` or `Backspace`. Its rows are grouped under headers —
-Windows, Navigate, Tabs, Go to tab, Sessions, Tools — set by each entry's
-`"section"` label in the spec (display only; the keystroke is still
-`ctrl+space > key`). Tunable: `BUDGET_S` in `kittens/which_key_timing.py`;
-the floor is the kitten's own spawn (~180ms).
+Windows, Navigate, Tabs, Go to tab, Sessions, Tools, Workspaces — set by each
+entry's `"section"` label in the spec (display only; the keystroke is still
+`ctrl+space > key`). `g` is the only prefix group: `ctrl+space > g` opens a
+second popup under Workspaces, Go to Workspace and Sidebar headers. Tunable:
+`BUDGET_S` in `kittens/which_key_timing.py`; the floor is the kitten's own
+spawn (~180ms).
+
+If a chord's action fails, a `which-key: action failed` window shows the
+error until `Enter`, and the error is appended to
+`~/.cache/which_key/dispatch.log`.
 
 | Chord | Action |
 |---|---|
@@ -155,16 +162,26 @@ the floor is the kitten's own spawn (~180ms).
 | `ctrl+space > N` | Move tab forward |
 | `ctrl+space > P` | Move tab backward |
 | `ctrl+space > R` | Rename current tab |
-| `ctrl+space > 1` … `9` | Go to tab N (tab titles are prefixed `N:`) |
+| `ctrl+space > 1` … `9` | Go to tab N among the tabs the tab bar shows (tab titles are prefixed `N:`); the popup lists only reachable tabs, except on a tab of no Workspace, where it lists them all (see Workspaces below) |
 | `ctrl+space > 0` | Go to last-visited tab (toggle between two tabs) |
 | `ctrl+space > /` | Scrollback in nvim (kitty-scrollback.nvim) |
 | `ctrl+space > [` | Copy mode: scrollback + screen in nvim, hybrid line numbers (`copy-mode.sh`) |
 | `ctrl+space > ?` (`shift+/`) | Command palette |
+| `ctrl+space > d` | Toggle the Drawer: bottom-edge throwaway terminal (`scripts/drawer.py` → `kitten quick-access-terminal`); hide closes it while the Drawer backend (tmux for now, private server) keeps its processes for the next show; exit its shell to discard. Look: `quick-access-terminal.conf`; failures: `~/.cache/kitty-drawer/drawer.log` |
 | `ctrl+space > s` | Fuzzy session picker (fzf across all OS windows) |
 | `ctrl+space > S` | Save current OS window as a named session (ksession) |
 | `ctrl+space > f` | Fuzzy tab/split picker (fzf inside current OS window) |
 | `ctrl+space > v` | View this window's saved scrollback (ksession `.ansi` dump) in `less` |
-| `ctrl+space > o` | Load a project's session into the current kitty |
+| `ctrl+space > o` | Load a project's ksession Session into the current kitty (not a Workspace recipe: that is `g o`) |
+| `ctrl+space > g o` | Open a Workspace recipe: kitty's picker over `workspaces/` (`goto_session`); an already-open Workspace is switched to, not duplicated |
+| `ctrl+space > g c` | Create a Workspace: asks for a name in an overlay (Esc or an empty name cancels) and opens one tab in this window's directory as the new, active Workspace; an already-open name offers a switch to it instead |
+| `ctrl+space > g s` | Save the active Workspace as its Workspace recipe `workspaces/<name>.kitty-session`, replacing an older one (shells only, never the programs running in them) |
+| `ctrl+space > g 0` | Last Workspace: flip back to the previously active one (`goto_session -1`) |
+| `ctrl+space > g x` | Close the active Workspace and all of its tabs (`close_session .`; asks first if a window is busy) |
+| `ctrl+space > g n` / `g p` | Next / previous Workspace in Workspace order (`scripts/workspace_kitten.py`) |
+| `ctrl+space > g 1` … `9` | Go to Workspace N in Workspace order; the popup lists only open Workspaces |
+| `ctrl+space > g b` | Toggle the Sidebar (Workspace list docked on the left): hide it in the OS window that has it; in any other OS window, move it here |
+| `ctrl+space > g f` | Focus the Sidebar for keys (below); it is shown first if hidden, and moved here first if it is in another OS window |
 
 tmux equivalents of `s` / `S` / `f`, backed by `ksession tmux …` (needs
 `make install` in `~/.config/kitty/scripts/ksession-rs` so
@@ -183,6 +200,62 @@ of the whole window (`scripts/whichkey.sh`, no plugin) listing every
 headers packed into columns. Any key fires immediately (replayed as the
 real binding); fast chords never show the panel. `r` descends into a
 transient resize panel (`h`/`j`/`k`/`l` repeat, `BSpace` back); Esc/`q` close.
+
+### Workspaces (`ctrl+space > g …`)
+
+A **Workspace** is a kitty native session in the main OS window, named by
+its `session_name`. It is opened from a **Workspace recipe**: a
+`.kitty-session` file in `~/.config/kitty/workspaces/` whose file stem is
+the Workspace name (`kitty-config.kitty-session` opens this config dir).
+Keep the two session ideas apart:
+
+| | ksession **Session** | **Workspace recipe** |
+|---|---|---|
+| Lives in | `sessions/*.conf` (+ `.state` dumps) | `workspaces/*.kitty-session` |
+| Written by | `ctrl+space > S` (ksession save) | hand, or `ctrl+space > g s` (saves the active Workspace) |
+| Opened by | `ctrl+space > o` / `s` (ksession restore) | `ctrl+space > g o` (`goto_session`) |
+| Result | tabs restored into the current kitty | a Workspace: tabs tagged with its name |
+
+`tab_bar_filter session:~ or session:^$` (kitty.conf) shows the active
+Workspace's tabs plus tabs that belong to no Workspace (the active tab
+always shows). On a tab of no Workspace, `session:~` also matches the
+Workspace switched to last, so its tabs show too. `goto_tab` (`alt+N`,
+`ctrl+space > N`), `next_tab` and `previous_tab` move only among the
+visible tabs. New tabs and splits (`ctrl+space > t`, `|`, `-`,
+`ctrl+shift+t`, `ctrl+shift+enter`, …) inherit the cwd and so join the
+active Workspace.
+
+To start a project that has no recipe yet, `g c` in a window of its
+directory: name it (1–64 of `A-Z a-z 0-9 . _ -`, starting with a letter,
+digit or `_`) and its first tab opens there. Such a Workspace is
+temporary: closing it (`g x`, or its last tab) forgets it. `g s` on any of
+its tabs saves it as a recipe, after which `g o` reopens it; `g s` again
+updates the recipe with the Workspace's current tabs and directories.
+
+#### Sidebar
+
+The **Sidebar** lists the open Workspaces of its OS window in Workspace
+order: number, name and tab count, `▸` on the active one. kitty has one
+Sidebar at most, docked on the left of the first OS window at startup;
+`g b` or `g f` in another OS window moves it there. It never takes
+keyboard focus by itself: a click on a row switches Workspace and leaves
+focus where it was. Keys reach it only after `g f`, which selects the
+active Workspace:
+
+| Key (Sidebar focused) | Action |
+|---|---|
+| `j` / `k`, `↓` / `↑` | Move the selection |
+| `Enter` (keypad `Enter` too) | Switch to the selected Workspace and hand focus back |
+| `1` … `9` | Switch to Workspace N and hand focus back |
+| `q` / `Esc` | Hand focus back without switching |
+| click a row | Switch to that Workspace; a click on a focused Sidebar hands focus back first |
+
+When focus leaves the Sidebar any other way (a click in another window,
+`alt+h`/`l`, a tab or Workspace switch), it becomes unfocusable again
+until the next `g f`. Failures: a `g` chord that fails
+opens kitty's error window; the Sidebar keeps its rows and shows an error
+line while kitty cannot be reached, and logs a fatal error to
+`~/.cache/kitty-workspaces/sidebar.log` before it closes.
 
 ### Direct bindings — window navigation & splits
 
@@ -352,8 +425,8 @@ so they still work.
 
 | Key | Action |
 |---|---|
-| `ctrl+shift+enter` | New kitty window in current tab |
-| `ctrl+shift+n` | New OS window |
+| `ctrl+shift+enter` | New kitty window in current tab, current cwd (joins the active Workspace) |
+| `ctrl+shift+n` | New OS window, current cwd (joins the active Workspace) |
 | `ctrl+shift+]` / `[` | Next / previous window |
 | `ctrl+shift+f` / `b` | Move window forward / backward |
 | `` ctrl+shift+` `` | Move window to top |
@@ -417,6 +490,8 @@ so they still work.
 | `ctrl+shift+\` | (no default) | Vertical split |
 | `ctrl+shift+-` (`minus`) | Font size −2 | Horizontal split (use `ctrl+shift+kp_subtract` to decrement font) |
 | `ctrl+shift+t` | New tab | New tab in current cwd |
+| `ctrl+shift+enter` | New window | New window in current cwd (joins the active Workspace) |
+| `ctrl+shift+n` | New OS window | New OS window in current cwd (joins the active Workspace) |
 | `ctrl+shift+q` | Close tab (same) | Close tab |
 
 ---
@@ -438,5 +513,8 @@ so they still work.
   awkward. Driven by the **which-key kitten** (`kittens/which_key.py`) over the
   chord spec (`kittens/which_key_spec.py`): a short pause shows a popup of the
   available continuations; a fast known key fires with no popup.
+- **`ctrl+space > g`** = Workspaces: open, create or save a Workspace recipe,
+  flip, close, walk or jump between Workspaces, and the Sidebar. The tab bar and tab
+  navigation stay inside the active Workspace.
 - **`ctrl+space > ?`** opens the command palette — searchable list of every
   action kitty knows, even those without a keybinding.

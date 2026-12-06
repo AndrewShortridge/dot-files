@@ -82,8 +82,8 @@ tests pin `layout(e, w) == layout_sections([(None, e)], w)` at many widths, the
 no-split rule at the exact two-box width, gutter continuity past short
 columns, per-column widths, header truncation on narrow terminals, and that
 `header_sgr` wraps labels only and is width-neutral. The overlay render/anchor
-(`WhichKeyDriver.draw()` calls `layout_sections(sections(node), ...)` after
-`filter_tab_entries` per section) stays terminal-interactive and is verified
+(`WhichKeyDriver.draw()` calls `layout_sections(...)` on
+`filter_numbered_sections(sections(node), ...)`) stays terminal-interactive and is verified
 manually: trigger `ctrl+shift+f3`, descend into a crowded prefix to see
 multi-column packing, then shrink the window to watch descriptions truncate with
 `…` rather than wrap.
@@ -135,9 +135,10 @@ and asserts the terminal `Leaf.action` equals the OLD action string exactly
 (the data-level regression guard for "matching today's behavior exactly").
 A dedicated case asserts the `slash` chord stores the **expanded** `kitten …`
 scrollback invocation, NOT the `kitty_scrollback_nvim` action_alias (which
-`kitty @ action` would not expand), another asserts the migration is FLAT
-(every key a top-level leaf — no synthetic group that would change keystrokes),
-and a round-trip case asserts `char_to_key(display_key(key)) == key` for every
+`kitty @ action` would not expand), another asserts every migrated chord is
+still a top-level leaf and `g` (Workspaces) is the only prefix (no synthetic
+group that would change a migrated keystroke), and a round-trip case asserts
+`char_to_key(display_key(key)) == key` for every
 spec key: a key that produces text reaches the driver only through `on_text`
 -> `char_to_key`, so a named key missing from that map can never be typed
 (`slash` was dead this way; `resolve_key`'s `matches` path only sees text-less

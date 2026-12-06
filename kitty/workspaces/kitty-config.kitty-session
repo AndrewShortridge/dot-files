@@ -1,0 +1,15 @@
+# Workspace recipe: this kitty config dir.
+#
+# A Workspace recipe is a kitty native session file. Its file stem
+# (kitty-config) is the Workspace name. Open it with ctrl+space > g o
+# (goto_session on this directory); opening it while the Workspace is
+# already open switches to it instead of adding its tabs again.
+#
+# One tab, splits layout: a shell on the left, nvim on kitty.conf on the
+# right. The shell has focus.
+
+layout splits
+cd /home/andrew/.config/kitty
+launch
+focus
+launch --location=vsplit nvim kitty.conf
