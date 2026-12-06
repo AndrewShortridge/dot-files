@@ -1,29 +1,18 @@
--- Spec for andrew.fortran.mpi -- mpif.h discovery, external-header
--- classification and builtin signature seeding.
+-- Spec for andrew.fortran.mpi -- mpif.h discovery and builtin signature
+-- seeding.
 --
 -- WHAT IT PINS
 --
 -- This project brings MPI in as `INCLUDE 'mpif.h'` in 229 files, and mpif.h
--- ships with the MPI installation rather than the source. Before discovery
--- existed, gfortran hit a FATAL include error on line 5 of every one of them
--- and terminated the parse, so each file carried exactly one diagnostic, that
--- diagnostic was false, and it masked everything else. The failure mode is
--- silent in the worst way: it looks like a clean file with one known
--- complaint.
+-- ships with the MPI installation rather than the source. fortls gets the
+-- discovered directory as --include_dirs; without it, it resolves none of the
+-- names mpif.h declares.
 --
--- Three separable pieces are pinned here.
+-- Two separable pieces are pinned here.
 --
 -- `discover` is split out of `include_dirs` precisely so it can be driven with
 -- a stub `readable` -- the real one depends on which MPI happens to be
 -- installed, which is not something a spec may assume.
---
--- `is_external_header` exists because gfortran reports a diagnostic inside an
--- INCLUDE using the name AS WRITTEN, with no directory: `mpif.h:372:36`. The
--- per-buffer lint path drops those by basename, but the workspace path groups
--- by reported name and calls `vim.fn.bufnr(name, true)`, which would
--- FABRICATE an empty `mpif.h` buffer holding ~294 warnings on lines it does
--- not have. Resolving against the project root instead is wrong, because
--- `common.h` arrives equally bare and lives in `code/`.
 --
 -- `seed` must run AFTER the project scan and fill gaps only, so a project that
 -- defines its own MPI_SEND wrapper keeps the wrapper's real dummy names.
@@ -34,20 +23,6 @@
 --     a subtly wrong MPI_STATUS_SIZE rather than an error.
 --   * "skips duplicate candidates" fails if the `seen` guard is dropped.
 --   * "preserves candidate order" fails if discovery sorts or reverses.
---   * "a project header of the same name wins" fails if the project_dirs loop
---     is removed or moved after the mpi_dirs loop -- the ordering IS the rule.
---   * "an absolute path is judged by prefix alone" fails if the absolute
---     branch falls through to the readable tests instead of returning. Note
---     what this does NOT catch: with a stub holding no paths, falling through
---     also answers false, so merely asserting on an outside path proves
---     nothing -- the first draft of this test did exactly that and passed
---     against the mutant. The case has to be one where concatenation would
---     find something, which on a real filesystem it can: POSIX collapses the
---     "//" that joining a directory to an absolute path produces, so
---     "/opt/mpi/include" + "/elsewhere/mpif.h" resolves to a real path.
---   * "a prefix that is not a path segment does not match" fails if the
---     absolute branch compares with a bare prefix instead of requiring the
---     trailing "/" -- `/opt/mpi-old` must not match dir `/opt/mpi`.
 --   * "seeding does not overwrite a project definition" fails if `seed` drops
 --     its `if not sigs[lname]` guard.
 --   * "every routine that reports status ends in ierror" fails if any
@@ -147,70 +122,6 @@ end)
 test("discover returns empty when nothing holds mpif.h", function()
   local got = mpi.discover({ "/a", "/b" }, reader({}))
   assert_eq(#got, 0, "no MPI installed:")
-end)
-
--- ---------------------------------------------------------------------------
--- is_external_header
--- ---------------------------------------------------------------------------
-
-local MPI_DIRS = { "/opt/mpi/include" }
-local PROJ_DIRS = { "/proj", "/proj/code" }
-
-test("a bare MPI header name is external", function()
-  -- Exactly how gfortran reports it: `mpif.h:372:36: Warning: ...`
-  assert_true(mpi.is_external_header("mpif.h", MPI_DIRS, PROJ_DIRS,
-    reader({ "/opt/mpi/include/mpif.h" })), "mpif.h:")
-end)
-
-test("a project header is not external", function()
-  -- common.h and parameters.h arrive just as bare as mpif.h does.
-  assert_false(mpi.is_external_header("common.h", MPI_DIRS, PROJ_DIRS,
-    reader({ "/proj/code/common.h" })), "common.h:")
-end)
-
-test("a project header of the same name wins", function()
-  -- A project shipping its own mpif.h keeps its diagnostics. The project
-  -- directories MUST be tested first for this to hold.
-  assert_false(mpi.is_external_header("mpif.h", MPI_DIRS, PROJ_DIRS,
-    reader({ "/proj/code/mpif.h", "/opt/mpi/include/mpif.h" })), "shadowed mpif.h:")
-end)
-
-test("an unknown name is not external", function()
-  assert_false(mpi.is_external_header("Share-EAM.f90", MPI_DIRS, PROJ_DIRS,
-    reader({})), "unknown:")
-end)
-
-test("an absolute path inside an MPI dir is external", function()
-  -- Answered without touching the filesystem at all.
-  assert_true(mpi.is_external_header("/opt/mpi/include/mpif.h", MPI_DIRS, PROJ_DIRS,
-    reader({})), "absolute inside:")
-end)
-
-test("an absolute path outside the MPI dirs is not external", function()
-  assert_false(mpi.is_external_header("/proj/code/Share-EAM.f90", MPI_DIRS, PROJ_DIRS,
-    reader({})), "absolute outside:")
-end)
-
-test("an absolute path is judged by prefix alone", function()
-  -- The absolute branch must ANSWER, not fall through to the readable tests.
-  -- Falling through would join the MPI directory to an already-absolute path;
-  -- POSIX collapses the resulting "//", so that join can name a real file and
-  -- would report an unrelated header as external.
-  assert_false(mpi.is_external_header("/elsewhere/mpif.h", MPI_DIRS, PROJ_DIRS,
-    reader({ "/opt/mpi/include//elsewhere/mpif.h" })), "concatenation must not decide:")
-end)
-
-test("a prefix that is not a path segment does not match", function()
-  -- /opt/mpi-old is not inside /opt/mpi.
-  assert_false(mpi.is_external_header("/opt/mpi/include-old/x.h", { "/opt/mpi/include" },
-    PROJ_DIRS, reader({})), "sibling directory:")
-end)
-
-test("junk input is not external", function()
-  assert_false(mpi.is_external_header("", MPI_DIRS, PROJ_DIRS, reader({})), "empty:")
-  -- Invalid on purpose: a nil header name must answer false, not raise.
-  ---@diagnostic disable-next-line: param-type-mismatch
-  assert_false(mpi.is_external_header(nil, MPI_DIRS, PROJ_DIRS, reader({})), "nil:")
 end)
 
 -- ---------------------------------------------------------------------------

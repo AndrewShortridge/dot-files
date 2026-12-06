@@ -6,36 +6,15 @@
 --
 -- This project brings MPI in the Fortran 77 way -- `INCLUDE 'mpif.h'`, 229
 -- files of it -- and `mpif.h` ships with the MPI installation, not with the
--- source. Nothing in the project tree resolves it, so gfortran hit
+-- source. Nothing in the project tree resolves it, so fortls (started with
+-- `--include_dirs` from `M.include_dirs()`, lsp/lspconfig.lua) would know
+-- none of the PARAMETERs it declares. `:FortranMpiStatus` shows what was
+-- found.
 --
---     Share-EAM.f90:5:0: Fatal Error: Cannot open included file 'mpif.h'
---     compilation terminated.
---
--- and STOPPED. Not "missed some checks": a fatal error terminates the parse,
--- so every MPI file in the tree showed exactly one diagnostic, that diagnostic
--- was false (the code builds fine under the cluster's mpif90), and it masked
--- everything else the compiler would have said. Adding the include directory
--- took one file from 2 lines of compiler output to 313.
---
--- The obvious fix -- lint with the `mpif90` wrapper, which supplies its own
--- include path -- does NOT work here. The conda Intel-MPI package ships the
--- wrapper with its install prefix unsubstituted:
---
---     $ mpif90 -show
---     gfortran -I"I_MPI_SUBSTITUTE_INSTALLDIR/include" ...
---     $ mpiifort -show
---     mpiifort: line 45: mpiifx: command not found
---
--- so both wrappers are broken and an explicit `-I` is the only route that
--- works. That is what `M.include_dirs()` finds.
---
--- WHAT DOES *NOT* LEAK OUT OF THIS
---
--- `mpif.h` is 651 lines of PARAMETER declarations and gfortran warns about
--- 294 of them as unused. Those never reach a buffer: `parsers.gcc` in
--- linting.lua keeps only diagnostics whose basename matches the linted file.
--- Verified end to end -- with the include path set, Share-EAM.f90 gets 12
--- diagnostics, none of them from mpif.h.
+-- The compiler diagnostics do not use this: the fortran_compiler server
+-- compiles with the MPI wrapper (`mpifort`), which supplies its own include
+-- path, and publishes only diagnostics located in the compiled file -- the
+-- ~294 unused-PARAMETER warnings inside mpif.h never reach a buffer.
 --
 -- ON THE SIGNATURE TABLE
 --
@@ -161,70 +140,6 @@ end
 --- Drop the memoized discovery result. `:FortranMpiRescan` calls this.
 function M.invalidate()
   cached_dirs = nil
-end
-
---- True when `name` -- a filename exactly as the compiler spelled it -- is a
---- header supplied by the MPI installation rather than by the project.
----
---- Needed because gfortran reports a diagnostic inside an INCLUDE with the
---- name AS WRITTEN in the source and no directory at all:
----
----     mpif.h:372:36: Warning: Unused parameter 'mpi_2double_precision' ...
----
---- The per-buffer lint path drops those by comparing basenames with the file
---- being linted, but `:FortranLintWorkspace` groups by reported name and calls
---- `vim.fn.bufnr(name, true)`, which would MANUFACTURE an empty buffer called
---- `mpif.h` in the project root and hang 294 diagnostics off lines it does not
---- have. That regression arrives with the include path, not before it.
----
---- Resolving `name` against the project root instead is wrong: `common.h`
---- comes back equally bare and lives in `code/`, so a project-root test would
---- discard real diagnostics.
----
---- A project file of the same name always wins, so a project that ships its
---- own `mpif.h` keeps its diagnostics.
----@param name string
----@param mpi_dirs string[]
----@param project_dirs string[] directories a project header could live in
----@param readable fun(path: string): boolean
----@return boolean
-function M.is_external_header(name, mpi_dirs, project_dirs, readable)
-  if type(name) ~= "string" or name == "" then
-    return false
-  end
-  -- An absolute path answers the question by itself.
-  if name:sub(1, 1) == "/" then
-    for _, d in ipairs(mpi_dirs) do
-      if name:sub(1, #d + 1) == d .. "/" then
-        return true
-      end
-    end
-    return false
-  end
-  for _, d in ipairs(project_dirs) do
-    if readable(d .. "/" .. name) then
-      return false
-    end
-  end
-  for _, d in ipairs(mpi_dirs) do
-    if readable(d .. "/" .. name) then
-      return true
-    end
-  end
-  return false
-end
-
---- `is_external_header` bound to the real filesystem and the discovered dirs.
----@param name string
----@param project_root string
----@return boolean
-function M.is_external(name, project_root)
-  return M.is_external_header(name, M.include_dirs(), {
-    project_root,
-    project_root .. "/code",
-  }, function(path)
-    return vim.fn.filereadable(path) == 1
-  end)
 end
 
 -- ---------------------------------------------------------------------------

@@ -38,9 +38,20 @@
 --     is not a Fortran document, so no didSave for it arrives here. Restart
 --     the server after changing the flag.
 --
--- Positions are bytes: the server declares `positionEncoding = "utf-8"` and an
--- editor that does not offer that encoding gets wrong columns on any line
--- holding a non-ASCII byte.
+-- POSITIONS. The providers count columns in bytes, and inside Neovim the
+-- server declares `positionEncoding = "utf-8"`. An editor that offers utf-8
+-- (Helix) gets exactly that. One that does not (omp offers none, which means
+-- UTF-16) gets `utf-16`, and the host recodes every Position at the boundary:
+-- the requests' on the way in, the answers' and the diagnostics' on the way
+-- out, against the mirrored text (or the file, for a document the editor has
+-- not opened). A line of plain ASCII is the same in both and is left alone.
+--
+-- VERSIONS. Each publishDiagnostics carries the version of the text it was
+-- computed from. didOpen names its version; didSave, which names none, gets
+-- the mirror's (that of the last didOpen / didChange) before the server sees
+-- it. An editor waiting for a fresh report (omp) trusts a versioned publish at
+-- once, and takes an unversioned empty one from a new server for a
+-- placeholder.
 --
 -- Run by scripts/fortran-extras-stdio.lua.
 
@@ -56,6 +67,121 @@ local FULL_SYNC = 1
 
 --- JSON-RPC InternalError.
 local INTERNAL_ERROR = -32603
+
+-- ---------------------------------------------------------------------------
+-- Position encoding
+-- ---------------------------------------------------------------------------
+
+--- A reader of document lines, for one message: `read(uri, line)` is line
+--- `line` (0-based) of the document, from its mirror when the editor has it
+--- open, else from the file, read once per reader; nil when there is none.
+---@param mirrors table<string, integer>
+---@return fun(uri: string, line: integer): string|nil
+local function line_reader(mirrors)
+  local files = {} ---@type table<string, string[]|false>
+  return function(uri, line)
+    local bufnr = mirrors[uri]
+    if bufnr then
+      return vim.api.nvim_buf_get_lines(bufnr, line, line + 1, false)[1]
+    end
+    local lines = files[uri]
+    if lines == nil then
+      local path = uri:match("^file:") and vim.uri_to_fname(uri)
+      lines = path and vim.fn.filereadable(path) == 1 and vim.fn.readfile(path) or false
+      files[uri] = lines
+    end
+    return lines and lines[line + 1] or nil
+  end
+end
+
+--- Is `value` an LSP Position?
+---@param value table
+---@return boolean
+local function is_position(value)
+  return type(value.line) == "number" and type(value.character) == "number"
+end
+
+--- Recode one Position of the document `uri`, in place.
+---@param position { line: integer, character: integer }
+---@param uri string|nil
+---@param read fun(uri: string, line: integer): string|nil
+---@param to_editor boolean
+local function recode_position(position, uri, read, to_editor)
+  local text = uri and read(uri, position.line)
+  if not (text and text:find("[\128-\255]")) then
+    return
+  end
+  if to_editor then
+    position.character = vim.str_utfindex(text, "utf-16", position.character, false)
+  else
+    position.character = vim.str_byteindex(text, "utf-16", position.character, false)
+  end
+end
+
+--- The document the Positions inside `value` belong to: its own `uri` (a
+--- Location, a call hierarchy item, a diagnostic's related information), its
+--- `textDocument.uri` (request params), else `uri`, the enclosing one.
+---@param value table
+---@param uri string|nil
+---@return string|nil
+local function document_of(value, uri)
+  if type(value.uri) == "string" then
+    return value.uri
+  end
+  local document = value.textDocument
+  return type(document) == "table" and document.uri or uri
+end
+
+--- The document of the child `key` of a table about `own`: a URI key names
+--- its own (WorkspaceEdit.changes), and an incoming call's `fromRanges` lie in
+--- its caller, `caller`.
+---@param key any
+---@param own string|nil
+---@param caller string|nil
+---@return string|nil
+local function child_document(key, own, caller)
+  if type(key) ~= "string" then
+    return own
+  end
+  if key:find("^%a[%w+.-]*:") then
+    return key
+  end
+  return key == "fromRanges" and caller or own
+end
+
+--- Recode, in place, every Position inside `value` between the providers'
+--- byte columns and the editor's UTF-16 ones.
+---
+--- `uri` is the document the message is about. A Position without a
+--- document, or on a line that is not there, passes unchanged -- a completion
+--- item sent back to be resolved comes back as the editor last saw it.
+---@param value any
+---@param uri string|nil
+---@param read fun(uri: string, line: integer): string|nil
+---@param to_editor boolean bytes to UTF-16 when true, back when false
+local function recode_positions(value, uri, read, to_editor)
+  if type(value) ~= "table" then
+    return
+  end
+  if is_position(value) then
+    return recode_position(value, uri, read, to_editor)
+  end
+  local own = document_of(value, uri)
+  local caller = type(value.from) == "table" and value.from.uri or nil
+  for key, child in pairs(value) do
+    recode_positions(child, child_document(key, own, caller), read, to_editor)
+  end
+end
+
+--- Does the editor count columns in UTF-16? Yes unless its initialize
+--- offers utf-8: an editor that offers nothing means UTF-16.
+---@param params table initialize's params
+---@return boolean
+local function counts_utf16(params)
+  local general = type(params.capabilities) == "table" and params.capabilities.general
+  local offered = type(general) == "table" and general.positionEncodings
+  return not (type(offered) == "table" and vim.tbl_contains(offered, "utf-8"))
+end
 
 -- ---------------------------------------------------------------------------
 -- Framing
@@ -204,8 +330,31 @@ local document_events = {
 ---@return fun(message: table)
 function M.host(send, on_exit)
   local shutdown_requested = false
+  -- Whether the editor counts in UTF-16 (it offered no utf-8): see POSITIONS.
+  local recode = false
+  --- The mirror's version of each open document.
+  ---@type table<string, integer>
+  local versions = {}
+
+  --- `value` as the editor counts columns: a recoded copy when it counts in
+  --- UTF-16 (a provider may hand out a table it keeps), else `value` itself.
+  ---@param value any
+  ---@param uri string|nil the document the message is about
+  ---@return any
+  local function for_editor(value, uri)
+    if not recode or type(value) ~= "table" then
+      return value
+    end
+    local copy = vim.deepcopy(value)
+    recode_positions(copy, uri, line_reader(mirrors), true)
+    return copy
+  end
+
   local rpc = lsp.server({
     notification = function(method, params)
+      if method == "textDocument/publishDiagnostics" then
+        params = for_editor(params, nil)
+      end
       send({ jsonrpc = "2.0", method = method, params = params })
     end,
   })
@@ -219,15 +368,25 @@ function M.host(send, on_exit)
       lsp.declare_fortls(type(options) == "table" and options.fortls == true)
       -- The naming convention the diagnostics check (lsp_diagnostics rule 6).
       require("andrew.fortran.lsp_diagnostics").configure(options)
+      recode = counts_utf16(params)
     elseif method == "shutdown" then
       shutdown_requested = true
+    elseif recode then
+      recode_positions(params, nil, line_reader(mirrors), false)
     end
+    local document = params.textDocument or params.item
+    local uri = type(document) == "table" and document.uri or nil
     rpc.request(method, params, function(err, result)
       if err then
         return send({ jsonrpc = "2.0", id = id, error = err })
       end
       if method == "initialize" then
         result.capabilities.textDocumentSync.change = FULL_SYNC
+        if recode then
+          result.capabilities.positionEncoding = "utf-16"
+        end
+      else
+        result = for_editor(result, uri)
       end
       -- `result` must be on the wire even when there is none: vim.NIL is null.
       send({ jsonrpc = "2.0", id = id, result = result == nil and vim.NIL or result })
@@ -246,6 +405,14 @@ function M.host(send, on_exit)
         on_exit(shutdown_requested and 0 or 1)
       end)
       return
+    end
+    local document = params.textDocument
+    if method == "textDocument/didClose" then
+      versions[document.uri] = nil
+    elseif method == "textDocument/didSave" then
+      document.version = versions[document.uri]
+    elseif method == "textDocument/didOpen" or method == "textDocument/didChange" then
+      versions[document.uri] = document.version
     end
     local track = document_events[method]
     if track then

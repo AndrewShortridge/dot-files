@@ -71,20 +71,18 @@ test("init sets vim.g.rustaceanvim WITHOUT loading the plugin (no rtp require)",
   assert_true(type(vim.g.rustaceanvim) == "table", "init must assign vim.g.rustaceanvim table")
 end)
 
-test("vim.g.rustaceanvim settings preserved byte-identical", function()
+test("vim.g.rustaceanvim keeps on_attach and the inlay hint settings", function()
   vim.g.rustaceanvim = nil
   plug.init()
   -- init() just assigned the options table (the test above asserts it is a table).
   local g = vim.g.rustaceanvim --[[@as RustaceanvimLazyFtOpts]]
   assert_true(type(g.server.on_attach) == "function", "server.on_attach must be a function")
+  -- The check, cargo and indexing settings are Helix's; tests/lsp_server_config_spec.lua
+  -- compares them with ~/.config/helix/languages.toml.
   local ra = g.server.default_settings["rust-analyzer"]
-  assert_eq(ra.cargo.allFeatures, true, "cargo.allFeatures must be preserved")
-  assert_eq(ra.checkOnSave, true, "checkOnSave must be preserved")
-  assert_eq(ra.check.command, "clippy", "check.command must be clippy")
   assert_eq(ra.inlayHints.bindingModeHints.enable, true, "bindingModeHints preserved")
   assert_eq(ra.inlayHints.closureReturnTypeHints.enable, "always", "closureReturnTypeHints preserved")
   assert_eq(ra.inlayHints.lifetimeElisionHints.enable, "always", "lifetimeElisionHints preserved")
-  assert_eq(ra.procMacro.enable, true, "procMacro.enable preserved")
 end)
 
 test("dap.adapter branches: nil when codelldb absent, correct shape when present", function()

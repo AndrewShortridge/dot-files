@@ -1,0 +1,30 @@
+# User-level ShellCheck configuration: used for a script with no .shellcheckrc /
+# shellcheckrc in its directory or any parent (a project's own file wins and
+# this one is then not read at all). bash-language-server runs ShellCheck with
+# it in Helix and Neovim; the CLI reads it the same way.
+#
+# Run: shellcheck FILE   (/home/andrew/.local/share/nvim/mason/bin/shellcheck, 0.11.0)
+#
+# Measured on the 245 shell scripts in ~/dot-files, ~/.config and
+# ~/Desktop/Personal-Projects (232 of them with findings), ShellCheck 0.11.0:
+#   default checks                 533 findings
+#   enable=all                   12039 findings
+#   this file (all but SC2250)    2480 findings (26 errors, 166 warnings, 2288 notes)
+
+# Every optional check: [[ ]] in bash (SC2292, 600), masked return values
+# (SC2312, 788), checks suppressed by set -e (SC2310/SC2311, 344), quoting
+# even "safe" variables (SC2248, 200), default case (SC2249), unassigned
+# uppercase variables (SC2154), `command -v` over `which` (SC2230).
+enable=all
+
+# Except require-variable-braces: `$var` -> `${var}` everywhere is spelling,
+# not behaviour, and alone was 9457 of the 12039 findings (79%).
+disable=SC2250
+
+# Follow `source`/`.` into the sourced file, so functions and variables it
+# defines are known (otherwise SC1091 plus a cascade of SC2154).
+external-sources=true
+
+# Resolve a relative `source lib.sh` against the script's own directory, as
+# the script does when run from there.
+source-path=SCRIPTDIR

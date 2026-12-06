@@ -1,0 +1,46 @@
+# Default clangd settings for every C/C++ file under ~ (/home/andrew), as
+# ~/.clang-tidy is the default check set there. clangd applies the .clangd of
+# every parent directory of a file, nearest last, so a project's own .clangd
+# overrides any setting below (and its CompileFlags: Remove: [-Wall] takes a
+# flag back out); ~/.config/clangd/config.yaml, which no project can override,
+# holds only the machine fix. Files outside ~ get clangd's defaults, as they get
+# no ~/.clang-tidy either.
+#
+# A .h file with no compile_commands.json entry is parsed as C++ (clangd's
+# fallback, whatever the editor's language id), so valid C such as
+# `int *p = malloc(4);` shows C++ errors. A C project without a compilation
+# database fixes it in its own .clangd:
+#   If: {PathMatch: .*\.h}
+#   CompileFlags: {Add: [-xc]}
+# (`static inline` functions such a header defines then get -Wunused-function,
+# as in C every unused static function does.)
+# Not here: with a database clangd takes a header's language from the sources
+# that include it, and -xc would break every C++ project's .h headers.
+#
+# Check one file: clangd --clang-tidy --check=FILE (prints the config files it
+# loads and the compile command it builds).
+#
+# One job per tool (~/.config/helix/languages.toml "Strict checking"):
+#   compiler warnings (-Wall -Wextra below) -> clangd's own diagnostics
+#   clang-tidy (~/.clang-tidy)               -> the lint checks
+#   include cleaner (below)                  -> unused and missing #includes
+# Where a compiler warning and a clang-tidy check report the same finding,
+# servers/lsp-diagnostic-filter.py drops one of the two (`--drop-duplicate` in
+# languages.toml), as neither covers all the other finds.
+CompileFlags:
+  Add:
+    - -Wall
+    - -Wextra
+
+Diagnostics:
+  # clangd never runs clang-tidy's misc-include-cleaner (it has the same include
+  # cleaner built in), so the editor gets these and the CLI gets
+  # misc-include-cleaner from ~/.clang-tidy: one reporter on each side. Measured
+  # on the 35 C/C++ files ~/.clang-tidy was measured on: 3 unused, 17 missing
+  # (the CLI's misc-include-cleaner on them: 5 unused, 8 missing).
+  UnusedIncludes: Strict
+  MissingIncludes: Strict
+  ClangTidy:
+    # Default Strict skips checks clangd considers slow, so the editor would run
+    # fewer checks than the CLI. Same set in both places.
+    FastCheckFilter: None

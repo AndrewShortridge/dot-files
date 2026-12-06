@@ -77,15 +77,18 @@ return {
       -- is an unknown package.
       ensure_installed = {
         -- Tools
-        "prettier",     -- Code formatter (JS/TS/JSON/YAML/HTML/CSS)
+        "prettier",     -- Fallback only: conform runs conda's (Helix's) where it exists
         "ruff",         -- Python linter and formatter (also the `ruff` LSP server)
         "ty",           -- Python type checker (also the `ty` LSP server)
-        "eslint_d",     -- ESLint daemon (faster linting)
+        "shellcheck",   -- Shell diagnostics, run by bash-language-server
+        "shfmt",        -- Shell formatter, run by bash-language-server
         "codelldb",     -- Debug adapter for Rust/C/C++
 
-        -- LSP servers (enabled in lspconfig.lua; rust-analyzer by rustaceanvim)
+        -- LSP servers (enabled in lspconfig.lua). rust-analyzer is not here:
+        -- rustaceanvim runs rustup's proxy (~/.cargo/bin), as Helix does.
         "lua-language-server",     -- lua_ls
-        "rust-analyzer",           -- rust_analyzer
+        "bash-language-server",    -- bashls
+        "clangd",                  -- clangd (with clang-tidy)
         "ctags-lsp",               -- ctags_lsp (C/C++)
         "emmet-ls",                -- emmet_ls
         "prisma-language-server",  -- prismals

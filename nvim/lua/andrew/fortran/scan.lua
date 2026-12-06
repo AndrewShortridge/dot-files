@@ -800,17 +800,16 @@ end
 -- Project discovery
 -- ---------------------------------------------------------------------------
 
---- Root markers match linting.lua's get_fortran_project_root so the symbol
---- picker, the case check and the workspace linter all agree on what
---- "the project" is.
+--- Root markers match the Fortran servers' root_markers (lsp/lspconfig.lua)
+--- so the symbol picker, the case check and the compiler server all agree on
+--- what "the project" is.
 local ROOT_MARKERS = { ".git", ".fortls", "code" }
 
 --- Walk up from `start` looking for a project marker.
 ---
---- The loop terminates on a FIXED POINT, not on "/" -- see the note in
---- linting.lua: vim.fs.dirname returns its argument unchanged one level below
---- root, and a `while path ~= "/"` loop hangs nvim outright for any file with
---- no marker above it.
+--- The loop terminates on a FIXED POINT, not on "/": vim.fs.dirname returns
+--- its argument unchanged one level below root, and a `while path ~= "/"`
+--- loop hangs nvim outright for any file with no marker above it.
 ---@param start string|nil directory to start from (default: current file's dir)
 ---@return string
 function M.project_root(start)

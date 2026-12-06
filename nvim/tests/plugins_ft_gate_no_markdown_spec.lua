@@ -8,7 +8,7 @@
 --   * indent-blankline / Comment / todo-comments  -> ft = lsp_filetypes (shared
 --     code-filetype list; markdown/text are absent).
 --   * nvim-lint -> ft = the filetypes that actually have a linter configured
---     (js/ts/.../c/cpp + fortran variants); lua/markdown are absent.
+--     (lua: luacheck) or Lint keys (fortran variants); markdown is absent.
 --
 -- This drives the REAL plugin spec tables (dofile). No source introspection.
 --
@@ -18,7 +18,8 @@
 --   * Adding "markdown" to any ft list fails the "no markdown" assert.
 --   * Removing exclude.filetypes={"markdown"} from ibl fails its defense-in-depth
 --     assert (also covered by ibl_exclude_markdown_spec.lua).
---   * Adding "lua" to nvim-lint's ft (it has no lua linter) fails its "no lua".
+--   * Adding a filetype that a language server lints (python, javascript, c)
+--     to nvim-lint's ft fails its "no python/javascript/c".
 --
 -- Run with: nvim --headless -u NONE -l tests/plugins_ft_gate_no_markdown_spec.lua
 
@@ -103,21 +104,17 @@ test("todo-comments: ft-gated to shared code list, markdown excluded", function(
   assert_eq(#plug.ft, #lsp_fts, "todo-comments ft length must match lsp_filetypes")
 end)
 
-test("nvim-lint: ft-gated to filetypes with a real linter; no lua/markdown", function()
+test("nvim-lint: ft-gated to filetypes with a real linter or Lint keys; no markdown", function()
   ---@module "andrew.plugins.linting"
   local plug = load("linting.lua")
   assert_eq(plug[1], "mfussenegger/nvim-lint", "spec must point at nvim-lint")
   -- Must include every linter-having filetype (linters_by_ft + fortran variants).
-  assert_ft_gated_no_md(plug, "nvim-lint", {
-    "javascript", "typescript", "javascriptreact", "typescriptreact", "vue",
-    "c", "cpp",
-    "fortran", "fortran_free", "fortran_fixed",
-  })
+  assert_ft_gated_no_md(plug, "nvim-lint", { "lua", "fortran", "fortran_free", "fortran_fixed" })
   local fts = to_set(plug.ft)
-  -- lua has no configured linter, so it must NOT pull nvim-lint in.
-  assert_nil(fts["lua"], "nvim-lint ft must NOT contain lua (no lua linter)")
-  -- python is linted by the ruff language server; nvim-lint must not load for it.
-  assert_nil(fts["python"], "nvim-lint ft must NOT contain python (ruff LSP lints it)")
+  -- Linted by language servers; nvim-lint must not load for them.
+  for _, ft in ipairs({ "python", "javascript", "c" }) do
+    assert_nil(fts[ft], "nvim-lint ft must NOT contain " .. ft .. " (a language server lints it)")
+  end
 end)
 
 _H.finish({ style = "results", exit = "os" })

@@ -14,6 +14,7 @@ return {
   "python",
   "fortran", "fortran_free", "fortran_fixed", "f90", "f95",
   "c", "cpp",
+  "sh", "bash",
   "rust",
   "html", "css", "scss",
   "javascript", "javascriptreact",

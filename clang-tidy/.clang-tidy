@@ -1,0 +1,108 @@
+# User-level clang-tidy check set: the ONE definition both clangd (the editor,
+# via `--clang-tidy`) and the clang-tidy CLI use for C and C++ files under ~ that
+# have no .clang-tidy of their own. Both tools take the nearest .clang-tidy above
+# the file, so a project's own file wins outright (no InheritParentConfig here).
+# Files outside ~ (/tmp, /usr/src) get clang-tidy's defaults in both tools; the
+# CLI can take this set with --config-file=$HOME/.clang-tidy. clangd has no such
+# flag, and its user config.yaml would apply the set ON TOP of every project's
+# own .clang-tidy, so it stays here.
+#
+# Run: /home/andrew/.local/share/clang-tidy/bin/clang-tidy FILE [-- FLAGS]
+#   (clang-tidy 23.1.6 from PyPI in its own venv; clangd is 23.1.0 from Mason)
+#
+# Roles, one job each (see ~/.config/helix/languages.toml "Strict checking"):
+#   compiler   -> -Wall -Wextra warnings (~/.clangd adds them in the editor; the
+#                 CLI shows no compiler warning, no clang-diagnostic-* below)
+#   clang-tidy -> everything below; compiler warnings are not repeated here
+#   includes   -> misc-include-cleaner below in the CLI; clangd never runs it and
+#                 reports the same with its own include cleaner (~/.clangd)
+# clang-analyzer-* runs in the CLI only: clangd does not run analyzer checks.
+#
+# Measured on the C/C++ code in ~ (35 files, 2468 lines: Test-CPP, the LAMMPS
+# utility programs in Research-CMMG, QCGD, rea fixtures), clang-tidy 23.1.6:
+#   all groups below, aliases removed            1193 findings
+#   this file (noise and compiler duplicates out) 686 findings, 9 of them
+#                                                 compile errors of the samples
+Checks: >
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  concurrency-*,
+  cppcoreguidelines-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  portability-*,
+  readability-*,
+
+  -cppcoreguidelines-avoid-c-arrays,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -cppcoreguidelines-c-copy-assignment-signature,
+  -cppcoreguidelines-explicit-constructor,
+  -cppcoreguidelines-explicit-virtual-functions,
+  -cppcoreguidelines-macro-to-enum,
+  -cppcoreguidelines-narrowing-conversions,
+  -cppcoreguidelines-noexcept-destructor,
+  -cppcoreguidelines-noexcept-move-operations,
+  -cppcoreguidelines-noexcept-swap,
+  -cppcoreguidelines-non-private-member-variables-in-classes,
+  -cppcoreguidelines-use-default-member-init,
+  -performance-faster-string-find,
+
+  -misc-unused-parameters,
+  -readability-misleading-indentation,
+  -bugprone-suspicious-semicolon,
+  -bugprone-assignment-in-if-condition,
+  -readability-non-const-parameter,
+
+  -readability-magic-numbers,
+  -readability-identifier-length,
+  -readability-math-missing-parentheses,
+  -modernize-use-trailing-return-type,
+  -bugprone-easily-swappable-parameters,
+  -portability-avoid-pragma-once
+# Why each removal (a check list in a folded scalar cannot carry comments):
+# 1. Aliases: the cppcoreguidelines-* and performance-faster-string-find names
+#    above are second names of modernize-avoid-c-arrays, readability-magic-numbers,
+#    misc-unconventional-assign-operator, misc-explicit-constructor,
+#    modernize-use-override, modernize-macro-to-enum, bugprone-narrowing-conversions,
+#    performance-noexcept-*, misc-non-private-member-variables-in-classes,
+#    modernize-use-default-member-init and performance-prefer-single-char-overloads;
+#    enabled twice they report every finding twice. Every cert-* check is an
+#    alias in clang-tidy 23, so the cert group is not enabled at all.
+# 2. Compiler duplicates, same line and same finding as -Wall -Wextra (measured
+#    with a probe file): misc-unused-parameters = -Wunused-parameter,
+#    readability-misleading-indentation = -Wmisleading-indentation,
+#    bugprone-suspicious-semicolon = -Wempty-body. bugprone-assignment-in-if-condition
+#    repeats both -Wparentheses and bugprone-assignment-in-selection-statement
+#    (the CERT EXP45-C check, kept: it also covers loops, ?: and && / ||).
+#    readability-non-const-parameter repeats misc-const-correctness ("pointee
+#    can be const") on the same pointer parameter.
+#    Overlap left in both tools (measured with probe files):
+#    -Wparentheses / bugprone-assignment-in-selection-statement (only the check:
+#    ?:, && / ||, parenthesised; only the flag: `a & b == 1`, same warning group),
+#    -Wtautological-compare / misc-redundant-expression (only the check: macros,
+#    x + 1 == x + 1; only the warning: array == array), -Wunused-result /
+#    bugprone-unused-return-value / bugprone-standalone-empty (each covers
+#    functions the others do not), -Wmemset-transposed-args /
+#    bugprone-suspicious-memset-usage (only the warning: memset(p, 1, 0); only
+#    the check: fill value out of range). -Wsizeof-pointer-div and
+#    -Winconsistent-missing-override find a subset of bugprone-sizeof-expression
+#    and modernize-use-override, but switching them off would lose them in every
+#    project whose own .clang-tidy lacks those checks. In the editor the wrapper
+#    around clangd (languages.toml, `--drop-duplicate`) drops the second report
+#    at the same position (memset's pair: on the same line); the CLI shows no
+#    compiler warnings, so it has no second report.
+# 3. Noise, measured: readability-magic-numbers 371 of 1193 findings (every
+#    physical constant and array size), readability-identifier-length 88 (i, j,
+#    x, dt), readability-math-missing-parentheses 18 (a*b + c in every formula),
+#    modernize-use-trailing-return-type (a style, on every function),
+#    bugprone-easily-swappable-parameters 11 (any two adjacent int parameters),
+#    portability-avoid-pragma-once (forbids an idiom every compiler supports).
+WarningsAsErrors: ''
+# A machine fix, not a check setting: /usr/lib/gcc/x86_64-linux-gnu/14 exists
+# without libstdc++-14-dev, so clang picks GCC 14 and finds no <iostream>. The
+# same flag is in ~/.config/clangd/config.yaml. Remove both once
+# libstdc++-14-dev is installed.
+ExtraArgsBefore:
+  - --gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13

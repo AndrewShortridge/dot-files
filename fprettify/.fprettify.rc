@@ -1,0 +1,6 @@
+# fprettify user defaults: read for every file before a project's own
+# .fprettify.rc files (the nearest one wins) and before the command line.
+# Helix, nvim and omp run fprettify through ~/.config/helix/servers/fprettify-stdin.py.
+# `--case 1 1 1 1` (lowercase keywords) stays on their command line: fprettify
+# reads it from the command line only.
+indent = 2

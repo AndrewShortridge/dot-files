@@ -1,8 +1,18 @@
 # User-level ruff configuration: the default for Python files in a project
-# with no ruff config of its own (a pyproject.toml [tool.ruff], ruff.toml or
-# .ruff.toml wins). Read by `ruff format` in Helix and in nvim (conform), and
-# by the ruff language server.
-# Run: ruff format FILE   (`ruff check --show-settings FILE` shows what applies)
+# with no ruff config of its own. A project's pyproject.toml [tool.ruff],
+# ruff.toml or .ruff.toml replaces this file entirely: nothing here leaks into
+# a project that configures ruff itself. Read by `ruff check` / `ruff format`,
+# by the ruff language server in Helix and nvim, and by conform's ruff_format.
+# Run: ruff check FILE; ruff format FILE
+# (`ruff check --show-settings FILE` shows which config applies.)
 
 # Indent with 2 spaces instead of PEP 8's 4.
 indent-width = 2
+
+[lint]
+# Preview rules on top of ruff's default set; lint only (format stays stable).
+preview = true
+# Added to the default rules: I (import sorting), ANN (missing annotations,
+# ANN401 explicit Any), PYI (typing hygiene), PGH003 (blanket `type: ignore`);
+# the strict pairing of https://docs.astral.sh/ty/coming-from-mypy-or-pyright/
+extend-select = ["I", "ANN", "PYI", "PGH003"]

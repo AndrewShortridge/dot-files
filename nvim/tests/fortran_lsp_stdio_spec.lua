@@ -21,6 +21,8 @@
 --      nothing in this process fires by itself.
 --   5. The wire. Messages arrive split at arbitrary bytes, and the process
 --      must end when the editor says so or goes away.
+--   6. Versions and positions. Each publish carries the version the editor
+--      last sent, and an editor that offers no utf-8 gets UTF-16 columns.
 --
 -- Discriminating power (each verified by reintroducing the bug):
 --   * "a message split across reads decodes once" fails if the decoder parses
@@ -50,6 +52,13 @@
 --   * "didSave fires BufWritePost for the document" fails if the event is not
 --     fired, or is fired without the mirror buffer's name to match on.
 --   * "a closed document is forgotten" fails if didClose leaves the buffer.
+--   * "diagnostics carry the version the editor last sent" fails if didOpen
+--     or didChange is not recorded, or the publish is not stamped.
+--   * "an editor that offers utf-8 gets bytes, any other UTF-16" fails if the
+--     host ignores the offered encodings.
+--   * "a UTF-16 editor's request and answer columns are recoded" and "... its
+--     diagnostic columns are recoded" fail if either direction is not
+--     recoded, or if the utf-8 editor's columns are recoded too.
 --   * "exit follows the protocol's exit code" fails if the shutdown request is
 --     not remembered.
 --   * "the launcher serves a real pipe and ends with it" fails if serve()
@@ -337,6 +346,113 @@ test("a closed document is forgotten", function()
   assert_eq(vim.fn.bufnr(path), -1, "the mirror buffer is wiped:")
 end)
 
+-- Versions and positions ----------------------------------------------------
+
+--- An editor that offers utf-8, as Helix does. Offering none means UTF-16.
+local UTF8_EDITOR = { general = { positionEncodings = { "utf-8", "utf-32", "utf-16" } } }
+
+--- The publishes for `uri`, once there are `count` of them.
+---@param client FortranLspStdioSpecClient
+---@param uri string
+---@param count integer
+---@return table[]
+local function publishes(client, uri, count)
+  local found = {} ---@type table[]
+  assert_true(
+    vim.wait(10000, function()
+      found = vim.tbl_filter(function(message)
+        return message.method == "textDocument/publishDiagnostics" and message.params.uri == uri
+      end, client.sent)
+      return #found >= count
+    end, 10),
+    count .. " publishes arrived:"
+  )
+  return found
+end
+
+test("diagnostics carry the version the editor last sent", function()
+  local client = initialized_client(nil)
+  local uri = project_document("versioned.f90")
+  local text = "program versioned\nend program versioned\n"
+  notify(client, "textDocument/didOpen", {
+    textDocument = { uri = uri, languageId = "fortran", version = 3, text = text },
+  })
+  local opened = publishes(client, uri, 1)[1].params
+  assert_eq(#opened.diagnostics, 0, "a clean file publishes an empty list:")
+  assert_eq(opened.version, 3, "versioned, so the editor need not wait for more:")
+
+  notify(client, "textDocument/didChange", {
+    textDocument = { uri = uri, version = 4 },
+    contentChanges = { { text = text } },
+  })
+  notify(client, "textDocument/didSave", { textDocument = { uri = uri } })
+  assert_eq(publishes(client, uri, 2)[2].params.version, 4, "a save publishes the changed version:")
+
+  notify(client, "textDocument/didClose", { textDocument = { uri = uri } })
+  assert_nil(
+    publishes(client, uri, 3)[3].params.version,
+    "the withdrawal of a closed document has none:"
+  )
+end)
+
+test("an editor that offers utf-8 gets bytes, any other UTF-16", function()
+  local bytes = request(new_client(), "initialize", { capabilities = UTF8_EDITOR })
+  assert_eq(bytes.result.capabilities.positionEncoding, "utf-8", "the providers' own unit:")
+  local units = request(new_client(), "initialize", { capabilities = {} })
+  assert_eq(units.result.capabilities.positionEncoding, "utf-16", "no offer means UTF-16:")
+end)
+
+-- 'é' is two bytes and one UTF-16 unit, '😀' four bytes and two units.
+local WIDE = "'é😀'"
+
+test("a UTF-16 editor's request and answer columns are recoded", function()
+  local text = "      print *, " .. WIDE .. "; call MPI_Init(ierr)\n"
+  local line = text:sub(1, -2)
+  local byte_col = assert(line:find("MPI_Init", 1, true)) - 1
+  local unit_col = vim.str_utfindex(line, "utf-16", byte_col)
+  for _, editor in ipairs({
+    { capabilities = {}, col = unit_col, name = "UTF-16" },
+    { capabilities = UTF8_EDITOR, col = byte_col, name = "utf-8" },
+  }) do
+    local client = new_client()
+    request(client, "initialize", { capabilities = editor.capabilities })
+    local uri = project_document("wide_hover.f90")
+    open(client, uri, text)
+    local reply = request(client, "textDocument/hover", {
+      textDocument = { uri = uri },
+      position = { line = 0, character = editor.col + 2 },
+    })
+    assert_true(
+      reply.result ~= vim.NIL,
+      editor.name .. ": MPI_Init is found at the editor's column:"
+    )
+    assert_eq(
+      reply.result.range.start.character,
+      editor.col,
+      editor.name .. ": the range is in its columns:"
+    )
+  end
+end)
+
+test("a UTF-16 editor's diagnostic columns are recoded", function()
+  local line = "  character(len=*), parameter :: tag = " .. WIDE .. ", mpi_tally = 'x'"
+  local text = "module wide_mod\n  implicit none\n" .. line .. "\nend module wide_mod\n"
+  local byte_col = assert(line:find("mpi_tally", 1, true)) - 1
+  local client = initialized_client(nil)
+  local uri = project_document("wide_mod.f90")
+  open(client, uri, text)
+  local reserved = vim.tbl_filter(function(d)
+    return d.code == "mpiReservedName"
+  end, publishes(client, uri, 1)[1].params.diagnostics)
+  assert_eq(#reserved, 1, "the reserved name is reported:")
+  assert_eq(reserved[1].range.start.line, 2)
+  assert_eq(
+    reserved[1].range.start.character,
+    vim.str_utfindex(line, "utf-16", byte_col),
+    "in UTF-16 units:"
+  )
+end)
+
 test("exit follows the protocol's exit code", function()
   local polite = initialized_client(nil)
   request(polite, "shutdown", nil)
@@ -390,8 +506,8 @@ test("the launcher serves a real pipe and ends with it", function()
   assert_eq(replies[1].id, 1)
   assert_eq(
     replies[1].result.capabilities.positionEncoding,
-    "utf-8",
-    "initialize was answered by the server:"
+    "utf-16",
+    "initialize was answered by the server, for an editor that offers no encoding:"
   )
   assert_eq(replies[2].id, 2, "the shutdown reply was written:")
 end)

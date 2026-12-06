@@ -2,11 +2,16 @@ modelRoles:
   smol: anthropic/claude-sonnet-5:auto
   advisor: anthropic/claude-fable-5-1:high
   default: anthropic/claude-fable-5-2:high
+  pstack_deep: anthropic/claude-fable-5-2:high
+  pstack_second: anthropic/claude-opus-5-5:high
+  pstack_fast: anthropic/claude-sonnet-5:auto
 task:
   disabledAgents: []
   agentModelOverrides:
     task: anthropic/claude-opus-5-5:high
     reviewer: anthropic/claude-fable-5-2:high
+  maxRecursionDepth: 2
+  enableLsp: true
 tools: {}
 theme:
   dark: dark-one
@@ -37,3 +42,10 @@ update:
 claudeResets:
   autoRedeemWeekly: "no"
   autoRedeemFable: "no"
+lsp:
+  diagnosticsOnEdit: true
+  diagnosticsDeduplicate: false
+  shared: false
+ttsr:
+  disabledRules: []
+  builtinRules: false
