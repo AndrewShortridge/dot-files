@@ -1,0 +1,604 @@
+"""The launcher over the float host's fake kitty: opening, the reply, running against the Target window, failures."""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import stat
+import tempfile
+import unittest
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager, nullcontext
+from functools import partial
+from pathlib import Path
+
+from float_fakes import OTHER_PANE_ID, OVERLAY_ID, PANE_ID, ActionRunningBoss, FakeWindow, Kitty, box_at_top_centre
+from kitty_float.geometry import CellSize
+from kitty_float.host import FLOAT_MARK, GAVE_WAY_MARK, KittyWindow
+from kitty_float.protocol import BoxSize
+from kitty_float.runner import open_running
+from kitty_workspaces.fakes import FakeWorkspaces, snapshot
+from picker_fakes import HOME, NOW, FakeKittyWindow, FakeTabManager, TabsBoss, WindowsBoss, kitty_tab
+from pickers.commands import CHORD_SPEC, Command, Commands, load_chord_spec
+from pickers.frecency import Use, load
+from pickers.launcher import (
+    INSTALL,
+    ROW_FILE_PREFIX,
+    SOURCES,
+    TRACE_LOG,
+    Tracing,
+    World,
+    open_picker,
+    palette_size,
+    usage_store,
+)
+from pickers.protocol import REPLY_VAR, VERSION, RowFile, Trace, encode
+from pickers.source import Opening, PickerSource
+from pickers.tabs import TabPicker
+from pickers.theme import LAUNCH_COLOURS
+from pickers.windows import WindowPicker
+from pickers.workspaces import WorkspacePicker
+
+WHICH_KEY = ("kitten", "which_key_float.py")
+WHICH_KEY_TITLE = "which-key failed"
+GO_TO_WORKSPACE = "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py workspaces"
+"""The action of `ctrl+space > g o` (the Chord spec's `g o`): the Workspace picker's key."""
+
+
+def run_reply(row: int) -> str:
+    """The binary's reply that runs row `row`."""
+    return f'{{"version":{VERSION},"run":{row}}}'
+
+
+COMMANDS = (
+    Command("close window", "Windows", ("⌃⇧w",), "Close the active window", "close_window"),
+    Command("new tab", "Tab management", (), "Create a new tab", "new_tab"),
+    Command("copy to clipboard", "Copy/paste", (), "Copy the selection", "copy_to_clipboard"),
+)
+
+
+class Launch:
+    """A kitty with the pane as the Target window, an installed binary, a runtime dir and a usage store, all
+    temporary, and a clock standing at NOW. `GO_TO_WORKSPACE` run against a window opens the Workspace picker over
+    it, as kitty runs the no-UI kitten inside `combine`."""
+
+    def __init__(self, case: unittest.TestCase) -> None:
+        self.kitty = Kitty()
+        self.boss = ActionRunningBoss(self.kitty.boss.window_id_map)
+        self.kitty.boss = self.boss
+        self.boss.kittens[GO_TO_WORKSPACE] = self._go_to_workspace
+        self.runtime_dir = Path(case.enterContext(tempfile.TemporaryDirectory()))
+        self.binary = self.runtime_dir / "bin" / "kitty-picker"
+        self.binary.parent.mkdir()
+        self.binary.write_text("#!/bin/sh\n")
+        self.binary.chmod(stat.S_IRWXU)
+        self.usage = usage_store(self.runtime_dir / "cache", "commands")
+        self.world = World(
+            self.binary, str(self.runtime_dir), self.kitty.internals, self.usage, lambda: NOW, nullcontext
+        )
+        self.workspaces = FakeWorkspaces({PANE_ID: snapshot("alpha", "beta", active="alpha")})
+        """The Workspaces of the Target window's OS window: alpha and beta open, alpha active."""
+        self.workspace_pickers = 0
+        """How many Workspace picker sources were made: one per open that builds its rows."""
+
+    def open(
+        self, world: World | None = None, target_window_id: int = PANE_ID, palette: tuple[Command, ...] = COMMANDS
+    ) -> None:
+        """The Command palette over the Commands `palette`, as its key map opens it."""
+
+        def make(opening: Opening) -> Commands:
+            return Commands(palette, opening.ranks)
+
+        registered = dataclasses.replace(SOURCES["commands"], make=make)
+        open_picker(self.boss, target_window_id, "commands", registered, world or self.world)
+
+    def open_source(self, name: str, make: Callable[[Opening], PickerSource], target_window_id: int = PANE_ID) -> Path:
+        """The Picker `name` over the source `make` makes, as its key opens it; its usage store."""
+        usage = usage_store(self.runtime_dir / "cache", name)
+        registered = dataclasses.replace(SOURCES[name], make=make)
+        open_picker(self.boss, target_window_id, name, registered, dataclasses.replace(self.world, usage_path=usage))
+        return usage
+
+    def open_workspaces(self, target_window_id: int = PANE_ID) -> None:
+        """The Workspace picker over `workspaces`, with the recipe gamma, as its key opens it."""
+        self.open_source("workspaces", self._workspace_picker, target_window_id)
+
+    def open_which_key(self, over: int) -> None:
+        """which-key over window `over`, as `ctrl+space` opens it (the float's run path)."""
+        open_running(self.boss, over, WHICH_KEY, self.kitty.internals, WHICH_KEY_TITLE)
+
+    def _go_to_workspace(self, window: KittyWindow) -> None:
+        self.open_workspaces(window.id)
+
+    def _workspace_picker(self, opening: Opening) -> WorkspacePicker:
+        self.workspace_pickers += 1
+        return WorkspacePicker(self.workspaces, opening.target_window_id, ("gamma",), opening.ranks)
+
+    def row_file(self) -> str:
+        """The open Picker's row file."""
+        ((*_, row_file),) = self.kitty.launched[-1:]
+        return Path(row_file).read_text(encoding="utf-8")
+
+    def overlay(self) -> FakeWindow:
+        return self.boss.window_id_map[OVERLAY_ID]
+
+    def row_files(self) -> list[Path]:
+        return sorted(self.runtime_dir.glob(f"{ROW_FILE_PREFIX}*"))
+
+    def reply(self, value: str) -> None:
+        """The binary replies, then exits: kitty closes the overlay, then runs what was left for later."""
+        overlay = self.overlay()
+        overlay.set_user_var(REPLY_VAR, value)
+        self.kitty.close(overlay)
+        self.kitty.tick()
+
+
+class OpenTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.launch = Launch(self)
+        self.launch.open()
+
+    def test_runs_the_binary_on_a_row_file_of_the_commands(self) -> None:
+        ((*_, binary, row_file),) = self.launch.kitty.launched
+        self.assertEqual(binary, str(self.launch.binary))
+        self.assertEqual(self.launch.row_files(), [Path(row_file)])
+        expected = RowFile("Command palette", Commands(COMMANDS, {}).rows(), "Run a command…")
+        self.assertEqual(self.launch.row_file(), encode(expected))
+
+    def test_the_overlay_gets_the_pickers_look_right_before_the_binary(self) -> None:
+        ((*options, _binary, _row_file),) = self.launch.kitty.launched
+        self.assertEqual(options[-len(LAUNCH_COLOURS) :], list(LAUNCH_COLOURS))
+
+    def test_only_this_user_can_read_the_row_file(self) -> None:
+        (row_file,) = self.launch.row_files()
+        self.assertEqual(stat.S_IMODE(os.stat(row_file).st_mode), 0o600)
+
+    def test_shows_the_box_at_the_top_centre_at_once(self) -> None:
+        overlay = self.launch.overlay()
+        self.assertTrue(overlay.rendered)
+        self.assertEqual(overlay.screen, box_at_top_centre(60, 5 + len(COMMANDS)))
+
+    def test_a_small_tab_area_clamps_the_box_and_still_opens(self) -> None:
+        launch = Launch(self)
+        launch.kitty.cell = CellSize(20, 60)  # the 800x600 area is 40x10 cells, as small as the Drawer
+        launch.open()
+        overlay = launch.overlay()
+        self.assertTrue(overlay.rendered)
+        self.assertEqual((overlay.screen.xnum, overlay.screen.ynum), (38, 8), "60 columns shrunk inside the margin")
+
+    def test_kitty_starts_the_binary_without_forking_and_shows_the_box_before_the_binary_may_draw(self) -> None:
+        launch = Launch(self)
+        at_exit: list[tuple[int, bool, object]] = []
+
+        @contextmanager
+        def no_fork() -> Generator[None]:
+            """The binary waits for the exit (spawn.READY_FD) before it reads its size and draws."""
+            launched = len(launch.kitty.launched)
+            yield
+            overlay = launch.overlay()
+            at_exit.append((len(launch.kitty.launched) - launched, overlay.rendered, overlay.screen))
+
+        launch.open(dataclasses.replace(launch.world, no_fork=no_fork))
+        self.assertEqual(at_exit, [(1, True, box_at_top_centre(60, 5 + len(COMMANDS)))])
+
+
+class ReplyTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.launch = Launch(self)
+        self.launch.open()
+
+    def test_a_run_reply_closes_the_overlay_then_runs_the_command_against_the_target_window(self) -> None:
+        overlay = self.launch.overlay()
+        overlay.set_user_var(REPLY_VAR, run_reply(0))
+        self.assertEqual(self.launch.boss.closing, [overlay])
+        self.launch.kitty.close(overlay)
+        self.assertEqual(self.launch.boss.ran, [])  # not while kitty closes the overlay
+        self.launch.kitty.tick()
+        self.assertEqual(self.launch.boss.ran, [("close_window", self.launch.kitty.pane)])
+        self.assertEqual(self.launch.boss.errors, [])
+
+    def test_only_the_first_reply_counts(self) -> None:
+        overlay = self.launch.overlay()
+        overlay.set_user_var(REPLY_VAR, run_reply(1))
+        self.launch.reply(run_reply(2))
+        self.assertEqual(self.launch.boss.ran, [("new_tab", self.launch.kitty.pane)])
+
+    def test_other_user_vars_are_not_replies(self) -> None:
+        self.launch.overlay().set_user_var("something_else", run_reply(1))
+        self.assertEqual(self.launch.boss.closing, [])
+
+    def test_closing_with_no_reply_runs_nothing(self) -> None:
+        self.launch.kitty.close(self.launch.overlay())
+        self.launch.kitty.tick()
+        self.assertEqual((self.launch.boss.ran, self.launch.boss.errors), ([], []))
+
+    def test_the_row_file_is_deleted_when_the_overlay_closes(self) -> None:
+        self.launch.kitty.close(self.launch.overlay())
+        self.assertEqual(self.launch.row_files(), [])
+
+    def test_a_reply_of_another_version_shows_both_versions_and_runs_nothing(self) -> None:
+        self.launch.reply(f'{{"version":{VERSION - 1},"run":0}}')
+        self.assertEqual(
+            self.launch.boss.errors,
+            [
+                (
+                    "Command palette failed",
+                    f"protocol version mismatch: kitty-picker v{VERSION - 1}, launcher v{VERSION}",
+                )
+            ],
+        )
+        self.assertEqual(self.launch.boss.ran, [])
+
+    def test_an_error_reply_shows_its_message(self) -> None:
+        message = f"protocol version mismatch: row file v{VERSION}, kitty-picker v{VERSION - 1}"
+        self.launch.reply(f'{{"version":{VERSION},"error":"{message}"}}')
+        self.assertEqual(self.launch.boss.errors, [("Command palette failed", message)])
+
+    def test_a_row_out_of_range_shows_an_error(self) -> None:
+        self.launch.reply(run_reply(3))
+        ((_, message),) = self.launch.boss.errors
+        self.assertIn("row 3", message)
+        self.assertEqual(self.launch.boss.ran, [])
+
+    def test_a_vanished_target_window_shows_an_error(self) -> None:
+        overlay = self.launch.overlay()
+        overlay.set_user_var(REPLY_VAR, run_reply(0))
+        self.launch.kitty.close(overlay)
+        del self.launch.boss.window_id_map[PANE_ID]
+        self.launch.kitty.tick()
+        ((_, message),) = self.launch.boss.errors
+        self.assertIn(f"Target window (id {PANE_ID}) closed", message)
+        self.assertEqual(self.launch.boss.ran, [])
+
+
+class FailureTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.launch = Launch(self)
+
+    def assertNothingOpened(self) -> None:
+        self.assertEqual(self.launch.kitty.launched, [])
+        self.assertEqual(self.launch.row_files(), [])
+
+    def test_a_missing_binary_shows_the_install_command(self) -> None:
+        self.launch.binary.unlink()
+        self.launch.open()
+        ((title, message),) = self.launch.boss.errors
+        self.assertEqual(title, "Command palette failed")
+        self.assertIn(INSTALL, message)
+        self.assertNothingOpened()
+
+    def test_an_unset_runtime_dir_shows_the_cause(self) -> None:
+        self.launch.open(dataclasses.replace(self.launch.world, runtime_dir=None))
+        ((_, message),) = self.launch.boss.errors
+        self.assertIn("XDG_RUNTIME_DIR is not set", message)
+        self.assertNothingOpened()
+
+    def test_an_unwritable_row_file_shows_the_cause(self) -> None:
+        missing = self.launch.runtime_dir / "missing"
+        self.launch.open(dataclasses.replace(self.launch.world, runtime_dir=str(missing)))
+        ((_, message),) = self.launch.boss.errors
+        self.assertIn("No such file or directory", message)
+        self.assertIn(str(missing), message)
+        self.assertNothingOpened()
+
+    def test_a_failed_launch_deletes_the_row_file(self) -> None:
+        def fail(_boss: object, _args: Sequence[str], _tab: object) -> None:
+            raise RuntimeError("launch failed")
+
+        internals = dataclasses.replace(self.launch.kitty.internals, launch=fail)
+        with self.assertRaisesRegex(RuntimeError, "launch failed"):
+            self.launch.open(dataclasses.replace(self.launch.world, internals=internals))
+        self.assertEqual(self.launch.row_files(), [])
+
+    def test_a_tab_floating_which_key_closes_it_then_the_palette_opens_over_its_window(self) -> None:
+        which_key = self.launch.kitty.open_overlay()
+        self.launch.open()
+        self.assertEqual(self.launch.boss.closing, [which_key])
+        self.assertEqual(self.launch.row_files(), [])
+        self.launch.kitty.close(which_key)
+        self.launch.kitty.tick()
+        self.assertEqual(self.launch.kitty.launched[-1][:2], ["--type=overlay", f"--next-to=id:{PANE_ID}"])
+        self.assertIn("Command palette", self.launch.row_file())
+        self.assertEqual(self.launch.boss.errors, [])
+
+
+class UsageTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.launch = Launch(self)
+
+    def run_row(self, row: int) -> None:
+        self.launch.open()
+        self.launch.reply(run_reply(row))
+
+    def test_a_run_is_recorded_and_the_next_open_lists_it_first_with_its_rank(self) -> None:
+        self.run_row(2)
+        self.assertEqual(load(self.launch.usage), {"copy_to_clipboard": Use(1, NOW)})
+        self.launch.open()
+        rows = Commands(COMMANDS, {"copy_to_clipboard": 1}).rows()
+        self.assertEqual((rows[0].title, rows[0].frecency), ("copy to clipboard", 1))
+        self.assertEqual(self.launch.row_file(), encode(RowFile("Command palette", rows, "Run a command…")))
+
+    def test_a_corrupt_store_opens_with_no_usage_and_the_run_writes_it_anew(self) -> None:
+        self.launch.usage.parent.mkdir(parents=True)
+        self.launch.usage.write_text("{not json", encoding="utf-8")
+        self.run_row(0)
+        self.assertEqual(self.launch.boss.errors, [])
+        self.assertEqual(load(self.launch.usage), {"close_window": Use(1, NOW)})
+
+    def test_a_run_that_cannot_be_recorded_still_runs_and_says_why(self) -> None:
+        unwritable = self.launch.binary / "commands.json"  # its directory is a file
+        self.launch.world = dataclasses.replace(self.launch.world, usage_path=unwritable)
+        self.run_row(0)
+        self.assertEqual(self.launch.boss.ran, [("close_window", self.launch.kitty.pane)])
+        ((_, message),) = self.launch.boss.errors
+        self.assertIn(f"`close_window` ran, but its use cannot be recorded in {unwritable}", message)
+
+
+class TraceTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.launch = Launch(self)
+        self.log = self.launch.runtime_dir / TRACE_LOG
+
+    def test_with_the_trace_off_the_row_file_has_no_stamps_and_the_binary_is_not_traced(self) -> None:
+        self.launch.open()
+        ((*_, colour, binary, _row_file),) = self.launch.kitty.launched
+        self.assertEqual((colour, binary), (LAUNCH_COLOURS[-1], str(self.launch.binary)))
+        self.assertNotIn('"trace"', self.launch.row_file())
+
+    def test_with_the_trace_on_the_row_file_and_the_binarys_argv_carry_the_stamps(self) -> None:
+        stamps = iter((2_000_000, 3_000_000))
+        trace = Tracing(1_000_000, lambda: next(stamps), self.log)
+        self.launch.open(dataclasses.replace(self.launch.world, trace=trace))
+        ((*_, binary, flag, _row_file),) = self.launch.kitty.launched
+        self.assertEqual((binary, flag), (str(self.launch.binary), "--trace=3000000"))
+        rows = Commands(COMMANDS, {}).rows()
+        expected = RowFile("Command palette", rows, "Run a command…", trace=Trace(1_000_000, 2_000_000, str(self.log)))
+        self.assertEqual(self.launch.row_file(), encode(expected))
+
+
+class ToggleTest(unittest.TestCase):
+    def test_the_palettes_key_pressed_in_the_palette_closes_it_and_runs_nothing(self) -> None:
+        launch = Launch(self)
+        launch.open()
+        overlay = launch.overlay()
+        launch.open(target_window_id=OVERLAY_ID)  # the key map runs the kitten over the focused palette
+        self.assertEqual(launch.boss.closing, [overlay])
+        self.assertEqual(len(launch.kitty.launched), 1, "no second palette")
+        launch.kitty.close(overlay)
+        launch.kitty.tick()
+        self.assertEqual((launch.row_files(), launch.boss.ran, launch.boss.errors), ([], [], []))
+        self.assertEqual(len(launch.kitty.launched), 1, "nor once it has closed")
+
+
+class WorkspacePickerToggleTest(unittest.TestCase):
+    """`ctrl+space > g o` in the Workspace picker: which-key opens in its place, and `g o` there closes it."""
+
+    def setUp(self) -> None:
+        self.launch = Launch(self)
+        self.launch.open_workspaces()
+        self.picker = self.launch.overlay()
+        self.launch.open_which_key(OVERLAY_ID)  # ctrl+space in the Workspace picker
+        self.launch.kitty.close(self.picker)
+        self.launch.kitty.tick()
+
+    def test_which_key_opens_over_the_pickers_target_window(self) -> None:
+        self.assertEqual(self.launch.boss.closing, [self.picker])
+        self.assertEqual(self.launch.kitty.launched[-1][-2:], list(WHICH_KEY))
+        self.assertIn(f"--next-to=id:{PANE_ID}", self.launch.kitty.launched[-1])
+        self.assertEqual(self.launch.row_files(), [], "the picker's row file went with it")
+
+    def test_g_o_there_closes_which_key_and_opens_nothing(self) -> None:
+        self.launch.kitty.pick(GO_TO_WORKSPACE)
+        self.assertEqual(len(self.launch.kitty.launched), 2, "the picker, then which-key, then no picker")
+        self.assertEqual(self.launch.workspace_pickers, 1, "nothing built for the open that closes it")
+        self.assertEqual(self.launch.boss.ran, [(GO_TO_WORKSPACE, self.launch.kitty.pane)])
+        self.assertEqual(self.launch.row_files(), [])
+        self.assertNotIn(FLOAT_MARK, vars(self.launch.kitty.tab))
+        self.assertNotIn(GAVE_WAY_MARK, vars(self.launch.kitty.pane))
+        self.assertEqual(self.launch.boss.errors, [])
+
+    def test_another_chord_there_runs_against_the_target_window(self) -> None:
+        self.launch.kitty.pick("close_window")
+        self.assertEqual(self.launch.boss.ran, [("close_window", self.launch.kitty.pane)])
+
+
+class SwitchTest(unittest.TestCase):
+    """`ctrl+space > g o` in the Command palette: the palette gives way to which-key over its Target window, and
+    `g o` there opens the Workspace picker over that window."""
+
+    def setUp(self) -> None:
+        self.launch = Launch(self)
+        self.launch.open()
+        self.palette = self.launch.overlay()
+        self.launch.open_which_key(OVERLAY_ID)  # ctrl+space in the palette
+
+    def switch(self) -> None:
+        """kitty closes the palette and opens which-key in its place; `g o` there."""
+        self.launch.kitty.close(self.palette)
+        self.launch.kitty.tick()
+        self.launch.kitty.pick(GO_TO_WORKSPACE)
+
+    def test_the_palette_closes_and_nothing_opens_until_kitty_has_removed_it(self) -> None:
+        self.assertEqual(self.launch.boss.closing, [self.palette])
+        self.assertEqual(len(self.launch.kitty.launched), 1)
+        self.launch.kitty.close(self.palette)
+        self.assertEqual(len(self.launch.kitty.launched), 1, "not while kitty closes the palette")
+        self.assertEqual(self.launch.row_files(), [], "the palette's row file")
+
+    def test_then_g_o_opens_the_workspace_picker_over_the_palettes_target_window(self) -> None:
+        self.switch()
+        self.assertEqual(self.launch.kitty.launched[-1][:2], ["--type=overlay", f"--next-to=id:{PANE_ID}"])
+        rows = WorkspacePicker(self.launch.workspaces, PANE_ID, ("gamma",), {}).rows()
+        self.assertEqual([row.title for row in rows], ["alpha", "beta", "gamma"])
+        self.assertEqual(self.launch.row_file(), encode(RowFile("Workspace picker", rows, "Go to a Workspace…")))
+        self.assertEqual(self.launch.boss.errors, [])
+
+    def test_its_run_switches_workspace_and_is_recorded_under_the_name(self) -> None:
+        self.switch()
+        self.launch.reply(run_reply(2))
+        self.assertEqual(self.launch.workspaces.calls, [("switch_to", "gamma")])
+        usage = usage_store(self.launch.runtime_dir / "cache", "workspaces")
+        self.assertEqual(load(usage), {"gamma": Use(1, NOW)})
+        self.assertEqual(self.launch.boss.errors, [])
+
+    def test_the_palettes_key_in_it_switches_back_building_nothing_until_kitty_removed_it(self) -> None:
+        self.switch()
+        picker = self.launch.overlay()
+        picker_row_files = self.launch.row_files()
+        self.launch.open(target_window_id=OVERLAY_ID)  # ctrl+shift+; in the Workspace picker
+        self.assertEqual(self.launch.boss.closing[-1], picker)
+        self.assertEqual(self.launch.row_files(), picker_row_files, "no palette row file while the picker closes")
+        self.launch.kitty.close(picker)
+        self.launch.kitty.tick()
+        self.assertIn("Command palette", self.launch.row_file())
+
+    def test_a_go_to_workspace_row_in_the_palette_that_replaced_the_picker_opens_it(self) -> None:
+        """Only its chord in which-key toggles the Workspace picker: a palette row is not its key."""
+        self.switch()
+        picker = self.launch.overlay()
+        go_to = Command("go to workspace", "Workspaces", ("␣go",), "Go to a Workspace", GO_TO_WORKSPACE)
+        self.launch.open(target_window_id=OVERLAY_ID, palette=(go_to,))  # ctrl+shift+; in the Workspace picker
+        self.launch.kitty.close(picker)
+        self.launch.kitty.tick()
+        self.launch.reply(run_reply(0))
+        self.assertIn("Workspace picker", self.launch.row_file())
+        self.assertEqual(self.launch.boss.errors, [])
+
+    def test_a_target_window_closed_meanwhile_shows_an_error_and_opens_nothing(self) -> None:
+        self.switch()
+        picker = self.launch.overlay()
+        self.launch.open(target_window_id=OVERLAY_ID)  # ctrl+shift+; in the Workspace picker
+        launched = len(self.launch.kitty.launched)
+        self.launch.kitty.close(picker)
+        del self.launch.boss.window_id_map[PANE_ID]
+        self.launch.kitty.tick()
+        self.assertEqual(len(self.launch.kitty.launched), launched)
+        ((title, message),) = self.launch.boss.errors
+        self.assertEqual(title, "Command palette failed")
+        self.assertIn(f"(id {PANE_ID}) closed", message)
+
+
+class WindowPickerTest(unittest.TestCase):
+    """The Window picker through the launcher over the pane, beside the other pane and a window that closes while the
+    Picker is open."""
+
+    GONE = 7
+
+    def setUp(self) -> None:
+        self.launch = Launch(self)
+        self.focusing = WindowsBoss(self.launch.boss.window_id_map)
+        """kitty's Boss as the Window picker finds and focuses windows through it."""
+        windows = (
+            FakeKittyWindow(PANE_ID, "alpha", 2.0),
+            FakeKittyWindow(OTHER_PANE_ID, "alpha", 1.0),
+            FakeKittyWindow(self.GONE, "alpha", 3.0),
+        )
+        self.tab = kitty_tab(*windows, title="t", active=PANE_ID)
+        self.usage = self.launch.open_source("windows", self.window_picker)
+
+    def window_picker(self, opening: Opening) -> WindowPicker:
+        tabs = [FakeTabManager([self.tab], self.tab)]
+        return WindowPicker(self.focusing, FakeWorkspaces({}), tabs, opening.target_window_id, HOME)
+
+    def test_opens_a_row_file_of_the_windows_titled_window_picker(self) -> None:
+        rows = self.window_picker(Opening(self.launch.boss, PANE_ID, {})).rows()
+        self.assertEqual(self.launch.row_file(), encode(RowFile("Window picker", rows, "Go to a window…")))
+
+    def test_a_window_closed_while_it_was_open_is_gone_in_kittys_error_window_and_nothing_is_focused(self) -> None:
+        self.launch.reply(run_reply(0))
+        self.assertEqual(self.launch.boss.errors, [("Window picker failed", f"window {self.GONE} is gone")])
+        self.assertEqual(self.focusing.log, [])
+        self.assertFalse(self.usage.exists(), "nothing recorded")
+
+    def test_a_window_still_open_is_focused(self) -> None:
+        self.launch.reply(run_reply(1))
+        self.assertEqual(self.focusing.log, [("focus", OTHER_PANE_ID, True)])
+        self.assertEqual(self.launch.boss.errors, [])
+
+
+class TabPickerTest(unittest.TestCase):
+    """The Tab picker through the launcher over the pane's tab, beside the other pane's tab and a tab that closes while
+    the Picker is open."""
+
+    PANE_TAB, OTHER_TAB, GONE_TAB = 1, 2, 3
+
+    def setUp(self) -> None:
+        self.launch = Launch(self)
+        self.gone = kitty_tab(FakeKittyWindow(7, "alpha", 3.0), title="gone", active=7, tab_id=self.GONE_TAB)
+        tabs = [
+            kitty_tab(FakeKittyWindow(PANE_ID, "alpha", 2.0), title="pane", active=PANE_ID, tab_id=self.PANE_TAB),
+            kitty_tab(
+                FakeKittyWindow(OTHER_PANE_ID, "alpha", 1.0), title="other", active=OTHER_PANE_ID, tab_id=self.OTHER_TAB
+            ),
+            self.gone,
+        ]
+        self.manager = FakeTabManager(tabs, tabs[0])
+        self.focusing = TabsBoss(self.launch.boss.window_id_map, tab_managers=[self.manager])
+        """kitty's Boss as the Tab picker finds tabs and focuses windows through it."""
+        self.usage = self.launch.open_source("tabs", self.tab_picker)
+
+    def tab_picker(self, opening: Opening) -> TabPicker:
+        return TabPicker(self.focusing, FakeWorkspaces({}), [self.manager], opening.target_window_id)
+
+    def test_opens_a_row_file_of_the_tabs_titled_tab_picker(self) -> None:
+        rows = self.tab_picker(Opening(self.launch.boss, PANE_ID, {})).rows()
+        self.assertEqual([row.title for row in rows], ["gone", "other", "pane"])
+        self.assertEqual(self.launch.row_file(), encode(RowFile("Tab picker", rows, "Go to a tab…")))
+
+    def test_a_tab_closed_while_it_was_open_is_gone_in_kittys_error_window_and_nothing_is_focused(self) -> None:
+        self.manager.tabs.remove(self.gone)
+        self.launch.reply(run_reply(0))
+        self.assertEqual(self.launch.boss.errors, [("Tab picker failed", f"tab {self.GONE_TAB} is gone")])
+        self.assertEqual(self.focusing.log, [])
+        self.assertFalse(self.usage.exists(), "nothing recorded")
+
+    def test_a_tab_still_open_has_its_window_focused(self) -> None:
+        self.launch.reply(run_reply(1))
+        self.assertEqual(self.focusing.log, [("focus", OTHER_PANE_ID, True)])
+        self.assertEqual(self.launch.boss.errors, [])
+
+
+class GoToTest(unittest.TestCase):
+    """The Command palette's "go to" Commands, as the Chord spec defines them: each opens its Picker over the palette's
+    Target window, as kitty runs the no-UI kitten inside `combine`."""
+
+    def test_each_go_to_row_opens_its_picker_over_the_target_window(self) -> None:
+        go_tos = tuple(
+            Command(leaf.desc, leaf.section, (), "", leaf.action)
+            for leaf in load_chord_spec(CHORD_SPEC)
+            if leaf.desc.startswith("go to")
+        )
+        self.assertEqual(len(go_tos), 3)
+        for row, go_to in enumerate(go_tos):
+            with self.subTest(go_to.title):
+                launch = Launch(self)
+                name = go_to.action.rsplit(" ", 1)[-1]
+                launch.boss.kittens[go_to.action] = partial(self._open_empty, launch, name)
+                launch.open(palette=go_tos)
+                launch.reply(run_reply(row))
+                registered = SOURCES[name]
+                self.assertEqual(launch.kitty.launched[-1][:2], ["--type=overlay", f"--next-to=id:{PANE_ID}"])
+                self.assertEqual(launch.row_file(), encode(RowFile(registered.title, (), registered.placeholder)))
+                self.assertEqual(launch.boss.errors, [])
+
+    @staticmethod
+    def _open_empty(launch: Launch, name: str, window: KittyWindow) -> None:
+        """Picker `name` over window `window`, with no rows."""
+        launch.open_source(name, lambda opening: Commands((), opening.ranks), window.id)
+
+
+class PaletteSizeTest(unittest.TestCase):
+    def test_sixty_percent_of_the_columns_between_60_and_100(self) -> None:
+        cases = {50: 60, 100: 60, 120: 72, 150: 90, 200: 100}
+        for columns, expected in cases.items():
+            with self.subTest(columns=columns):
+                self.assertEqual(palette_size(BoxSize(columns, 40), 5).columns, expected)
+
+    def test_the_chrome_then_between_1_and_12_rows(self) -> None:
+        self.assertEqual(palette_size(BoxSize(100, 40), 0).lines, 6, "a line for No matches")
+        self.assertEqual(palette_size(BoxSize(100, 40), 5).lines, 10)
+        self.assertEqual(palette_size(BoxSize(100, 40), 200).lines, 17)
+
+
+if __name__ == "__main__":
+    unittest.main()

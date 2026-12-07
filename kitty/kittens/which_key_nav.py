@@ -3,11 +3,13 @@
 #
 # This module holds the STICKY half of the popup FSM as a pure function over an
 # explicit path-stack (`nav_step`), plus the minimal single-column layout
-# (`layout_block`) and the key<->display helpers. It is the testable core of
-# the sticky-popup slice: the driver in which_key.py imports it, and the unit
+# (`layout_block`) and key resolution (`resolve_key`). It is the testable core
+# of the sticky-popup slice: the driver in which_key.py imports it, and the unit
 # tests import it directly.
 #
-# PURE: no kitty imports, no terminal, no I/O. Stdlib only, so it imports under
+# PURE: no kitty imports, no terminal, no I/O. Stdlib only, plus chord_keys
+# from <config>/scripts (on sys.path in the kitten and the tests alike: the key
+# name <-> glyph table it shares with the Command palette), so it imports under
 # plain python3 and the unit tests run with zero third-party deps.
 #
 # Slice boundaries (per PRD):
@@ -15,6 +17,8 @@
 #     only the STICKY descent reducer (shown immediately).
 #   - The richer wcwidth / multi-column grid layout is issue 06; `layout_block`
 #     here is a deliberately minimal single-column block.
+
+from chord_keys import char_to_key, display_key
 
 # Same dual import idiom as which_key.py: top-level when path-launched as a
 # custom kitten, package-qualified under the test sys.path.
@@ -155,67 +159,6 @@ def buffered_key_decision(stack, key):
 # writes BEL ("\a") to the tty when this is on.
 SOFT_BELL = True
 BEL = "\a"
-
-
-# --- key <-> display helpers (pure, table-driven) --------------------------
-
-# Map a printable character read from the tty to a trie key name (the spec uses
-# kitty key names like `bar`/`minus`/`slash`).
-#
-# This map (plus the uppercase-letter rule in char_to_key) is how EVERY key
-# that produces text reaches the trie. kitty's Handler.on_key_event hands any
-# key event that carries text to on_text, with or without the keyboard
-# protocol, so on_key / resolve_key never sees a printable key. A key whose
-# spec name differs from its glyph therefore needs an entry here: without one
-# the glyph passes through as itself, misses the trie and the chord silently
-# no-ops (the `/` chord was dead this way until "/" was added). '?' ->
-# 'shift+slash' is the US-layout shifted form of the 'slash' key.
-# test_cutover.py fails for any spec key this path cannot reach.
-_CHAR_TO_KEY = {
-    "|": "bar",
-    "-": "minus",
-    "/": "slash",
-    "[": "left_bracket",
-    "?": "shift+slash",
-}
-
-# Inverse, for rendering the key column: the glyph the key produces. Derived
-# from _CHAR_TO_KEY so the two tables can't drift.
-_KEY_TO_DISPLAY = {name: ch for ch, name in _CHAR_TO_KEY.items()}
-
-
-def char_to_key(ch):
-    """Pure: a printable character -> normalized trie key name.
-
-    '|' -> 'bar', '-' -> 'minus', '/' -> 'slash', '[' -> 'left_bracket',
-    '?' -> 'shift+slash'. A single uppercase ASCII letter is the glyph a
-    shifted letter produces (Shift+h -> 'H'), so it maps to
-    'shift+<letter>' ('H' -> 'shift+h').
-    Anything else passes through literally. Empty / falsy input -> ""
-    (treated as cancel/no-op by the driver).
-    """
-    if not ch:
-        return ""
-    if ch in _CHAR_TO_KEY:
-        return _CHAR_TO_KEY[ch]
-    if len(ch) == 1 and ch.isascii() and ch.isalpha() and ch.isupper():
-        return "shift+" + ch.lower()
-    return ch
-
-
-def display_key(key_name):
-    """Pure inverse of char_to_key for rendering: the glyph a key produces.
-    'bar' -> '|', 'minus' -> '-', 'slash' -> '/', 'left_bracket' -> '[',
-    'shift+slash' -> '?', and a shifted ASCII letter is its uppercase form
-    ('shift+s' -> 'S'). Anything else (plain letters, unknown chord names)
-    passes through verbatim."""
-    if key_name in _KEY_TO_DISPLAY:
-        return _KEY_TO_DISPLAY[key_name]
-    if key_name.startswith("shift+"):
-        rest = key_name[len("shift+") :]
-        if len(rest) == 1 and rest.isascii() and rest.isalpha():
-            return rest.upper()
-    return key_name
 
 
 # --- numbered-row filters (popup shows only targets that exist) -------------

@@ -1,0 +1,288 @@
+"""A launcher-placed float (open_placed): shown at once at its anchor and fixed size; its program's user vars go to the launcher."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import unittest
+from types import FunctionType, ModuleType
+from unittest import mock
+
+from float_fakes import (
+    BORDERS,
+    ERROR_TITLE,
+    OVERLAY_ID,
+    PANE_ID,
+    SLOT,
+    FakeWindow,
+    Kitty,
+    box_at_top_centre,
+)
+from kitty_float import host
+from kitty_float.geometry import Anchor, Rect
+from kitty_float.host import (
+    FLOAT_MARK,
+    GAVE_WAY_MARK,
+    Kind,
+    KittyInternalsMissing,
+    KittyWindow,
+    Placement,
+    claim,
+    open_placed,
+    pressed_again,
+)
+from kitty_float.protocol import BOX_VAR, BoxSize
+
+ARGV = ("kitty-picker", "/run/rows.json")
+SIZE = BoxSize(60, 5)
+
+
+class Launcher:
+    """What a launcher gives open_placed: a size for the tab area, a handler that records the user vars, and a kind
+    whose reopening is recorded."""
+
+    def __init__(self, size: BoxSize = SIZE, anchor: Anchor = Anchor.TOP_CENTRE) -> None:
+        self.size = size
+        self.anchor = anchor
+        self.areas: list[BoxSize] = []
+        self.user_vars: list[tuple[KittyWindow, str, str | None]] = []
+        self.failing = False
+        self.reopened: list[tuple[int, str]] = []
+        """The windows it was opened again over, in another float's place, each with that float's kind."""
+        self.reopen_failure: Exception | None = None
+
+    def placement(self) -> Placement:
+        return Placement(self._size, self.anchor, self._on_user_var, ERROR_TITLE)
+
+    def open(self, kitty: Kitty, over: int, kind: str = "placed") -> KittyWindow | None:
+        """claim then open_placed over window `over`, as a launcher opens its float; None when nothing may open."""
+        claimed = claim(kitty.boss, over, Kind(kind, self._reopen), ERROR_TITLE)
+        if claimed is None:
+            return None
+        return open_placed(kitty.boss, claimed, ARGV, self.placement(), kitty.internals)
+
+    def _reopen(self, window_id: int, replaced: str) -> None:
+        if self.reopen_failure is not None:
+            raise self.reopen_failure
+        self.reopened.append((window_id, replaced))
+
+    def _size(self, area: BoxSize) -> BoxSize:
+        self.areas.append(area)
+        return self.size
+
+    def _on_user_var(self, overlay: KittyWindow, key: str, value: str | None) -> None:
+        if self.failing:
+            raise RuntimeError("the launcher failed")
+        self.user_vars.append((overlay, key, value))
+
+
+def _open(kitty: Kitty, launcher: Launcher) -> FakeWindow:
+    overlay = launcher.open(kitty, PANE_ID)
+    assert overlay is not None
+    return kitty.boss.window_id_map[OVERLAY_ID]
+
+
+class PlacedTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.kitty = Kitty()
+        self.launcher = Launcher()
+        self.overlay = _open(self.kitty, self.launcher)
+
+    def test_launches_the_program_in_an_overlay_over_the_pane(self) -> None:
+        self.assertEqual(self.kitty.launched, [["--type=overlay", f"--next-to=id:{PANE_ID}", *ARGV]])
+
+    def test_sizes_the_box_from_the_tab_area_in_cells(self) -> None:
+        self.assertEqual(self.launcher.areas, [BoxSize(80, 30)])
+
+    def test_shows_the_box_at_the_top_centre_on_the_first_layout(self) -> None:
+        self.assertTrue(self.overlay.rendered)
+        self.assertEqual(self.overlay.screen, box_at_top_centre(60, 5))
+        self.assertEqual(self.overlay.geometry, SLOT)
+        self.assertFalse(self.overlay.show_title_bar)
+
+    def test_size_requests_are_ignored(self) -> None:
+        layouts = self.kitty.tab.layouts
+        self.overlay.set_user_var(BOX_VAR, "30x10")
+        self.assertEqual(self.kitty.tab.layouts, layouts)
+        self.assertEqual(self.overlay.screen, box_at_top_centre(60, 5))
+        self.assertEqual(self.launcher.user_vars, [])
+
+    def test_keeps_its_size_and_anchor_when_the_tab_area_changes(self) -> None:
+        smaller = Rect(0, 0, 70 * 10, 20 * 20)
+        self.kitty.tab.current_layout.area = smaller
+        self.kitty.tab.relayout()
+        self.assertEqual(self.overlay.screen, box_at_top_centre(60, 5, smaller))
+
+    def test_is_shrunk_to_fit_a_small_tab_area(self) -> None:
+        small = Rect(0, 0, 40 * 10, 4 * 20)
+        self.kitty.tab.current_layout.area = small
+        self.kitty.tab.relayout()
+        self.assertEqual(self.overlay.screen, box_at_top_centre(38, 2, small))
+
+    def test_other_user_vars_go_to_the_launcher_with_the_overlay(self) -> None:
+        self.overlay.set_user_var("kitty_picker", '{"version":1,"run":3}')
+        self.assertEqual(self.launcher.user_vars, [(self.overlay, "kitty_picker", '{"version":1,"run":3}')])
+
+    def test_closing_undoes_every_patch(self) -> None:
+        self.kitty.close(self.overlay)
+        self.assertNotIn(FLOAT_MARK, vars(self.kitty.tab))
+        self.assertNotIn("set_geometry", vars(self.overlay))
+        self.assertEqual(self.overlay.watchers.on_set_user_var, [])
+        self.assertEqual(self.kitty.last_borders(), BORDERS)
+
+
+class PlacedFailureTest(unittest.TestCase):
+    def test_a_failing_launcher_closes_the_float_and_shows_in_kittys_error_window(self) -> None:
+        kitty = Kitty()
+        launcher = Launcher()
+        overlay = _open(kitty, launcher)
+        launcher.failing = True
+
+        overlay.set_user_var("kitty_picker", "{}")
+
+        self.assertEqual(kitty.boss.closing, [overlay])
+        self.assertFalse(overlay.rendered)
+        kitty.tick()
+        ((title, report),) = kitty.boss.errors
+        self.assertEqual(title, ERROR_TITLE)
+        self.assertIn("the launcher failed", report)
+        self.assertNotIn(FLOAT_MARK, vars(kitty.tab))
+
+
+class KindTest(unittest.TestCase):
+    """A float opening in a tab that floats one (its key pressed in that float): the open one closes, and one of
+    another kind opens over its window once kitty has removed it."""
+
+    def setUp(self) -> None:
+        self.kitty = Kitty()
+        self.which_key = self.kitty.open_overlay()
+        self.launcher = Launcher()
+
+    def open_in_the_float(self, kind: str = "placed") -> KittyWindow | None:
+        """open_placed over the focused float, as a key map runs it."""
+        return self.launcher.open(self.kitty, OVERLAY_ID, kind)
+
+    def close_the_float(self) -> None:
+        self.kitty.close(self.which_key)
+        self.kitty.tick()
+
+    def test_another_kind_closes_the_float_then_opens_over_its_window_once_kitty_removed_it(self) -> None:
+        self.assertIsNone(self.open_in_the_float())
+        self.assertEqual(self.kitty.boss.closing, [self.which_key])
+        self.assertEqual(len(self.kitty.launched), 1)
+        self.kitty.close(self.which_key)
+        self.assertEqual(self.launcher.reopened, [], "not while kitty closes it")
+        self.kitty.tick()
+        self.assertEqual(self.launcher.reopened, [(PANE_ID, "stub --flag")], "told the kind it replaced")
+        self.assertEqual(self.kitty.boss.errors, [])
+
+    def test_the_same_kind_only_closes_the_float(self) -> None:
+        self.close_the_float()
+        placed = _open(self.kitty, self.launcher)
+        self.assertIsNone(self.open_in_the_float())
+        self.assertEqual(self.kitty.boss.closing, [placed])
+        self.kitty.close(placed)
+        self.kitty.tick()
+        self.assertEqual((self.launcher.reopened, len(self.kitty.launched)), ([], 2))
+
+    def test_asked_again_before_kitty_closed_it_the_last_one_asked_for_wins(self) -> None:
+        self.open_in_the_float()
+        self.kitty.open(over=OVERLAY_ID)  # which-key's own key: it only closes
+        self.close_the_float()
+        self.assertEqual((self.launcher.reopened, len(self.kitty.launched)), ([], 1))
+
+    def test_a_window_closed_before_the_float_could_open_over_it_shows_why(self) -> None:
+        self.open_in_the_float()
+        self.kitty.close(self.which_key)
+        del self.kitty.boss.window_id_map[PANE_ID]
+        self.kitty.tick()
+        self.assertEqual(self.launcher.reopened, [])
+        message = f"The window (id {PANE_ID}) closed before the float could open over it."
+        self.assertEqual(self.kitty.boss.errors, [(ERROR_TITLE, message)])
+
+    def test_a_missing_kitty_internal_while_reopening_shows_its_message(self) -> None:
+        self.launcher.reopen_failure = KittyInternalsMissing("Boss.call_remote_control", "the Pickers")
+        self.open_in_the_float()
+        self.close_the_float()
+        message = "kitty has no `Boss.call_remote_control`, which the Pickers relies on"
+        self.assertEqual(self.kitty.boss.errors, [(ERROR_TITLE, message)])
+
+    def test_anything_else_raised_while_reopening_shows_its_traceback(self) -> None:
+        self.launcher.reopen_failure = RuntimeError("the launcher failed")
+        self.open_in_the_float()
+        self.close_the_float()
+        ((title, report),) = self.kitty.boss.errors
+        self.assertEqual(title, ERROR_TITLE)
+        self.assertIn("Traceback", report)
+        self.assertIn("the launcher failed", report)
+
+
+class PressedAgainTest(unittest.TestCase):
+    """While an action picked in a float that took another's place runs: a float of the replaced kind opens nothing
+    over the Target window (its key pressed again), any other opens, and afterwards the window is as it was."""
+
+    def setUp(self) -> None:
+        self.kitty = Kitty()
+        self.launcher = Launcher()
+
+    def test_the_replaced_kind_opens_nothing_over_the_window(self) -> None:
+        with pressed_again(self.kitty.pane, "placed"):
+            self.assertIsNone(self.launcher.open(self.kitty, PANE_ID))
+        self.assertEqual(self.kitty.launched, [])
+        self.assertNotIn(GAVE_WAY_MARK, vars(self.kitty.pane))
+
+    def test_another_kind_opens(self) -> None:
+        with pressed_again(self.kitty.pane, "which-key"):
+            self.assertIsNotNone(self.launcher.open(self.kitty, PANE_ID))
+
+    def test_afterwards_the_kind_opens_again(self) -> None:
+        with pressed_again(self.kitty.pane, "placed"):
+            pass
+        self.assertIsNotNone(self.launcher.open(self.kitty, PANE_ID))
+
+    def test_the_window_keeps_its_own_attribute_of_that_name(self) -> None:
+        setattr(self.kitty.pane, GAVE_WAY_MARK, "kept")
+        with pressed_again(self.kitty.pane, "placed"):
+            pass
+        self.assertEqual(vars(self.kitty.pane)[GAVE_WAY_MARK], "kept")
+
+
+class ModuleCopyTest(unittest.TestCase):
+    """kitten_loading imports kitty_float afresh for each kitten, so a tab may float another copy's Float."""
+
+    def test_a_float_of_another_copy_of_the_host_gives_way(self) -> None:
+        kitty = Kitty()
+        launcher = Launcher()
+        copy = _host_copy(self)
+        claim_copy: object = vars(copy)["claim"]
+        open_float_copy: object = vars(copy)["open_float"]
+        kind_copy: object = vars(copy)["Kind"]
+        assert isinstance(claim_copy, FunctionType) and isinstance(open_float_copy, FunctionType)
+        assert isinstance(kind_copy, type)
+        claimed = claim_copy(kitty.boss, PANE_ID, kind_copy("which-key", _never_reopened), ERROR_TITLE)
+        open_float_copy(kitty.boss, claimed, ["which-key"], kitty.internals, ERROR_TITLE)
+        which_key = kitty.boss.window_id_map[OVERLAY_ID]
+        self.assertIsNone(launcher.open(kitty, OVERLAY_ID), "one float per tab")
+        self.assertEqual(kitty.boss.closing, [which_key])
+        kitty.close(which_key)
+        kitty.tick()
+        self.assertEqual(launcher.reopened, [(PANE_ID, "which-key")])
+
+
+def _never_reopened(_window_id: int, _replaced: str) -> None:
+    raise AssertionError("the float that gives way is not opened again")
+
+
+def _host_copy(case: unittest.TestCase) -> ModuleType:
+    """A second copy of kitty_float.host, as kitten_loading imports one for another kitten."""
+    assert host.__file__ is not None
+    spec = importlib.util.spec_from_file_location("kitty_float_host_copy", host.__file__)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    case.enterContext(mock.patch.dict(sys.modules, {spec.name: module}))
+    spec.loader.exec_module(module)
+    return module
+
+
+if __name__ == "__main__":
+    unittest.main()

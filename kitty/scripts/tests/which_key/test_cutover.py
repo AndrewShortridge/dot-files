@@ -25,18 +25,20 @@ import unittest
 _HOME = os.path.expanduser("~")
 
 # repo root on sys.path so `from kittens.* import ...` works, and scripts/ for
-# the Workspace kitten's command names (kitty_workspaces.kitten_command).
+# the Workspace kitten's command names (kitty_workspaces.kitten_command) and
+# the key name <-> glyph table (chord_keys).
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from kittens.chord_trie import build, navigate, sections, Leaf, Prefix  # noqa: E402
-from kittens.which_key_nav import (  # noqa: E402
-    char_to_key,
-    display_key,
-    resolve_key,
-)
+from chord_keys import char_to_key, display_key  # noqa: E402
+from kittens.which_key_nav import resolve_key  # noqa: E402
 from kittens import which_key_spec as spec_mod  # noqa: E402
 from kitty_workspaces.kitten_command import (  # noqa: E402
+    CLOSE,
+    LAST,
+    MOVE_TAB_BACKWARD,
+    MOVE_TAB_FORWARD,
     NEXT,
     PREVIOUS,
     SAVE_RECIPE,
@@ -116,7 +118,7 @@ class ResolveKey(unittest.TestCase):
 # (key_path, expected_action). key_path is the sequence of spec key names to
 # walk from the root (flat migration -> every path is a single key). The
 # scrollback action is the EXPANDED kitten form (NOT the kitty_scrollback_nvim
-# alias) — kitty @ action does not expand action_alias.
+# alias), as it was when kitty @ action ran the chords and did not expand it.
 _SCROLLBACK = f"kitten {_HOME}/.local/share/nvim/lazy/kitty-scrollback.nvim/python/kitty_scrollback_nvim.py"
 
 CONF_CHORDS = [
@@ -138,8 +140,8 @@ CONF_CHORDS = [
     (["x"], "close_tab"),
     (["n"], "next_tab"),
     (["p"], "previous_tab"),
-    (["shift+n"], "move_tab_forward"),
-    (["shift+p"], "move_tab_backward"),
+    (["shift+n"], " ".join(kitten_action(MOVE_TAB_FORWARD))),  # Workspace order kept (workspace-snapshots 09)
+    (["shift+p"], " ".join(kitten_action(MOVE_TAB_BACKWARD))),
     (["shift+r"], "set_tab_title"),
     (["1"], "goto_tab 1"),  # added post-cutover (numbered tabs)
     (["2"], "goto_tab 2"),
@@ -159,12 +161,15 @@ CONF_CHORDS = [
         "--stdin-add-formatting --stdin-add-line-wrap-markers "
         f"{_HOME}/.config/kitty/scripts/copy-mode.sh",
     ),
-    (["shift+slash"], "command_palette"),
+    # the Command palette Picker (issue 03 of the Command palette), not kitty's built-in one
+    (["shift+slash"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py commands"),
     # added post-cutover (Drawer, workspaces-drawer issue 01)
     (["d"], f"launch --type=background --cwd=current {_HOME}/.config/kitty/scripts/drawer.py toggle"),
     (["s"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/session-picker.sh"),
     (["shift+s"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/ksession-save-prompt.sh"),
-    (["f"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/tab-picker.sh"),
+    (["f"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py windows"),
+    # the Tab picker (issue 07 of the Command palette)
+    (["shift+f"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py tabs"),
     (["v"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/scrollback-viewer.sh"),
     (["o"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/project-loader.sh"),
 ]
@@ -177,11 +182,11 @@ def _kitten(*subcommand):
 
 
 WORKSPACE_CHORDS = [
-    (["g", "o"], f"goto_session {_HOME}/.config/kitty/workspaces"),
+    (["g", "o"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py workspaces"),
     (["g", "c"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/workspace_create.py"),
     (["g", "s"], _kitten(SAVE_RECIPE)),
-    (["g", "0"], "goto_session -1"),
-    (["g", "x"], "close_session ."),
+    (["g", "0"], _kitten(LAST)),
+    (["g", "x"], _kitten(CLOSE)),
     (["g", "n"], _kitten(NEXT)),
     (["g", "p"], _kitten(PREVIOUS)),
     *[(["g", str(n)], _kitten(SELECT, str(n))) for n in range(1, 10)],
@@ -199,11 +204,11 @@ class SpecIntegrity(unittest.TestCase):
     def test_all_conf_chords_present(self):
         # Guard against silently dropping (or adding) a chord: the 27 migrated
         # chords plus `w` (pane picker), `1`-`9`/`0` (numbered tabs), `[`
-        # (copy mode) and `d` (Drawer), all added after the cutover, plus the
-        # one `g` prefix holding the 18 Workspace chords.
-        self.assertEqual(len(CONF_CHORDS), 40)
+        # (copy mode), `d` (Drawer) and `F` (Tab picker), all added after the
+        # cutover, plus the one `g` prefix holding the 18 Workspace chords.
+        self.assertEqual(len(CONF_CHORDS), 41)
         self.assertEqual(len(WORKSPACE_CHORDS), 18)
-        self.assertEqual(len(spec_mod.SPEC), 41)
+        self.assertEqual(len(spec_mod.SPEC), 42)
         g_node = navigate(build(spec_mod.SPEC), "g").node
         self.assertEqual(len(g_node.order), len(WORKSPACE_CHORDS))
 
@@ -229,7 +234,7 @@ class SpecIntegrity(unittest.TestCase):
 
     def test_scrollback_stores_expanded_alias_not_the_alias_name(self):
         # Finding #2 as a test: the slash chord must NOT store the
-        # kitty_scrollback_nvim action_alias (kitty @ action won't expand it).
+        # kitty_scrollback_nvim action_alias (as kitty @ action needed once).
         root = build(spec_mod.SPEC)
         result = navigate(root, "slash")
         self.assertIsInstance(result, Leaf)

@@ -2,8 +2,11 @@
 
 Runs as the program of the Sidebar dock (sidebar_dock) and talks to its own
 kitty over remote control ($KITTY_LISTEN_ON). It never polls: the Sidebar
-re-reads the Workspaces on startup and once a burst of nudges from the
-Workspace watcher is over; input and resizes only redraw it.
+reads the Workspaces at start-up, then kitty's watcher pushes it their rows
+after each burst of changes (nudge, row_codec), which it only redraws. A
+message it cannot read (another version, rows that did not fit) makes it
+read kitty instead. When kitty cannot be asked, it reads again every
+READ_RETRY_S until kitty answers or pushes. Input and resizes only redraw it.
 
 The dock closes with the Sidebar, taking its stderr along, so a Sidebar that
 cannot run says why in <cache>/kitty-workspaces/sidebar.log and exits 1.
@@ -17,22 +20,25 @@ import select
 import sys
 import time
 import traceback
+from collections.abc import Callable
 from contextlib import closing, suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Protocol
 
 from kitty_remote.client import KittyRemoteControl, RemoteControlError
 
 from kitty_workspaces.adapter import KittyWorkspaces
-from kitty_workspaces.nudge import Debouncer, NudgeReceiver
+from kitty_workspaces.nudge import RowReceiver
+from kitty_workspaces.row_codec import RowMessageError, decode_rows
 from kitty_workspaces.sidebar import Sidebar
 from kitty_workspaces.sidebar_view import SidebarView
 from kitty_workspaces.terminal import open_terminal
 from kitty_workspaces.terminal_input import InputDecoder
 from kitty_workspaces.transports import SocketTransport
 
-NUDGE_QUIET_S: Final = 0.03
-NUDGE_MAX_WAIT_S: Final = 0.1
+READ_RETRY_S: Final = 0.5
+"""How long after kitty could not be asked the Sidebar reads it again."""
 # A Sidebar moved here (`g b`/`g f` in another OS window) starts while the one closed there may still listen.
 LISTEN_WAIT_S: Final = 0.2
 _LISTEN_POLL_S: Final = 0.02
@@ -54,13 +60,41 @@ class Screen(Protocol):
     def show(self, view: SidebarView) -> None: ...
 
 
-def run(sidebar: Sidebar, screen: Screen, nudges: NudgeReceiver, debouncer: Debouncer) -> None:
+@dataclass(slots=True)
+class ReadRetry:
+    """When the Sidebar reads kitty again after kitty could not be asked: `after_s` after it first failed."""
+
+    after_s: float
+    clock: Callable[[], float]
+    _due: float | None = field(default=None, init=False)
+
+    def update(self, failed: bool) -> None:
+        """Start the wait when kitty just failed; drop it once a read or a push got through."""
+        if not failed:
+            self._due = None
+        elif self._due is None:
+            self._due = self.clock() + self.after_s
+
+    def wait_s(self) -> float | None:
+        """Seconds until the next read is due (a poll timeout); None when none is."""
+        return None if self._due is None else max(0.0, self._due - self.clock())
+
+    def due(self) -> bool:
+        """True once per wait, as soon as it is over: time to read."""
+        if self._due is None or self.clock() < self._due:
+            return False
+        self._due = None
+        return True
+
+
+def run(sidebar: Sidebar, screen: Screen, pushes: RowReceiver, retry: ReadRetry) -> None:
     """Show the Sidebar until its tty closes, redrawing after every event."""
     decoder = InputDecoder()
     sidebar.start()
     _show(sidebar, screen)
     while True:
-        readable, _, _ = select.select([screen.input_fd, screen.resize_fd, nudges], [], [], debouncer.wait_s())
+        retry.update(sidebar.failed)
+        readable, _, _ = select.select([screen.input_fd, screen.resize_fd, pushes], [], [], retry.wait_s())
         if screen.input_fd in readable:
             data = screen.read()
             if not data:
@@ -69,11 +103,23 @@ def run(sidebar: Sidebar, screen: Screen, nudges: NudgeReceiver, debouncer: Debo
                 sidebar.handle(event)
         if screen.resize_fd in readable:
             screen.drain_resizes()
-        if nudges in readable and nudges.drain():
-            debouncer.nudged()
-        if debouncer.burst_over():
+        if pushes in readable:
+            _take_push(sidebar, pushes.drain())
+        if retry.due():
             sidebar.refresh()
         _show(sidebar, screen)
+
+
+def _take_push(sidebar: Sidebar, message: bytes | None) -> None:
+    """Show the pushed rows; a message the Sidebar cannot read makes it read kitty instead."""
+    if message is None:
+        return
+    try:
+        rows = decode_rows(message)
+    except RowMessageError:
+        sidebar.refresh()
+        return
+    sidebar.pushed(rows)
 
 
 def _show(sidebar: Sidebar, screen: Screen) -> None:
@@ -81,7 +127,7 @@ def _show(sidebar: Sidebar, screen: Screen) -> None:
     screen.show(sidebar.view(size.columns, size.lines))
 
 
-def listen_for_nudges(uid: int, kitty_pid: int, wait_s: float = LISTEN_WAIT_S) -> NudgeReceiver:
+def listen_for_pushes(uid: int, kitty_pid: int, wait_s: float = LISTEN_WAIT_S) -> RowReceiver:
     """The nudge channel of kitty `kitty_pid`, waiting up to `wait_s` for a closing Sidebar to let go of it.
 
     OSError when another Sidebar still listens after that.
@@ -89,7 +135,7 @@ def listen_for_nudges(uid: int, kitty_pid: int, wait_s: float = LISTEN_WAIT_S) -
     deadline = time.monotonic() + wait_s
     while True:
         try:
-            return NudgeReceiver(uid, kitty_pid)
+            return RowReceiver(uid, kitty_pid)
         except OSError as error:
             if error.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
                 raise
@@ -109,15 +155,15 @@ def main() -> int:
         )
         return 1
     try:
-        nudges = listen_for_nudges(os.getuid(), kitty_pid)
+        pushes = listen_for_pushes(os.getuid(), kitty_pid)
     except OSError as error:
         _report(f"kitty {kitty_pid} already has a Sidebar ({error})")
         return 1
     workspaces = KittyWorkspaces(SocketTransport(address, KittyRemoteControl()))
     sidebar = Sidebar(workspaces, window_id, transient_errors=_KITTY_UNREACHED)
     try:
-        with closing(nudges), open_terminal(os.ctermid()) as terminal:
-            run(sidebar, terminal, nudges, Debouncer(NUDGE_QUIET_S, NUDGE_MAX_WAIT_S, time.monotonic))
+        with closing(pushes), open_terminal(os.ctermid()) as terminal:
+            run(sidebar, terminal, pushes, ReadRetry(READ_RETRY_S, time.monotonic))
     except Exception:  # anything: the dock closes with the Sidebar, so the log is the only place left to say why
         _report(traceback.format_exc().rstrip())
         return 1

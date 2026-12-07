@@ -1,0 +1,1 @@
+{"version":2,"title":"Command palette","placeholder":"Run a command…","rows":[{"title":"close window","cells":[{"text":"⌥x ⌃⇧w ␣ c","search":false},{"text":"Windows","search":true}],"footer":[{"text":"Close the active window","search":false},{"text":"close_window","search":true}]},{"title":"日本語 ✓ \"quoted\"","cells":[],"footer":[]}]}

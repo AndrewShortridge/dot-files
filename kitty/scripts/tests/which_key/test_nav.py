@@ -12,16 +12,17 @@ import os
 import sys
 import unittest
 
-# repo root on sys.path so `from kittens.* import ...` works.
+# repo root on sys.path so `from kittens.* import ...` works, and scripts/ for
+# chord_keys (which which_key_nav imports).
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+sys.path.insert(1, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from chord_keys import char_to_key, display_key  # noqa: E402
 from kittens import which_key_spec  # noqa: E402
 from kittens.chord_trie import build, navigate, entries, sections, Prefix  # noqa: E402
 from kittens.which_key_nav import (  # noqa: E402
     nav_step,
     layout_block,
-    char_to_key,
-    display_key,
     filter_tab_entries,
     filter_workspace_entries,
     filter_numbered_sections,
@@ -255,7 +256,7 @@ class FilterTabEntries(unittest.TestCase):
 
 class FilterWorkspaceEntries(unittest.TestCase):
     ROWS = [
-        ("o", "open workspace recipe", False),
+        ("o", "go to workspace", False),
         ("0", "last workspace", False),
         ("1", "workspace 1", False),
         ("2", "workspace 2", False),

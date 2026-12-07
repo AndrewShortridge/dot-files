@@ -16,11 +16,12 @@ import sys
 import unittest
 
 # repo root on sys.path so `from kittens.* import ...` works, and scripts/ for
-# text_cells (which which_key_layout imports).
+# text_cells and chord_keys (which which_key_layout imports).
 _REPO = os.path.join(os.path.dirname(__file__), "..", "..", "..")
 sys.path.insert(0, _REPO)
 sys.path.insert(1, os.path.join(_REPO, "scripts"))
 
+from chord_keys import display_key  # noqa: E402
 from text_cells import cell_width  # noqa: E402
 
 from kittens.chord_trie import build, entries  # noqa: E402
@@ -197,8 +198,6 @@ class LayoutOrderPreserved(unittest.TestCase):
         # order regardless of how many columns the layout packs into. We assert
         # via the module's own sort, which IS the column-first cell order.
         ordered = sort_entries(_fixture_entries())
-        from kittens.which_key_nav import display_key
-
         keys = [("+" + display_key(k)) if g else display_key(k) for k, _, g in ordered]
         self.assertEqual(keys, ["c", "|", "-", "+w"])
         # And every declared key cell appears in the rendered output.

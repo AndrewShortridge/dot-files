@@ -1,41 +1,21 @@
-"""Live which-key popup tests: the floating box and a failing chord, through the ctrl+space map in a private kitty.
+"""Live which-key popup tests: the floating box, chords run against the Target window and failing chords, through the
+ctrl+space map in a private kitty.
 
 Each test opens the popup as the ctrl+space map does (live_testing.open_which_key: the float kitten launching the
-which-key overlay) and types into it, so the popup and its dispatch run the way the user's do. The private kitty
-has no Workspace watcher: the popup needs none. Runs only with WHICH_KEY_LIVE=1 in a Wayland session.
+which-key overlay, both from this checkout) and types into it, so the popup and the run of its chord go the way the
+user's do. The private kitty has no Workspace watcher: the popup needs none. Runs only with WHICH_KEY_LIVE=1 in a
+Wayland session.
 """
 
 from __future__ import annotations
 
-import shutil
-from pathlib import Path
 from typing import Final
 
 from kitty_float.protocol import BOX_VAR, BoxSize, parse
-from kitty_remote.live_testing import (
-    REPO,
-    WHICH_KEY,
-    KittyInstance,
-    LiveKittyTestCase,
-    open_which_key,
-    skip_unless_live,
-    wait_until,
-)
+from kitty_remote.live_testing import KittyInstance, LiveKittyTestCase, open_which_key, skip_unless_live, wait_until
+from which_key_live import checkout_ctrl_space, which_key_copy, which_key_with_chord
 
 BROKEN_ERROR: Final = "broken on purpose"
-
-
-def which_key_with_chord(kitty: KittyInstance, key: str, action: str) -> Path:
-    """A copy of the which-key kitten in the instance's config dir, its spec ending in one more top-level chord; its which_key.py."""
-    root = kitty.config_dir / "which-key"
-    kittens = root / "kittens"
-    shutil.copytree(WHICH_KEY.parent, kittens, ignore=shutil.ignore_patterns("__pycache__"))
-    # The kitten imports the Workspace model from <its dir>/../scripts.
-    (root / "scripts").symlink_to(REPO / "scripts")
-    chord = {"key": key, "action": action, "desc": action}
-    with (kittens / "which_key_spec.py").open("a") as spec:
-        spec.write(f"\nSPEC.append({chord!r})\n")
-    return kittens / WHICH_KEY.name
 
 
 @skip_unless_live("WHICH_KEY_LIVE")
@@ -43,6 +23,8 @@ class LiveWhichKeyTestCase(LiveKittyTestCase):
     kitty: KittyInstance
 
     def setUp(self) -> None:
+        # open_which_key runs the ctrl+space map it reads from kitty.conf: this checkout's.
+        self.enterContext(checkout_ctrl_space())
         self.kitty = self.enterContext(KittyInstance.private(prefix="which-key-live-"))
         # The compositor re-tiles a new kitty window; the box is sized from the settled tab area.
         self.kitty.settle()
@@ -70,7 +52,7 @@ class WhichKeyBoxTest(LiveWhichKeyTestCase):
         self.assertTrue(all(row.startswith("│") and row.endswith("│") for row in rows[1:-1]), rows)
 
     def test_the_box_appears_at_the_size_it_asks_for_and_follows_the_level(self) -> None:
-        popup = open_which_key(self.kitty)
+        popup = open_which_key(self.kitty, which_key_copy(self.kitty))
         self.assertShowsBox(popup, "which-key")
         root, _, _ = self.shown_box(popup)
 
@@ -84,27 +66,44 @@ class WhichKeyBoxTest(LiveWhichKeyTestCase):
         self.assertLogClean(self.kitty)
 
 
-class WhichKeyDispatchErrorTest(LiveWhichKeyTestCase):
-    def dispatch_log(self) -> Path:
-        """The which-key dispatch log under the private kitty's XDG_CACHE_HOME."""
-        return self.kitty.config_dir / "cache" / "which_key" / "dispatch.log"
+class WhichKeyRunTest(LiveWhichKeyTestCase):
+    def test_c_closes_the_target_window_not_the_popup(self) -> None:
+        (target,) = self.kitty.window_ids()
+        self.kitty.action("launch", "--location=vsplit")
+        other = self.kitty.opened_since({target})
+        assert other is not None, "the second pane never opened"
+        self.kitty.focus_window(target)
+        popup = open_which_key(self.kitty, which_key_copy(self.kitty))
 
-    def test_a_failing_action_shows_its_error_in_kitty_and_logs_it(self) -> None:
-        broken = self.kitty.config_dir / "broken_kitten.py"
-        broken.write_text(f"raise RuntimeError({BROKEN_ERROR!r})\n")
-        action = f"kitten {broken}"
-        open_which_key(self.kitty, which_key_with_chord(self.kitty, "z", action))
+        self.kitty.press("c", popup)
+
+        self.assertTrue(wait_until(lambda: self.kitty.window_ids() == {other}), self.kitty.window_ids())
+        self.assertLogClean(self.kitty)
+
+
+class WhichKeyRunErrorTest(LiveWhichKeyTestCase):
+    def error_window_after(self, key: str, action: str) -> str:
+        """What kitty's error window shows once `key`, a chord for `action`, is typed into the popup."""
+        open_which_key(self.kitty, which_key_with_chord(self.kitty, key, action))
         before = self.kitty.window_ids()
 
-        self.kitty.press("z")
+        self.kitty.press(key)
 
-        # The popup is gone by now: the only new window is the failure report.
+        # The popup is gone by now: the only new window is kitty's error window.
         window_id = self.kitty.opened_since(before, timeout_s=5)
-        assert window_id is not None, "no failure window opened"
-        self.assertTrue(wait_until(lambda: BROKEN_ERROR in self.kitty.screen_text(window_id)))
-        shown = self.kitty.screen_text(window_id)
-        self.assertIn(f"which-key: `{action}` failed:", shown)
-        self.assertIn(str(self.dispatch_log()), shown)
-        logged = self.dispatch_log().read_text()
-        self.assertIn(f"which-key: `{action}` failed:", logged)
-        self.assertIn(BROKEN_ERROR, logged)
+        assert window_id is not None, "no error window opened"
+        self.assertTrue(wait_until(lambda: self.kitty.screen_text(window_id).strip() != ""))
+        return self.kitty.screen_text(window_id)
+
+    def test_a_failing_action_shows_its_error_in_kittys_error_window(self) -> None:
+        broken = self.kitty.config_dir / "broken_kitten.py"
+        broken.write_text(f"raise RuntimeError({BROKEN_ERROR!r})\n")
+
+        shown = self.error_window_after("z", f"kitten {broken}")
+
+        self.assertIn(BROKEN_ERROR, shown)
+
+    def test_an_action_kitty_runs_nothing_for_shows_in_kittys_error_window(self) -> None:
+        shown = self.error_window_after("z", "bogus_action")
+
+        self.assertIn("kitty ran nothing for `bogus_action`", " ".join(shown.split()))
