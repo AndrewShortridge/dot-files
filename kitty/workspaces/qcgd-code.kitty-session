@@ -1,0 +1,12 @@
+
+new_tab
+layout splits
+enabled_layouts splits,stack
+set_layout_state {"pairs": {"one": 3, "two": 4}, "opts": {"split_axis": "horizontal", "equalize_on_window_close": "n", "proportional": "n"}, "class": "Splits", "all_windows": {"active_group_idx": 0, "active_group_history": [3, 4], "window_groups": [{"id": 3, "window_ids": [5]}, {"id": 4, "window_ids": [9]}]}}
+cd /home/andrew/Desktop/QCGD-Code
+
+launch 'kitty-unserialize-data={"id": 5}'
+focus
+launch 'kitty-unserialize-data={"id": 9}'
+
+focus_tab 0

@@ -3,13 +3,14 @@
 Each instance is a private kitty (kitty_remote.live_testing) whose kitty.conf
 carries this repo's `tab_bar_filter` and Workspace watcher, with the test's
 Workspace recipes in its recipes dir, so `goto_session` resolves into it.
+Its runtime and state dirs are private too, so each instance is a Main kitty
+of its own, keeping its Workspace snapshots apart from the user's.
 """
 
 from __future__ import annotations
 
-import os
-from collections.abc import Generator, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -19,7 +20,6 @@ from kitty_remote.live_testing import (
     REPO,
     KittyInstance,
     LiveKittyTestCase,
-    binary,
     real_conf_line,
     settled,
     skip_unless_live,
@@ -76,25 +76,6 @@ def private_kitty(
     watchers = ((WATCHER, AUTOSTART_WATCHER) if autostart_sidebar else (WATCHER,)) + tuple(extra_watchers)
     conf = (real_conf_line("tab_bar_filter"), *(f"watcher {watcher}" for watcher in watchers))
     return WorkspaceKitty.private(conf, prefix="ws-live-")
-
-
-@contextmanager
-def private_drawer(host: WorkspaceKitty) -> Generator[WorkspaceKitty]:
-    """A Drawer (`kitten quick-access-terminal`) drawn with `host`'s kitty.conf; ended on exit, whatever happens."""
-    name = f"ws-live-drawer-{os.getpid()}"
-    address = f"unix:@{name}"
-    argv = [
-        binary("kitten"),
-        "quick-access-terminal",
-        "--override",
-        f"kitty_conf={host.config_dir / 'kitty.conf'}",
-        "--instance-group",
-        name,
-        "--listen-on",
-        address,
-    ]
-    with WorkspaceKitty.running(argv, address, host.config_dir, "drawer.log") as drawer:
-        yield drawer
 
 
 def active_tab(os_window: OSWindow) -> Tab:

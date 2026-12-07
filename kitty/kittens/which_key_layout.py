@@ -28,21 +28,15 @@
 #   - Descriptions are truncated (with an ellipsis) on narrow terminals rather
 #     than wrapped chaotically — no line ever exceeds the terminal width.
 #
-# PURE: no kitty imports, no terminal, no I/O. Stdlib only, plus text_cells
-# from <config>/scripts (on sys.path in the kitten and the tests alike), so it
+# PURE: no kitty imports, no terminal, no I/O. Stdlib only, plus text_cells and
+# chord_keys from <config>/scripts (on sys.path in the kitten and the tests alike), so it
 # imports under plain python3 / kitty's bundled python and the unit tests run
 # with zero third-party deps (PRD: pure-stdlib).
 
 import math
 
+from chord_keys import display_key
 from text_cells import cell_width, truncate
-
-# Same dual import idiom as the sibling modules: top-level when path-launched as
-# a custom kitten, package-qualified under the test sys.path.
-try:
-    from which_key_nav import display_key
-except ImportError:  # imported as kittens.* under the test sys.path
-    from kittens.which_key_nav import display_key
 
 
 # --- constants -------------------------------------------------------------

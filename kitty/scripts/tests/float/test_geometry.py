@@ -1,10 +1,10 @@
-"""Box placement: anchored at the bottom-right of the tab area inside the margin, clamped, never below 1x1."""
+"""Box placement: anchored at the bottom-right or the top-centre of the tab area inside the margin, clamped, never below 1x1."""
 
 from __future__ import annotations
 
 import unittest
 
-from kitty_float.geometry import Box, CellSize, Rect, largest_box, overlaps, place_box
+from kitty_float.geometry import Anchor, Box, CellSize, Rect, largest_box, overlaps, place_box
 from kitty_float.protocol import BoxSize
 
 CELL = CellSize(8, 16)
@@ -47,6 +47,40 @@ class PlaceBoxTest(unittest.TestCase):
 
     def test_largest_box_is_what_a_huge_request_gets(self) -> None:
         self.assertEqual(largest_box(AREA, CELL, margin=1), place_box(AREA, CELL, BoxSize(10**6, 10**6), 1).size)
+
+
+class TopCentreTest(unittest.TestCase):
+    def test_centres_the_box_one_margin_below_the_top(self) -> None:
+        box = place_box(AREA, CELL, BoxSize(30, 10), margin=1, anchor=Anchor.TOP_CENTRE)
+        left, top = AREA.left + 35 * 8, AREA.top + 16
+        self.assertEqual(box, Box(Rect(left, top, left + 30 * 8, top + 10 * 16), BoxSize(30, 10)))
+
+    def test_an_odd_spare_column_goes_to_the_right(self) -> None:
+        box = place_box(AREA, CELL, BoxSize(31, 10), margin=1, anchor=Anchor.TOP_CENTRE)
+        self.assertEqual(box.rect.left, AREA.left + 34 * 8)
+
+    def test_shrinks_a_box_too_big_for_the_area_inside_the_margin(self) -> None:
+        box = place_box(AREA, CELL, BoxSize(500, 70), margin=1, anchor=Anchor.TOP_CENTRE)
+        self.assertEqual(
+            box, Box(Rect(AREA.left + 8, AREA.top + 16, AREA.right - 8, AREA.bottom - 16), BoxSize(98, 48))
+        )
+
+    def test_the_margin_gives_way_before_the_box_in_a_small_area(self) -> None:
+        area = Rect(0, 0, 2 * 8, 1 * 16)
+        box = place_box(area, CELL, BoxSize(60, 15), margin=1, anchor=Anchor.TOP_CENTRE)
+        self.assertEqual(box, Box(Rect(0, 0, 8, 16), BoxSize(1, 1)))
+
+    def test_never_shrinks_below_one_cell(self) -> None:
+        area = Rect(50, 50, 53, 52)  # smaller than a cell
+        box = place_box(area, CELL, BoxSize(3, 3), margin=1, anchor=Anchor.TOP_CENTRE)
+        self.assertEqual(box, Box(Rect(50, 50, 58, 66), BoxSize(1, 1)))
+
+
+class LargestBoxTest(unittest.TestCase):
+    def test_with_no_margin_counts_whole_cells_and_never_less_than_one(self) -> None:
+        self.assertEqual(largest_box(AREA, CELL, margin=0), BoxSize(100, 50))
+        self.assertEqual(largest_box(Rect(0, 0, 8 * 3 + 7, 16 * 2 + 15), CELL, margin=0), BoxSize(3, 2))
+        self.assertEqual(largest_box(Rect(0, 0, 3, 3), CELL, margin=0), BoxSize(1, 1))
 
 
 class OverlapsTest(unittest.TestCase):

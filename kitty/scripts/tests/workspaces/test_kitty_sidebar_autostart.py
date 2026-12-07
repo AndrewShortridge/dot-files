@@ -1,4 +1,5 @@
-"""Sidebar autostart: kitty's first OS window gets the Sidebar once, on the tick after on_load; Drawers never do."""
+"""Sidebar autostart: kitty's first OS window gets the Sidebar once, on the tick after on_load; Drawers never do,
+nor does a kitty whose start-up restore places the Sidebar."""
 
 from __future__ import annotations
 
@@ -41,7 +42,9 @@ class ScheduleSidebarTest(unittest.TestCase):
         self.sidebar = Sidebar()
 
     def test_shows_the_sidebar_once_on_the_next_tick(self) -> None:
-        schedule_sidebar(self.sidebar.show, is_drawer=False, add_timer=self.timers.add_timer)
+        schedule_sidebar(
+            self.sidebar.show, is_drawer=False, add_timer=self.timers.add_timer, restore_places_sidebar=lambda: False
+        )
         self.assertEqual(self.sidebar.shown, 0, "no OS window exists yet during on_load")
 
         for _ in range(3):
@@ -50,7 +53,24 @@ class ScheduleSidebarTest(unittest.TestCase):
         self.assertEqual(self.sidebar.shown, 1)
 
     def test_a_drawer_never_gets_a_sidebar(self) -> None:
-        schedule_sidebar(self.sidebar.show, is_drawer=True, add_timer=self.timers.add_timer)
+        schedule_sidebar(
+            self.sidebar.show, is_drawer=True, add_timer=self.timers.add_timer, restore_places_sidebar=lambda: False
+        )
+
+        self.timers.tick()
+
+        self.assertEqual(self.sidebar.shown, 0)
+
+    def test_a_restore_that_places_the_sidebar_replaces_the_first_os_window_rule(self) -> None:
+        places: list[bool] = [False]
+        schedule_sidebar(
+            self.sidebar.show,
+            is_drawer=False,
+            add_timer=self.timers.add_timer,
+            restore_places_sidebar=lambda: places[0],
+        )
+        # The refresh watcher's on_load, after this one, finds a snapshot index it can read.
+        places[0] = True
 
         self.timers.tick()
 

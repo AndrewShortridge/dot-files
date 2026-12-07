@@ -1,8 +1,9 @@
-"""The float host: an overlay window that kitty lays out as a box at the bottom-right of the tab area. In-process only.
+"""The float host: an overlay window that kitty lays out as a box over the tab area. In-process only.
 
 kitty 0.51.1 has no floating windows. This module launches an ordinary overlay
 over the active pane, then takes over its geometry and rendering through
-kitty internals; it is the only module that touches them:
+kitty internals; it and spawn.py (a float's program started without forking
+kitty) are the only modules that touch them:
 
 - `Window.set_geometry` (window.py:1171) of the overlay is replaced: kitty still
   lays the overlay out in its pane's slot, but its screen gets the box,
@@ -19,14 +20,25 @@ kitty internals; it is the only module that touches them:
   kitty's method sets it too. The pane under the overlay renders with the slot.
 - The program asks through a user var (protocol.py), read by a watcher in the
   overlay's `watchers.on_set_user_var` (window.py:1458-1470: kitty hands over the
-  base64-decoded value as `data["value"]`).
+  base64-decoded value as `data["value"]`). Every other user var its program
+  sets goes to the launcher's handler, when it has one.
+- A launcher-placed float (open_placed) skips the asking: its launcher fixes the
+  box's size and anchor before launching, so the box shows on the first layout.
 - `tab.borders` (tabs.py:284, borders.py) is wrapped: kitty draws rounded window
   outlines after the windows (child-monitor.c:1160), so an outline under the box
   would cross it. While the box shows, outlines it overlaps are sent to
   `set_borders_rects` square, drawn before the windows.
 - The tab is marked as floating the overlay (FLOAT_MARK): one float per tab.
   Opening another in that tab closes the open one instead, so the patches on
-  the tab always come off in the order they went on.
+  the tab always come off in the order they went on. Each float has a Kind:
+  opening one of the same kind only closes it (its key toggles it); one of
+  another kind opens over the closed one's window once kitty has removed it
+  (one Picker's key over another switches Pickers over the same Target window).
+  The float that took the place of another (which-key, the Leader pressed in a
+  Picker) knows the kind it replaced: while the action it picks runs
+  (pressed_again), the Target window names that kind (GAVE_WAY_MARK) and a
+  float of that kind opens nothing, so a Leader chord pressed in its own Picker
+  closes it too.
 - Everything is undone in the overlay's `actions_on_close`, which kitty runs
   before it removes the window and lays the tab out again (boss.py:1190). The
   float closes its overlay when kitty moves it to another tab (detach_window),
@@ -40,18 +52,35 @@ from __future__ import annotations
 import importlib
 import inspect
 import traceback
-from collections.abc import Callable, Mapping, MutableSequence, Sequence
+from collections.abc import Callable, Generator, Mapping, MutableSequence, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from types import ModuleType
-from typing import Final, Protocol, cast
+from typing import Final, Protocol, cast, runtime_checkable
 
-from kitty_float.geometry import BorderRect, Bounds, Box, CellSize, Rect, largest_box, place_box, square_outlines_under
+from kitty_float.geometry import (
+    Anchor,
+    BorderRect,
+    Bounds,
+    Box,
+    CellSize,
+    Rect,
+    largest_box,
+    place_box,
+    square_outlines_under,
+)
 from kitty_float.protocol import AREA_ENV, BOX_VAR, BoxSize, parse, value
 
 MARGIN_CELLS: Final = 1
 """Cells kept free between the box and the right and bottom edges of the tab area."""
 FLOAT_MARK: Final = "kitty_float"
-"""The tab attribute holding the overlay the tab floats, while it does."""
+"""The tab attribute holding the Float the tab floats, while it does."""
+GAVE_WAY_MARK: Final = "kitty_float_gave_way"
+"""The Target window attribute naming the kind of float that gave way over it, while the action picked in the float
+that took its place runs (pressed_again)."""
+_RELIED_ON_BY: Final = "kitty_float (scripts/kitty_float/host.py)"
+"""What KittyInternalsMissing names as needing the internal, unless told otherwise."""
 
 
 class WindowGeometry(Bounds, Protocol):
@@ -87,6 +116,9 @@ class Layout(Protocol):
 SendBorders = Callable[[int, int, Sequence[BorderRect]], None]
 """kitty.fast_data_types.set_borders_rects(os_window_id, tab_id, rects), as kitty.borders calls it."""
 
+AddTimer = Callable[[Callable[[int | None], None], float, bool], int]
+"""kitty.fast_data_types.add_timer(callback(timer_id), interval_s, repeats) -> timer_id."""
+
 
 class Borders(Protocol):
     """A tab's border painter (kitty.borders.Borders); kitty calls it with keyword arguments only."""
@@ -108,6 +140,21 @@ class KittyTab(Protocol):
 
 UserVarWatcher = Callable[[object, object, Mapping[str, str | None]], None]
 """A kitty watcher: (boss, window, data); for user vars `data` is {"key": ..., "value": decoded value or None}."""
+
+UserVarHandler = Callable[["KittyWindow", str, str | None], None]
+"""A launcher's user var handler (open_float's on_user_var, Placement.on_user_var): (the overlay, the var's name,
+its decoded value or None)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Kind:
+    """What a float is to the next one opened in its tab, and how to open it again."""
+
+    name: str
+    """Floats of one name are one key's: opening one while one floats closes that one instead (the key toggles it)."""
+    reopen: Callable[[int, str], None]
+    """Open this float over the window with this id, in the place of the float of the kind named second once that
+    one has closed (Float.give_way). Raises as opening it raises."""
 
 
 class Watchers(Protocol):
@@ -172,8 +219,8 @@ class KittyInternals:
 class KittyInternalsMissing(RuntimeError):
     """kitty lacks an internal the float relies on, or its shape changed (a kitty upgrade moved it)."""
 
-    def __init__(self, name: str) -> None:
-        super().__init__(f"kitty has no `{name}`, which kitty_float relies on (scripts/kitty_float/host.py)")
+    def __init__(self, name: str, relied_on_by: str = _RELIED_ON_BY) -> None:
+        super().__init__(f"kitty has no `{name}`, which {relied_on_by} relies on")
 
 
 _BOSS_INTERNALS: Final = ("window_id_map", "show_error", "mark_window_for_close")
@@ -209,25 +256,25 @@ class _LaunchSpec(Protocol):
 
 def load_internals() -> KittyInternals:
     """The module-level internals from the running kitty; raises KittyInternalsMissing naming the first one missing."""
-    launch_module = _module("kitty.launch")
-    launch = cast("Callable[..., object]", _attribute(launch_module, "launch"))
-    parse_launch_args = cast("Callable[[list[str]], _LaunchSpec]", _attribute(launch_module, "parse_launch_args"))
-    geometry = cast("Callable[..., object]", _attribute(_module("kitty.types"), "WindowGeometry"))
+    launch_module = kitty_module("kitty.launch")
+    launch = cast("Callable[..., object]", kitty_attribute(launch_module, "launch"))
+    parse_launch_args = cast("Callable[[list[str]], _LaunchSpec]", kitty_attribute(launch_module, "parse_launch_args"))
+    geometry = cast("Callable[..., object]", kitty_attribute(kitty_module("kitty.types"), "WindowGeometry"))
     _require_fields("kitty.types.WindowGeometry", _fields(geometry)[: len(_GEOMETRY_FIELDS)], _GEOMETRY_FIELDS)
-    fast_data_types = _module("kitty.fast_data_types")
-    cell_size_for_window = cast("Callable[[int], tuple[int, int]]", _attribute(fast_data_types, "cell_size_for_window"))
+    fast_data_types = kitty_module("kitty.fast_data_types")
+    cell_size_for_window = cast(
+        "Callable[[int], tuple[int, int]]", kitty_attribute(fast_data_types, "cell_size_for_window")
+    )
     update_window_visibility = cast(
-        "Callable[[int, int, int, bool], None]", _attribute(fast_data_types, "update_window_visibility")
+        "Callable[[int, int, int, bool], None]", kitty_attribute(fast_data_types, "update_window_visibility")
     )
-    add_timer = cast(
-        "Callable[[Callable[[int | None], None], float, bool], int]", _attribute(fast_data_types, "add_timer")
-    )
-    borders_module = _module("kitty.borders")
-    _attribute(borders_module, "set_borders_rects")
-    border = _attribute(borders_module, "Border")
+    add_timer = cast("AddTimer", kitty_attribute(fast_data_types, "add_timer"))
+    borders_module = kitty_module("kitty.borders")
+    kitty_attribute(borders_module, "set_borders_rects")
+    border = kitty_attribute(borders_module, "Border")
     _require_fields("kitty.borders.Border", tuple(f for f in _BORDER_FIELDS if f in _fields(border)), _BORDER_FIELDS)
-    layout = cast("type", _attribute(_module("kitty.layout.base"), "Layout"))
-    tab_content_area = _attribute(layout, "tab_content_area")
+    layout = cast("type", kitty_attribute(kitty_module("kitty.layout.base"), "Layout"))
+    tab_content_area = kitty_attribute(layout, "tab_content_area")
     _require_fields("kitty.layout.base.Layout.tab_content_area", _parameters(tab_content_area), ("self", "all_windows"))
 
     def launch_window(boss: FloatBoss, args: Sequence[str], tab: KittyTab) -> KittyWindow | None:
@@ -251,20 +298,89 @@ def load_internals() -> KittyInternals:
     )
 
 
-def open_in_kitty(boss: FloatBoss, window_id: int, argv: Sequence[str], error_title: str) -> KittyWindow | None:
-    """open_float with the running kitty's internals."""
-    return open_float(boss, window_id, argv, load_internals(), error_title)
-
-
 def open_float(
-    boss: FloatBoss, window_id: int, argv: Sequence[str], internals: KittyInternals, error_title: str
-) -> KittyWindow | None:
-    """Open `argv` in an overlay over window `window_id`, floating as a box once its program asks for a size; the overlay.
+    boss: FloatBoss,
+    claimed: Claim,
+    argv: Sequence[str],
+    internals: KittyInternals,
+    error_title: str,
+    *,
+    on_user_var: UserVarHandler | None = None,
+) -> KittyWindow:
+    """Open `argv` in an overlay over the window `claimed` for it, floating as a box once its program asks for a size;
+    the overlay.
 
     The overlay starts at the pane's size, hidden, with the largest box it can get in its environment (AREA_ENV).
-    When the tab already floats an overlay, that one closes instead and this returns None: one float per tab.
-    A later failure of the float closes it and shows in kitty's error window under `error_title`.
-    Raises KittyInternalsMissing, before launching anything, when kitty's objects lack what the float patches.
+    Every user var its program sets besides the size goes to `on_user_var`, while the float is open; without one,
+    they are dropped.
+    A later failure of the float, `on_user_var`'s included, closes it and shows in kitty's error window under
+    `error_title`. claim raises KittyInternalsMissing, before anything launches, when kitty's objects lack what the
+    float patches.
+    """
+    pane, tab = claimed.pane, claimed.tab
+    largest = largest_box(tab_area(tab), internals.cell_size(tab.os_window_id), MARGIN_CELLS)
+    overlay = _launch(internals, boss, _launch_args(pane.id, largest, argv), tab)
+    Float(_Kitty(boss, internals, error_title, claimed.kind, on_user_var), overlay, pane, tab).install()
+    return overlay
+
+
+@dataclass(frozen=True, slots=True)
+class Placement:
+    """A float its launcher places: a size fixed for the whole open, where it sits, and who hears its program."""
+
+    size: Callable[[BoxSize], BoxSize]
+    """The box's size for the tab area's size in cells; the host shrinks it to fit the area."""
+    anchor: Anchor
+    on_user_var: UserVarHandler
+    """Called with each user var the program sets; a failure closes the float."""
+    error_title: str
+    """The title of kitty's error window for a failure of the float."""
+
+
+def open_placed(
+    boss: FloatBoss, claimed: Claim, argv: Sequence[str], placement: Placement, internals: KittyInternals
+) -> KittyWindow:
+    """Open `argv` in an overlay over the window `claimed` for it, shown at once as the box `placement` sizes; the
+    overlay.
+
+    `argv` may start with `launch` options (`--color=…`): they follow the overlay's own, before the command.
+
+    The box keeps its size while it is open (size requests are ignored) and is placed at its anchor on every
+    layout, shrunk to fit the tab area. Failures and KittyInternalsMissing as in open_float.
+    """
+    pane, tab = claimed.pane, claimed.tab
+    size = placement.size(largest_box(tab_area(tab), internals.cell_size(tab.os_window_id), 0))
+    overlay = _launch(internals, boss, ["--type=overlay", f"--next-to=id:{pane.id}", *argv], tab)
+    kitty = _Kitty(boss, internals, placement.error_title, claimed.kind, placement.on_user_var)
+    Float(kitty, overlay, pane, tab, placement, size).install()
+    return overlay
+
+
+@dataclass(frozen=True, slots=True)
+class Claim:
+    """A window a float of `kind` may open over now, and its tab (claim)."""
+
+    pane: KittyWindow
+    tab: KittyTab
+    kind: Kind
+
+
+@runtime_checkable
+class _Floating(Protocol):
+    """The Float a tab floats (FLOAT_MARK), maybe made by another copy of this module: kitten_loading imports one per
+    kitten, so an isinstance check against this copy's Float would miss it."""
+
+    def give_way(self, kind: Kind, error_title: str) -> None: ...
+
+
+def claim(boss: FloatBoss, window_id: int, kind: Kind, error_title: str) -> Claim | None:
+    """Window `window_id` and its tab, for a float of `kind` to open over now; None when nothing may open.
+
+    When the tab floats an overlay, that one closes and gives way to a float of `kind` when it is of another kind
+    (`error_title` names that one's failures). When the window names `kind` as the one that gave way to the float
+    whose picked action runs now (pressed_again), that key was pressed again: nothing opens.
+    Decides before anything is built for the float, so a toggle or a switch costs no open.
+    Raises KittyInternalsMissing when kitty's objects lack what the float patches.
     """
     _require(boss, "boss", _BOSS_INTERNALS)
     pane = boss.window_id_map[window_id]
@@ -272,15 +388,35 @@ def open_float(
     tab = pane.tabref()
     assert tab is not None, f"window {window_id} is in no tab"
     _require(tab, "tab", _TAB_INTERNALS)
-    floating = cast("KittyWindow | None", vars(tab).get(FLOAT_MARK))
-    if floating is not None:
-        boss.mark_window_for_close(floating)
+    floating = vars(tab).get(FLOAT_MARK)
+    if isinstance(floating, _Floating):
+        floating.give_way(kind, error_title)
         return None
-    largest = largest_box(tab_area(tab), internals.cell_size(tab.os_window_id), MARGIN_CELLS)
-    overlay = internals.launch(boss, _launch_args(window_id, largest, argv), tab)
+    if vars(pane).get(GAVE_WAY_MARK) == kind.name:
+        return None
+    return Claim(pane, tab, kind)
+
+
+@contextmanager
+def pressed_again(window: KittyWindow, replaced: str | None) -> Generator[None]:
+    """While entered, a float of the kind named `replaced` opens nothing over `window` (claim): run the action a
+    float picked in the place of a `replaced` one inside it, and that float's key, picked again, closes it. None:
+    the float replaced nothing, and this does nothing."""
+    if replaced is None:
+        yield
+        return
+    patches = _Patches()
+    patches.set(window, GAVE_WAY_MARK, replaced)
+    try:
+        yield
+    finally:
+        patches.undo()
+
+
+def _launch(internals: KittyInternals, boss: FloatBoss, args: Sequence[str], tab: KittyTab) -> KittyWindow:
+    overlay = internals.launch(boss, args, tab)
     if overlay is None:
-        raise RuntimeError(f"kitty launched no overlay over window {window_id}")
-    Float(_Kitty(boss, internals, error_title), overlay, pane, tab).install()
+        raise RuntimeError(f"kitty launched no overlay: {list(args)}")
     return overlay
 
 
@@ -292,25 +428,40 @@ def tab_area(tab: KittyTab) -> Rect:
 
 @dataclass(frozen=True, slots=True)
 class _Kitty:
-    """What a float calls on kitty beyond the windows and the tab it patches."""
+    """What a float calls beyond the windows and the tab it patches: kitty, and what its launcher gave it."""
 
     boss: FloatBoss
     internals: KittyInternals
     error_title: str
+    kind: Kind
+    on_user_var: UserVarHandler | None
+    """Called with each user var the program sets besides its size; None drops them."""
 
 
 class Float:
     """One overlay floating over its tab: the patches that make kitty lay it out as the box, and their undoing."""
 
-    def __init__(self, kitty: _Kitty, overlay: KittyWindow, pane: KittyWindow, tab: KittyTab) -> None:
+    def __init__(
+        self,
+        kitty: _Kitty,
+        overlay: KittyWindow,
+        pane: KittyWindow,
+        tab: KittyTab,
+        placement: Placement | None = None,
+        requested: BoxSize | None = None,
+    ) -> None:
         self._kitty = kitty
         self._overlay = overlay
         self._pane = pane
         self._tab = tab
-        self._requested: BoxSize | None = None
+        self._placement = placement
+        """Set when the launcher places the float: its size is fixed, and it sits at the placement's anchor."""
+        self._requested = requested
         self._box: Box | None = None
         self._rendered = False
         self._closing = False
+        self._successor: Callable[[], None] | None = None
+        """What opens in this float's place once it has closed (give_way); None when nothing does."""
         self._patches = _Patches()
         # Bound before patching, so these stay kitty's own.
         self._set_overlay_geometry = overlay.set_geometry
@@ -325,7 +476,7 @@ class Float:
 
     def install(self) -> None:
         """Take over the overlay's layout until it closes, and lay the tab out with it."""
-        self._patches.set(self._tab, FLOAT_MARK, self._overlay)
+        self._patches.set(self._tab, FLOAT_MARK, self)
         self._patches.set(self._overlay, "set_geometry", self._lay_out)
         self._patches.set(self._overlay, "set_visible_in_layout", self._set_visible)
         self._patches.set(self._pane, "set_visible_in_layout", _ignore_layout_visibility)
@@ -333,6 +484,17 @@ class Float:
         self._overlay.watchers.on_set_user_var.append(self._on_user_var)
         self._overlay.actions_on_close.append(self._on_close)
         self._tab.relayout()
+
+    def give_way(self, kind: Kind, error_title: str) -> None:
+        """Close for a float of `kind` opening in the tab. Of this float's kind, only close: its key toggles it. Of
+        another, open that one over this float's window once this one has closed, its failures shown under
+        `error_title`, telling it this float's kind. Asked again before kitty closed it, the last one asked for wins."""
+        if kind.name == self._kitty.kind.name:
+            self._successor = None
+        else:
+            replaced = self._kitty.kind.name
+            self._successor = partial(_take_place, self._kitty.boss, self._pane.id, kind.reopen, error_title, replaced)
+        self._close()
 
     # -- kitty's callbacks: each failure closes the float -------------------------------------------------------
 
@@ -368,25 +530,37 @@ class Float:
 
     def _on_close(self, _overlay: KittyWindow) -> None:
         self._release()
+        if self._successor is not None:  # once kitty is done removing the overlay
+            self._kitty.internals.later(self._successor)
 
     # -- the float ---------------------------------------------------------------------------------------------
 
     def _take_request(self, data: Mapping[str, str | None]) -> None:
-        text = data.get("value")
-        size = parse(text) if data.get("key") == BOX_VAR and text is not None else None
-        if size is not None and size != self._requested and not self._closing:
+        key, text = data.get("key"), data.get("value")
+        if key is None or self._closing:
+            return
+        if key != BOX_VAR:
+            if self._kitty.on_user_var is not None:
+                self._kitty.on_user_var(self._overlay, key, text)
+            return
+        size = parse(text) if self._placement is None and text is not None else None
+        if size is not None and size != self._requested:
             self._requested = size
             self._tab.relayout()
 
     def _place(self, slot: WindowGeometry) -> None:
-        """Its slot until the first request, then the box placed in the current tab area."""
+        """Its slot until there is a size (asked for, or placed by the launcher), then the box in the tab area."""
         self._close_if_moved()
         if self._requested is None or self._closing:
             self._box = None
             self._set_overlay_geometry(slot)
             return
         self._box = box = place_box(
-            tab_area(self._tab), self._kitty.internals.cell_size(self._tab.os_window_id), self._requested, MARGIN_CELLS
+            tab_area(self._tab),
+            self._kitty.internals.cell_size(self._tab.os_window_id),
+            self._requested,
+            MARGIN_CELLS,
+            Anchor.BOTTOM_RIGHT if self._placement is None else self._placement.anchor,
         )
         self._overlay.show_title_bar = False
         self._set_overlay_geometry(self._kitty.internals.window_geometry(box.rect, box.size))
@@ -470,6 +644,22 @@ class _Patches:
             self._undo.pop()()
 
 
+def _take_place(
+    boss: FloatBoss, window_id: int, reopen: Callable[[int, str], None], error_title: str, replaced: str
+) -> None:
+    """Open a float over window `window_id` with `reopen`, in the place of one of the kind named `replaced` that
+    closed for it; a failure shows in kitty's error window under `error_title`."""
+    if window_id not in boss.window_id_map:
+        boss.show_error(error_title, f"The window (id {window_id}) closed before the float could open over it.")
+        return
+    try:
+        reopen(window_id, replaced)
+    except KittyInternalsMissing as error:
+        boss.show_error(error_title, str(error))
+    except Exception:  # kitty's timer would only log it
+        boss.show_error(error_title, traceback.format_exc())
+
+
 def _ignore_layout_visibility(_visible: bool) -> None:
     """The pane's set_visible_in_layout while floated over: the overlay sets the pane's visibility with its own."""
 
@@ -506,15 +696,17 @@ def _parameters(function: object) -> tuple[str, ...]:
         return ()
 
 
-def _module(name: str) -> ModuleType:
+def kitty_module(name: str, relied_on_by: str = _RELIED_ON_BY) -> ModuleType:
+    """kitty's module `name`; raises KittyInternalsMissing naming it, for `relied_on_by`, when it is missing."""
     try:
         return importlib.import_module(name)
     except ImportError as error:
-        raise KittyInternalsMissing(name) from error
+        raise KittyInternalsMissing(name, relied_on_by) from error
 
 
-def _attribute(owner: ModuleType | type, name: str) -> object:
+def kitty_attribute(owner: ModuleType | type, name: str, relied_on_by: str = _RELIED_ON_BY) -> object:
+    """`owner`'s attribute `name`; raises KittyInternalsMissing naming it, for `relied_on_by`, when it is missing."""
     if not hasattr(owner, name):
         where = owner.__name__ if isinstance(owner, ModuleType) else f"{owner.__module__}.{owner.__qualname__}"
-        raise KittyInternalsMissing(f"{where}.{name}")
+        raise KittyInternalsMissing(f"{where}.{name}", relied_on_by)
     return getattr(owner, name)

@@ -1,4 +1,4 @@
-# Lint, type and test config for the Drawer and Workspaces features
+# Lint, type and test config for the Drawer, Workspaces and Picker features
 # (scripts/drawer.py, scripts/sidebar.py, scripts/workspace_kitten.py, the
 # Workspace watchers and their packages). The ruff rules mirror omp's Python
 # config; basedpyright runs in
@@ -14,19 +14,26 @@ include = [
     "scripts/sidebar.py",
     "scripts/workspace_kitten.py",
     "scripts/workspace_create.py",
+    "scripts/workspace_close.py",
     "scripts/which_key_float.py",
+    "scripts/picker_kitten.py",
+    "scripts/picker_warmup_watcher.py",
     "kittens/which_key_box.py",
     "scripts/kitten_loading.py",
     "scripts/text_cells.py",
+    "scripts/chord_keys.py",
     "scripts/kitty_workspaces_watcher.py",
+    "scripts/kitty_workspaces_recency.py",
     "scripts/kitty_sidebar_autostart.py",
     "scripts/kitty_remote/*.py",
     "scripts/kitty_drawer/*.py",
     "scripts/kitty_float/*.py",
+    "scripts/pickers/*.py",
     "scripts/kitty_workspaces/*.py",
     "scripts/tests/remote/*.py",
     "scripts/tests/drawer/*.py",
     "scripts/tests/float/*.py",
+    "scripts/tests/picker/*.py",
     "scripts/tests/workspaces/*.py",
 ]
 
@@ -54,26 +61,39 @@ include = [
     "scripts/sidebar.py",
     "scripts/workspace_kitten.py",
     "scripts/workspace_create.py",
+    "scripts/workspace_close.py",
     "scripts/which_key_float.py",
+    "scripts/picker_kitten.py",
+    "scripts/picker_warmup_watcher.py",
     "kittens/which_key_box.py",
     "scripts/kitten_loading.py",
     "scripts/text_cells.py",
+    "scripts/chord_keys.py",
     "scripts/kitty_workspaces_watcher.py",
+    "scripts/kitty_workspaces_recency.py",
     "scripts/kitty_sidebar_autostart.py",
     "scripts/kitty_remote",
     "scripts/kitty_drawer",
     "scripts/kitty_float",
+    "scripts/pickers",
     "scripts/kitty_workspaces",
     "scripts/tests/remote",
     "scripts/tests/drawer",
     "scripts/tests/float",
+    "scripts/tests/picker",
     "scripts/tests/workspaces",
 ]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"
 # The test dirs mirror unittest discover's `-s <dir>` on sys.path, so each
 # suite's sibling support module (drawer_support, live_support) resolves.
-extraPaths = ["scripts", "scripts/tests/drawer", "scripts/tests/workspaces", "scripts/tests/float"]
+extraPaths = [
+    "scripts",
+    "scripts/tests/drawer",
+    "scripts/tests/workspaces",
+    "scripts/tests/float",
+    "scripts/tests/picker",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["scripts"]

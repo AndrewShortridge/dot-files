@@ -1,0 +1,27 @@
+[package]
+name = "picker"
+description = "The Picker's logic: protocol, matching, selection and layout. Pure: no terminal code (tests/boundary.rs)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+nucleo-matcher.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+fastrand.workspace = true
+
+# Per keystroke at 200 and 5,000 rows, on the release profile (`cargo bench -p picker`).
+[[bench]]
+name = "keystroke"
+harness = false
+
+[lints]
+workspace = true

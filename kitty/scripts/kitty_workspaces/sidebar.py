@@ -1,7 +1,8 @@
 """Sidebar use case: the open Workspaces of the Sidebar's OS window, switched on click or key.
 
-The Sidebar re-reads the Workspaces when told to (start, then once per burst
-of nudges); a switch needs no re-read of its own, as it nudges too.
+The Sidebar reads the Workspaces from kitty at start and after kitty could
+not be asked; in between, kitty pushes it the rows after each burst of
+changes (sidebar_push), switches made from the Sidebar included.
 
 A click on a row switches to that Workspace and leaves keyboard focus where it
 was (the dock is skip-focus). Keys only arrive while the dock has focus, given
@@ -12,7 +13,7 @@ window or tab switch, another OS window) hands it back too, so the dock never
 stays focusable.
 
 When kitty cannot be asked (`transient_errors` of the Workspaces port), the
-Sidebar keeps the rows it has and shows the error until a read succeeds.
+Sidebar keeps the rows it has and shows the error until a read or a push succeeds.
 """
 
 from __future__ import annotations
@@ -68,6 +69,16 @@ class Sidebar:
         """Re-read the Workspaces from kitty."""
         self._read()
 
+    def pushed(self, rows: tuple[WorkspaceRow, ...]) -> None:
+        """Take over the rows kitty pushed: kitty is reachable, so any error shown is over."""
+        self._error = None
+        self._take(rows)
+
+    @property
+    def failed(self) -> bool:
+        """Kitty could not be asked last time: the error shows until the Workspaces are read or pushed again."""
+        return self._error is not None
+
     def view(self, width: int, height: int) -> SidebarView:
         """Lay out the Sidebar; clicks map to rows of the view laid out last, the one on screen."""
         selected = self._selection if self._focused else None
@@ -93,10 +104,13 @@ class Sidebar:
             self._show(error)
             return None
         self._error = None
-        self._rows = () if snapshot is None else workspace_rows(snapshot)
+        self._take(() if snapshot is None else workspace_rows(snapshot))
+        return snapshot
+
+    def _take(self, rows: tuple[WorkspaceRow, ...]) -> None:
+        self._rows = rows
         if self._selection is not None:
             self._selection = min(self._selection, len(self._rows)) or None
-        return snapshot
 
     def _focus(self, focused: bool) -> None:
         """Gaining focus starts the selection on the active Workspace; losing it hands focus back for good."""

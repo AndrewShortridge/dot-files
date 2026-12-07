@@ -5,11 +5,12 @@ navigation never land in it, and kitty has no public way to focus such a dock
 or to change the flag later. This module flips the flag on the dock's window
 group (kitty 0.51.1: window_list.py `dock_for_window_id`,
 `make_previous_group_active`; types.py `DockSpec`). It is the feature's one
-use of kitty's dock internals; the only other private API in use is the
+use of kitty's dock internals; the only other private APIs in use are the
 Sidebar autostart watcher's `kitty.main.is_panel_kitten` and
-`kitty.fast_data_types.add_timer`. When a kitty upgrade moves them, this
-module raises KittyInternalsChanged, after writing the reason to kitty's
-stderr.
+`kitty.fast_data_types.add_timer`, and the tab and window internals the
+Workspace snapshots read (kitty_objects). When a kitty upgrade moves them,
+this module (or kitty_objects) raises KittyInternalsChanged, after writing
+the reason to kitty's stderr.
 """
 
 from __future__ import annotations

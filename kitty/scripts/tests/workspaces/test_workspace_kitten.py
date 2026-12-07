@@ -20,9 +20,20 @@ from kitty_remote.fake_tree import os_window, tab, window
 from kitty_remote.tree import OSWindow
 from kitty_workspaces import kitten_app
 from kitty_workspaces.dock_focus import KittyInternalsChanged
-from kitty_workspaces.fakes import FakeBoss, FakeWorkspaces, boss_with_dock, dock_group, sidebar_window, snapshot
+from kitty_workspaces.fakes import (
+    FakeBoss,
+    FakeTabBar,
+    FakeWorkspaces,
+    boss_with_dock,
+    dock_group,
+    sidebar_window,
+    snapshot,
+)
 from kitty_workspaces.kitten_command import (
+    CLOSE,
     KITTEN_PATH,
+    MOVE_TAB_BACKWARD,
+    MOVE_TAB_FORWARD,
     NEXT,
     PREVIOUS,
     SAVE_RECIPE,
@@ -39,9 +50,12 @@ RECIPES_DIR = Path("/config/workspaces")
 KITTEN = Path(KITTEN_PATH)
 
 
-def run(subcommand: Sequence[str], workspaces: FakeWorkspaces, boss: FakeBoss) -> None:
-    """The kitten's `run`, in a kitty whose Workspace recipes live in RECIPES_DIR."""
-    kitten_app.run(subcommand, workspaces, boss, lambda: RECIPES_DIR)
+def run(
+    subcommand: Sequence[str], workspaces: FakeWorkspaces, boss: FakeBoss, tab_bar: FakeTabBar | None = None
+) -> None:
+    """The kitten's `run`, in a kitty whose Workspace recipes live in RECIPES_DIR; `tab_bar` defaults to sh, a, b, c on b."""
+    tabs = tab_bar or FakeTabBar({1: None, 2: "a", 3: "b", 4: "c"}, [1, 2, 3, 4], active=3, last_switched="b")
+    kitten_app.run(subcommand, workspaces, boss, lambda: RECIPES_DIR, tabs)
 
 
 def workspaces_on_b(*, sidebar: int | None = None, elsewhere: int | None = None) -> FakeWorkspaces:
@@ -159,8 +173,36 @@ class RunTest(unittest.TestCase):
             run([SAVE_RECIPE], workspaces, boss_with_dock(SIDEBAR_ID))
         self.assertEqual(workspaces.calls, [])
 
+    def test_close_closes_a_workspace_with_a_recipe_in_kittys_recipes_dir_at_once(self) -> None:
+        workspaces = workspaces_on_b()
+        workspaces.recipes.add(RECIPES_DIR / "b.kitty-session")
+        run([CLOSE], workspaces, boss_with_dock(SIDEBAR_ID))
+        self.assertEqual(workspaces.calls, [("close", "b")])
+
+    def test_close_asks_first_on_an_ad_hoc_workspace(self) -> None:
+        workspaces = workspaces_on_b()
+        run([CLOSE], workspaces, boss_with_dock(SIDEBAR_ID))
+        self.assertEqual(workspaces.calls, [("ask_to_close", "b", RECIPES_DIR)])
+
+    def test_tab_moves_move_the_active_tab_without_changing_workspace_order(self) -> None:
+        # On a, the tab bar shows [a | sh]; kitty's own move forward would carry a past b and c.
+        for subcommand, order in (([MOVE_TAB_FORWARD], [4, 1, 2, 3]), ([MOVE_TAB_BACKWARD], [4, 1, 2, 3])):
+            with self.subTest(subcommand=subcommand):
+                tab_bar = FakeTabBar({1: "a", 2: "b", 3: "c", 4: None}, [1, 2, 3, 4], active=1, last_switched="a")
+                run(subcommand, workspaces_on_b(), boss_with_dock(SIDEBAR_ID), tab_bar)
+                self.assertEqual((tab_bar.order, tab_bar.active), (order, 1))
+
     def test_rejects_unknown_or_malformed_subcommands_with_the_usage(self) -> None:
-        cases = ((), ("jump",), (SELECT,), (SELECT, "x"), (SELECT, "-1"), (NEXT, "extra"), (SAVE_RECIPE, "b"))
+        cases = (
+            (),
+            ("jump",),
+            (SELECT,),
+            (SELECT, "x"),
+            (SELECT, "-1"),
+            (NEXT, "extra"),
+            (SAVE_RECIPE, "b"),
+            (CLOSE, "b"),
+        )
         for subcommand in cases:
             with self.subTest(subcommand=subcommand), self.assertRaisesRegex(ValueError, "usage: "):
                 run(subcommand, workspaces_on_b(), boss_with_dock(SIDEBAR_ID))

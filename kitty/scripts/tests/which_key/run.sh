@@ -8,4 +8,6 @@
 # `pytest scripts/tests/which_key`.)
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# scripts/ holds chord_keys, text_cells and kitty_float, which the kittens import.
+export PYTHONPATH="$here/../..${PYTHONPATH:+:$PYTHONPATH}"
 python3 -m unittest discover -s "$here" -p 'test_*.py' -v

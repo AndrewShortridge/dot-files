@@ -5,7 +5,7 @@
 # descent loop. On the temporary trigger key it arms a 100ms deadline instead
 # of drawing immediately (WAIT_FIRST): if the user types a known chord key
 # before the deadline, the kitten takes the fast path — it runs that key
-# through nav_step and, on a leaf, dispatches the action with the popup NEVER
+# through nav_step and, on a leaf, asks for the action with the popup NEVER
 # drawn (no flash). If the 100ms deadline elapses with no key, the popup is
 # shown and the loop becomes STICKY for the rest of the chord. A fast first key
 # that descends into a group also goes STICKY (level 2+ has no further delay).
@@ -16,7 +16,7 @@
 # open until the user selects a leaf, presses Esc, or Backspaces out at the
 # root. Selecting a sub-prefix
 # redraws immediately with that prefix's entries (sub-prefixes show as a single
-# `+group` row). A leaf dispatches its action and closes. Esc cancels with no
+# `+group` row). A leaf asks for its action and closes. Esc cancels with no
 # action. Backspace pops one level; at the root it cancels. An unbound key is
 # ignored and leaves the popup open.
 #
@@ -44,8 +44,15 @@
 # Architecture (custom kitty kitten, runs in the overlay SUBPROCESS):
 #   main(args)            -> on the overlay's real tty: draws the popup, reads
 #                            keys, walks the trie via the pure nav_step
-#                            reducer, and dispatches the chosen action itself
-#                            (see the end of main).
+#                            reducer, and on a leaf writes the action as a run
+#                            request (kitty_float.protocol.run_request) before
+#                            quitting. The float host hands it to its runner
+#                            in kitty's process (kitty_float.runner), which
+#                            runs it against the Target window once this
+#                            overlay has closed; a failure shows in kitty's
+#                            error window. Without the float host nothing
+#                            hears the request, so the map must go through
+#                            scripts/which_key_float.py.
 #   handle_result(...)    -> a no-op kept for the kitten framework.
 #
 # IMPORTANT: no kitty imports at module scope, so the pure core (the trie +
@@ -69,9 +76,9 @@
 # the unit tests the modules are imported as kittens.* with repo root on the
 # path, so the second branch still covers that case.)
 # The remote-control client behind the numbered-row counts (kitty_remote), the
-# Workspace model (kitty_workspaces) and the float protocol (kitty_float) live
-# in <config>/scripts, so that directory goes on sys.path too, after
-# everything else.
+# Workspace model (kitty_workspaces), the float protocol (kitty_float) and the
+# key name <-> glyph table (chord_keys) live in <config>/scripts, so that
+# directory goes on sys.path too, after everything else.
 import os as _os
 import sys as _sys
 
@@ -81,11 +88,9 @@ _sys.path.append(_os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspat
 try:
     from chord_trie import build, sections
     import which_key_spec as _spec_mod
-    from which_key_cache import cache_dir, load_or_build
+    from which_key_cache import load_or_build
     from which_key_nav import (
         nav_step,
-        char_to_key,
-        display_key,
         resolve_key,
         filter_numbered_sections,
         Descend,
@@ -106,11 +111,9 @@ try:
 except ImportError:  # imported as kittens.* under the test sys.path
     from kittens.chord_trie import build, sections
     from kittens import which_key_spec as _spec_mod
-    from kittens.which_key_cache import cache_dir, load_or_build
+    from kittens.which_key_cache import load_or_build
     from kittens.which_key_nav import (
         nav_step,
-        char_to_key,
-        display_key,
         resolve_key,
         filter_numbered_sections,
         Descend,
@@ -128,7 +131,8 @@ except ImportError:  # imported as kittens.* under the test sys.path
     from kittens.which_key_box import HEADER_SGR, KEY_SGR, box_size, content_width, render, title
     from kittens.which_key_layout import layout_sections
     from kittens.which_key_timing import DELAY_S, remaining_delay
-from kitty_float.protocol import AREA_ENV, BoxSize, parse, request
+from chord_keys import char_to_key, display_key
+from kitty_float.protocol import AREA_ENV, BoxSize, parse, request, run_request
 
 # Build the trie once at import time, via the mtime-keyed disk cache (issue 05):
 # on an unchanged which_key_spec.py the trie is deserialized from
@@ -155,16 +159,9 @@ def main(args):
     loop = loop_type()
     handler = driver_type()
     loop.loop(handler)
-    # Dispatch the chosen action HERE, in the overlay subprocess, while the
-    # overlay window is still alive — NOT by returning it for handle_result.
-    # handle_result runs during overlay teardown, when kitty's `launch` action
-    # chokes resolving the now-dead active window (a KeyError on its weakref);
-    # the map form `launch --type=overlay kitten ...` does not invoke
-    # handle_result at all. Dispatching from here against the parent window by
-    # explicit id is the path verified to actually perform the action. Return
-    # "" so handle_result (if a future kitty ever calls it) is a clean no-op.
-    if handler.action:
-        _dispatch_action(handler.action)
+    # A leaf was already sent to the float host as a run request (_apply), so
+    # nothing is left to do once the loop ends. Return "" so handle_result (if
+    # a future kitty ever calls it) is a clean no-op.
     return ""
 
 
@@ -190,15 +187,14 @@ def _popup_types():
             # tracks the group keys descended through, for the header line.
             self.stack = [_TRIE]
             self.breadcrumb = []
-            self.action = ""
             # WAIT_FIRST until the deadline fires (or a fast key descends):
             # _shown is False, the popup has not been drawn. Once True we are
             # STICKY — no timer, every key goes straight through nav_step.
             self._shown = False
             self._timer_id = None
             # The largest box the float host can place (AREA_ENV, set when it
-            # launched this overlay). None without a host (the plain overlay
-            # map): the box then sits at the bottom-right of this screen.
+            # launched this overlay). None without a host (the unit tests): the
+            # box then sits at the bottom-right of this screen.
             self._area = parse(_os.environ.get(AREA_ENV, ""))
             # The box last asked for and the content width its layout used
             # (set by _show_level, which always runs before the first draw),
@@ -474,14 +470,10 @@ def _popup_types():
                     self._show_level()
                 elif isinstance(result, Dispatch):
                     self._cancel_timer()
-                    self.action = result.action
-                    self._done = True
-                    self.quit_loop(0)
+                    self._run(result.action)
                 elif result is CANCEL:
                     self._cancel_timer()
-                    self.action = ""
-                    self._done = True
-                    self.quit_loop(0)
+                    self._finish()
                 else:
                     # STAY (unbound mis-type) or Pop (cannot happen at root):
                     # leave the deadline armed; the popup still shows at 100ms.
@@ -500,13 +492,9 @@ def _popup_types():
                     self.breadcrumb.pop()
                 self._show_level()
             elif isinstance(result, Dispatch):
-                self.action = result.action
-                self._done = True
-                self.quit_loop(0)
+                self._run(result.action)
             elif result is CANCEL:
-                self.action = ""
-                self._done = True
-                self.quit_loop(0)
+                self._finish()
             elif result is STAY:
                 # Unbound key while the popup is the active surface: ring an
                 # optional soft bell and leave the popup open (issue 07). NOTE:
@@ -525,23 +513,30 @@ def _popup_types():
             if SOFT_BELL:
                 self.write(BEL)
 
-        def on_interrupt(self):
-            self.action = ""
+        def _run(self, action):
+            # A leaf: ask the float host to run `action` against the Target
+            # window, and quit. kitty's Loop flushes what is still unwritten
+            # before it resets the terminal, so the request goes out even on
+            # the fast path, with the overlay still hidden.
+            self.write(run_request(action))
+            self._finish()
+
+        def _finish(self):
+            # The chord is over, run or cancelled: nothing draws any more.
             self._done = True
             self.quit_loop(0)
 
+        def on_interrupt(self):
+            self._finish()
+
         def on_eot(self):
-            self.action = ""
-            self._done = True
-            self.quit_loop(0)
+            self._finish()
 
         def on_focus_out(self):
             # Focus moved away (a click on the box focuses the pane under it,
             # or another window or app took focus): cancel the chord, so the
             # box never floats over a pane the user is typing in.
-            self.action = ""
-            self._done = True
-            self.quit_loop(0)
+            self._finish()
 
     return PopupLoop, WhichKeyDriver
 
@@ -601,142 +596,6 @@ def _self_window_id():
         return None
 
 
-# --- dispatch: the sh scripts are pure, _dispatch_action runs them ----------
-
-DISPATCH_LOG_NAME = "dispatch.log"
-FAILURE_TITLE = "which-key: action failed"
-# How long the detached dispatch waits before acting, so this overlay has
-# closed by then (see _run_detached).
-_TEARDOWN_S = 0.2
-# The failure window's program: the message ($1) and the log it went to ($2),
-# shown until Enter.
-_FAILURE_PAGER = ("sh", "-c", 'printf "%s\\n\\nLogged to %s. Press Enter to close.\\n" "$1" "$2"; read -r _', "sh")
-
-
-def dispatch_log_path():
-    """Where failed dispatches are logged: dispatch.log in the which-key cache dir."""
-    return _os.path.join(cache_dir(), DISPATCH_LOG_NAME)
-
-
-def dispatch_script(exe, parent_id, action, log_path):
-    """sh for the detached dispatch: once the overlay has closed, focus the
-    parent window and run `action` on it (`kitty @ action` runs on the ACTIVE
-    window and ignores -m, so focusing first is what targets the parent). If
-    either step fails, the action does not run and the failure is reported."""
-    focus = _sh(exe, "@", "focus-window", "--match", "id:%d" % parent_id)
-    act = _sh(exe, "@", "action", *action.split())
-    report = failure_report(exe, "`%s` failed:" % action, log_path)
-    return "sleep %s; if ! out=$({ %s && %s; } 2>&1); then %s; fi" % (_TEARDOWN_S, focus, act, report)
-
-
-def lookup_failure_script(exe, action, output, log_path):
-    """sh reporting that the window under the overlay was not found, so
-    `action` never ran; `output` is what the lookup said."""
-    what = "found no window under the popup to run `%s` on:" % action
-    return "sleep %s; out=%s; %s" % (_TEARDOWN_S, _sh(output), failure_report(exe, what, log_path))
-
-
-def failure_report(exe, what, log_path):
-    """sh that appends `what` and the failed command's output ($out), with a
-    timestamp, to `log_path`, and shows the same text in an overlay on kitty's
-    active window until Enter. Errors opening that window go to the log too."""
-    log = _sh(log_path)
-    window = _sh(exe, "@", "launch", "--type=overlay", "--title", FAILURE_TITLE, *_FAILURE_PAGER)
-    return "; ".join(
-        (
-            'msg=$(%s "$(date \'+%%F %%T\')" %s "$out")' % (_sh("printf", "%s which-key: %s\n%s"), _sh(what)),
-            "mkdir -p %s" % _sh(_os.path.dirname(log_path)),
-            "printf '%%s\\n' \"$msg\" >>%s" % log,
-            '%s "$msg" %s >/dev/null 2>>%s' % (window, log, log),
-        )
-    )
-
-
-def _sh(*words):
-    """`words` as one sh command line."""
-    from shlex import join
-
-    return join(words)
-
-
-def _dispatch_action(action):
-    """Run the chosen chord's action against the window the leader was pressed
-    in. Called from main() right after the loop ends. Steps:
-      1. resolve the overlay's parent window id (state:overlay_parent) NOW, while
-         this overlay is still alive and the relationship resolves, then
-      2. dispatch `action` on it from a short-delayed DETACHED process, so it
-         runs AFTER this overlay has closed (dispatch_script).
-
-    The delay+detach is essential, not cosmetic: window-manipulation actions
-    (close_window, close_tab, move_window, neighboring_window) resolve against
-    the topmost window at the parent's slot. While the overlay is up, THAT is the
-    overlay itself — so a synchronous close_window would close the overlay, not
-    the user's window, and a Workspace recipe saved meanwhile would hold the
-    overlay. The parent is matched by concrete id because kitty's action
-    window-matching no-ops on the `state:overlay_parent` selector but works on an
-    id. Any failure, the parent lookup's included, is logged to
-    dispatch_log_path() and shown in a kitty window (failure_report)."""
-    from kitty.constants import kitty_exe
-
-    exe = kitty_exe()
-    parent_id, output = _overlay_parent(exe)
-    _wk_test_log("resolved action=%r parent_id=%r" % (action, parent_id))
-    if parent_id is None:
-        _run_detached(lookup_failure_script(exe, action, output, dispatch_log_path()))
-    else:
-        _run_detached(dispatch_script(exe, parent_id, action, dispatch_log_path()))
-
-
-def _overlay_parent(exe):
-    """(id of the window under this overlay, "") or, when it cannot be found,
-    (None, the lookup's error output).
-
-    `state:overlay_parent` is FOCUS-DEPENDENT in kitty 0.47: it only resolves
-    while this overlay is the focused window, and returns NO matching windows
-    (empty stdout, rc=1) otherwise. The dangerous window is the FAST PATH:
-    `ctrl+space` then a chord key typed within 100ms can quit the loop and reach
-    here BEFORE kitty's GUI loop has finished applying focus to the
-    freshly-launched overlay, so the very first lookup comes back empty. Retry a
-    few times with a short sleep to let focus settle."""
-    import json
-    import subprocess
-    import time
-
-    output = ""
-    for _attempt in range(6):
-        try:
-            ls = subprocess.run(
-                [exe, "@", "ls", "-m", "state:overlay_parent"], capture_output=True, text=True, timeout=2
-            )
-        except (OSError, subprocess.SubprocessError) as e:
-            return None, str(e)
-        try:
-            ids = [w["id"] for osw in json.loads(ls.stdout) for tab in osw["tabs"] for w in tab["windows"]]
-        except ValueError:
-            ids = []  # empty stdout: the overlay is not focused yet
-        if ids:
-            return ids[0], ""
-        output = ls.stderr or ls.stdout
-        time.sleep(0.02)
-    return None, output
-
-
-def _run_detached(script):
-    """Run `script` under sh in its own session, so it outlives this kitten,
-    holding NO handle on this overlay's pty (stdin included): kitty closes a
-    window only once every handle on its pty is closed, so an inherited stdin
-    would keep the overlay open while the script runs."""
-    import subprocess
-
-    return subprocess.Popen(
-        ["sh", "-c", script],
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-
 def _wk_test_log(msg):
     # Opt-in test hook: only writes when the WK_TEST_LOG env var names a file
     # (set by the e2e test harness via `launch --env`). No-op in normal use.
@@ -753,14 +612,15 @@ def _wk_test_log(msg):
 
 
 # handle_result must still exist + carry kitty's result-handler marker for the
-# kitten framework, but the action is already dispatched in main(); this stays a
-# no-op (and is not even invoked by the launch-overlay map form). The decorator
-# lives in kittens.tui.handler, importable ONLY inside the kitty runtime, so we
-# apply it lazily — the module still imports under plain python3 for the tests.
+# kitten framework, but a leaf already went to the float host as a run request
+# from the loop; this stays a no-op (and is not even invoked by the
+# launch-overlay form). The decorator lives in kittens.tui.handler, importable
+# ONLY inside the kitty runtime, so we apply it lazily — the module still
+# imports under plain python3 for the tests.
 
 
 def handle_result(args, answer, target_window_id, boss):
-    return  # action dispatched in main(); nothing to do here
+    return  # a leaf was sent as a run request from the loop; nothing to do here
 
 
 try:  # only succeeds inside the kitty runtime

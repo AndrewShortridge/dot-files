@@ -43,7 +43,7 @@ from kitty_remote.live_testing import (
     skip_unless_live,
     wait_until,
 )
-from test_live_which_key_popup import which_key_with_chord
+from which_key_live import checkout_conf_line, which_key_with_chord
 
 FLOAT_KITTEN: Final = REPO / "scripts" / "which_key_float.py"
 HERE: Final = Path(__file__).resolve().parent
@@ -327,7 +327,7 @@ class FastChordTest(LiveFloatTestCase):
         def open_popup_and_type_the_chord() -> int:
             marker.unlink(missing_ok=True)
             self.which_key_log.unlink(missing_ok=True)
-            name, *args = real_conf_line("map ctrl+space").split()[2:]
+            name, *args = checkout_conf_line("map ctrl+space").split()[2:]
             before = self.kitty.window_ids()
             self.kitty.action(name, *(str(which_key) if arg == str(WHICH_KEY) else arg for arg in args))
             popup = self.kitty.opened_since(before)

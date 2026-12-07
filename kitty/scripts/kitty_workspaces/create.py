@@ -12,7 +12,8 @@ from kitty_workspaces.domain import new_name_problem
 from kitty_workspaces.ports import Workspaces, rows_in
 
 NAME_QUESTION: Final = "New Workspace name (Enter on empty or Esc cancels): "
-_YES: Final = frozenset({"y", "yes"})
+YES: Final = frozenset({"y", "yes"})
+"""The answers, case and spaces aside, that say yes to a [y/N] question."""
 
 
 class Prompt(Protocol):
@@ -44,6 +45,6 @@ def create(workspaces: Workspaces, prompt: Prompt, cwd: str, window_id: int) -> 
             reply = prompt.ask(f"Workspace {name} is already open. Switch to it? [y/N] ")
             if reply is None:
                 return
-            if reply.strip().lower() in _YES:
+            if reply.strip().lower() in YES:
                 workspaces.switch_to(name)
                 return

@@ -1,7 +1,7 @@
 """Workspace order: the next, previous or Nth Workspace. Pure, no I/O.
 
-"Previous" is one step back in Workspace order, not the previously active
-Workspace (that is kitty's native `goto_session -1`).
+"Previous" is one step back in Workspace order, not the last Workspace by
+Workspace recency (that is `g 0`, navigate.last).
 """
 
 from __future__ import annotations

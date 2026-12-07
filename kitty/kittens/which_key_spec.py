@@ -28,18 +28,16 @@
 # — the layout module (issue 06) packs many flat entries into columns.
 #
 # Order mirrors kitty.conf's old leader section so the popup reads like the
-# KEYBINDS table did. Action strings are stored EXACTLY as `kitty @ action`
-# will dispatch them (which_key.main dispatches the chosen leaf itself:
-# _dispatch_action runs `kitty @ action *action.split()`; handle_result is a
-# no-op). Two consequences encoded here:
-#   * The scrollback chord ('slash') stores the EXPANDED kitten invocation, NOT
-#     the `kitty_scrollback_nvim` action_alias — `kitty @ action` does not
-#     expand action_alias, so the alias must be pre-resolved here.
-#   * No action path contains spaces, so the naive action.split() is safe.
+# KEYBINDS table did. Action strings are stored as a kitty.conf `map` takes
+# them: the chosen leaf goes to the float host as a run request
+# (kitty_float.protocol.run_request), whose runner runs it in kitty's process
+# with `Boss.combine` against the Target window. The scrollback chord ('slash')
+# stores the EXPANDED kitten invocation, NOT the `kitty_scrollback_nvim`
+# action_alias: a leftover from dispatching through `kitty @ action`, which
+# did not expand aliases. combine does, so either form runs.
 
 # Pre-expanded form of the `kitty_scrollback_nvim` action_alias (kitty.conf):
 #   action_alias kitty_scrollback_nvim kitten <path>
-# `kitty @ action` will not expand the alias, so we store the kitten call.
 _SCROLLBACK_NVIM = "kitten /home/andrew/.local/share/nvim/lazy/kitty-scrollback.nvim/python/kitty_scrollback_nvim.py"
 
 # Copy mode (scripts/copy-mode.sh), the same launch as kitty.conf's
@@ -49,6 +47,16 @@ _COPY_MODE = (
     "--stdin-add-formatting --stdin-add-line-wrap-markers "
     "/home/andrew/.config/kitty/scripts/copy-mode.sh"
 )
+
+# The Command palette, the Workspace picker, the Window picker and the Tab
+# picker (scripts/picker_kitten.py); the palette's and the Window picker's are
+# the same kittens as kitty.conf's ctrl+shift+; and ctrl+shift+i, so the
+# palette lists each pair as one Command. The Tab picker has no direct key.
+_PICKER_KITTEN = "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py"
+_COMMAND_PALETTE = _PICKER_KITTEN + " commands"
+_WORKSPACE_PICKER = _PICKER_KITTEN + " workspaces"
+_WINDOW_PICKER = _PICKER_KITTEN + " windows"
+_TAB_PICKER = _PICKER_KITTEN + " tabs"
 
 _WINDOWS = "Windows"
 _NAVIGATE = "Navigate"
@@ -63,14 +71,15 @@ _SIDEBAR = "Sidebar"
 # The numbered sections are public: the popup trims them to the live tab /
 # Workspace count (which_key_nav.filter_numbered_sections).
 
-# Workspaces (scripts/kitty_workspaces): Workspace recipes live in
-# _WORKSPACE_RECIPES (the recipes dir of kitty_workspaces.adapter.RECIPES_DIR);
+# Workspaces (scripts/kitty_workspaces): `g o` opens the Workspace picker
+# (_WORKSPACE_PICKER: the open Workspaces, then the Workspace recipes);
 # `g c` asks for a new Workspace's name in an overlay (_WORKSPACE_CREATE);
-# saving, navigation and the Sidebar run through the no-UI Workspace kitten.
+# saving, closing, navigation and the Sidebar run through the no-UI Workspace
+# kitten (closing an Ad-hoc Workspace asks first, in an overlay of its own).
 # Its path and subcommands are owned by kitty_workspaces.kitten_command;
 # scripts/tests/workspaces/test_spec_kitten_actions.py checks the kitten
-# accepts every `g` action here, and the recipes dir and overlay program.
-_WORKSPACE_RECIPES = "/home/andrew/.config/kitty/workspaces"
+# accepts every action here that runs it (the `g` group and the tab moves
+# `shift+n`/`shift+p`), and the overlay program.
 _WORKSPACE_CREATE = "/home/andrew/.config/kitty/scripts/workspace_create.py"
 _WORKSPACE_KITTEN = "kitten /home/andrew/.config/kitty/scripts/workspace_kitten.py"
 
@@ -105,8 +114,19 @@ SPEC = [
     {"key": "x", "action": "close_tab", "desc": "close tab", "section": _TABS},
     {"key": "n", "action": "next_tab", "desc": "next tab", "section": _TABS},
     {"key": "p", "action": "previous_tab", "desc": "previous tab", "section": _TABS},
-    {"key": "shift+n", "action": "move_tab_forward", "desc": "move tab forward", "section": _TABS},
-    {"key": "shift+p", "action": "move_tab_backward", "desc": "move tab backward", "section": _TABS},
+    # Tab moves run through the Workspace kitten so they never change Workspace order.
+    {
+        "key": "shift+n",
+        "action": _WORKSPACE_KITTEN + " move-tab-forward",
+        "desc": "move tab forward",
+        "section": _TABS,
+    },
+    {
+        "key": "shift+p",
+        "action": _WORKSPACE_KITTEN + " move-tab-backward",
+        "desc": "move tab backward",
+        "section": _TABS,
+    },
     {"key": "shift+r", "action": "set_tab_title", "desc": "rename tab", "section": _TABS},
     # -- Go to tab N (mirrors alt+1..9 / alt+0 on the keyd Tab layer).
     #    Tab titles are prefixed "N:" so the target is visible in the bar.
@@ -138,8 +158,14 @@ SPEC = [
     },
     {
         "key": "f",
-        "action": "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/tab-picker.sh",
-        "desc": "tab/split picker",
+        "action": _WINDOW_PICKER,
+        "desc": "go to window",
+        "section": _SESSIONS,
+    },
+    {
+        "key": "shift+f",
+        "action": _TAB_PICKER,
+        "desc": "go to tab",
         "section": _SESSIONS,
     },
     {
@@ -159,8 +185,8 @@ SPEC = [
     {"key": "slash", "action": _SCROLLBACK_NVIM, "desc": "scrollback in nvim", "section": _TOOLS},
     # copy mode (tmux's prefix+[)
     {"key": "left_bracket", "action": _COPY_MODE, "desc": "copy mode", "section": _TOOLS},
-    # command palette (leader+?)
-    {"key": "shift+slash", "action": "command_palette", "desc": "command palette", "section": _TOOLS},
+    # command palette (leader+?): the Picker, not kitty's built-in palette
+    {"key": "shift+slash", "action": _COMMAND_PALETTE, "desc": "command palette", "section": _TOOLS},
     # Drawer: toggle the OS-level throwaway terminal (scripts/drawer.py;
     # COSMIC Super+grave runs the same script). --cwd=current makes the first
     # toggle open in this window's cwd; --type=background creates no window.
@@ -171,10 +197,11 @@ SPEC = [
         "section": _TOOLS,
     },
     # -- Workspaces: the only prefix group (see the header). A Workspace is a
-    #    kitty native session; `g o` opens a Workspace recipe, which is not a
-    #    ksession Session (`o` above loads those). `g c` creates a Workspace
-    #    with no recipe, which `g s` saves as one. `g 0` flips to the last
-    #    active Workspace (mirrors `0` = last tab); `g n`/`g p` walk Workspace
+    #    kitty native session; `g o` opens the Workspace picker, which lists
+    #    the open Workspaces and opens Workspace recipes, which are not
+    #    ksession Sessions (`o` above loads those). `g c` creates a Workspace
+    #    with no recipe, which `g s` saves as one (`g x` offers to first). `g 0` goes to the last
+    #    Workspace by Workspace recency (mirrors `0` = last tab); `g n`/`g p` walk Workspace
     #    order instead. `g 1`..`g 9` list only the open Workspaces in the
     #    popup (which_key_nav.filter_numbered_sections).
     {
@@ -184,8 +211,8 @@ SPEC = [
         "children": [
             {
                 "key": "o",
-                "action": "goto_session " + _WORKSPACE_RECIPES,
-                "desc": "open workspace recipe",
+                "action": _WORKSPACE_PICKER,
+                "desc": "go to workspace",
                 "section": _WORKSPACES,
             },
             {
@@ -200,8 +227,8 @@ SPEC = [
                 "desc": "save workspace recipe",
                 "section": _WORKSPACES,
             },
-            {"key": "0", "action": "goto_session -1", "desc": "last workspace", "section": _WORKSPACES},
-            {"key": "x", "action": "close_session .", "desc": "close workspace", "section": _WORKSPACES},
+            {"key": "0", "action": _WORKSPACE_KITTEN + " last", "desc": "last workspace", "section": _WORKSPACES},
+            {"key": "x", "action": _WORKSPACE_KITTEN + " close", "desc": "close workspace", "section": _WORKSPACES},
             {"key": "n", "action": _WORKSPACE_KITTEN + " next", "desc": "next workspace", "section": _WORKSPACES},
             {
                 "key": "p",

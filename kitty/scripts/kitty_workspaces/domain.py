@@ -34,6 +34,15 @@ class OSWindowSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class OpenWorkspaces:
+    """The Workspaces open in any OS window of one kitty, read at one moment."""
+
+    names: frozenset[str]
+    active: str | None
+    """The Workspace of the active tab of the OS window kitty acts on; None when it belongs to none."""
+
+
+@dataclass(frozen=True, slots=True)
 class WorkspaceRow:
     name: str
     index: int
