@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# modal_fsm: tiny state machine for the session-picker's vim-modal UI.
+# modal_fsm: tiny state machine for the fzf pickers' vim-modal UI.
 #
 # Sourceable; exposes one function:
 #   picker_transition <mode> <key>   prints two lines: <next_mode> then

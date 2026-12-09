@@ -48,15 +48,18 @@ _COPY_MODE = (
     "/home/andrew/.config/kitty/scripts/copy-mode.sh"
 )
 
-# The Command palette, the Workspace picker, the Window picker and the Tab
-# picker (scripts/picker_kitten.py); the palette's and the Window picker's are
-# the same kittens as kitty.conf's ctrl+shift+; and ctrl+shift+i, so the
-# palette lists each pair as one Command. The Tab picker has no direct key.
+# The Command palette, the Workspace picker, the Window picker, the Tab picker
+# and the Session picker with its load mode (scripts/picker_kitten.py); the
+# palette's and the Window picker's are the same kittens as kitty.conf's
+# ctrl+shift+; and ctrl+shift+i, so the palette lists each pair as one
+# Command. The Tab picker and the Session picker have no direct key.
 _PICKER_KITTEN = "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py"
 _COMMAND_PALETTE = _PICKER_KITTEN + " commands"
 _WORKSPACE_PICKER = _PICKER_KITTEN + " workspaces"
 _WINDOW_PICKER = _PICKER_KITTEN + " windows"
 _TAB_PICKER = _PICKER_KITTEN + " tabs"
+_SESSION_PICKER = _PICKER_KITTEN + " sessions"
+_SESSION_LOADER = _PICKER_KITTEN + " load-session"
 
 _WINDOWS = "Windows"
 _NAVIGATE = "Navigate"
@@ -143,10 +146,10 @@ SPEC = [
     {"key": "8", "action": "goto_tab 8", "desc": "tab 8", "section": GOTO_TAB},
     {"key": "9", "action": "goto_tab 9", "desc": "tab 9", "section": GOTO_TAB},
     {"key": "0", "action": "goto_tab -1", "desc": "last tab", "section": GOTO_TAB},
-    # -- Sessions / pickers (overlay launches of helper scripts) -------------
+    # -- Sessions / pickers (the Session picker, its load mode, the Window and Tab pickers, helper-script overlays)
     {
         "key": "s",
-        "action": "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/session-picker.sh",
+        "action": _SESSION_PICKER,
         "desc": "session picker",
         "section": _SESSIONS,
     },
@@ -176,8 +179,8 @@ SPEC = [
     },
     {
         "key": "o",
-        "action": "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/project-loader.sh",
-        "desc": "load project session",
+        "action": _SESSION_LOADER,
+        "desc": "load session here",
         "section": _SESSIONS,
     },
     # -- Tools ---------------------------------------------------------------

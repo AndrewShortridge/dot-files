@@ -30,11 +30,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol, TypeVar, runtime_checkable
 
-from kitty_float.host import KittyInternalsMissing, KittyWindow
+from kitty_float.host import KittyWindow
 from kitty_workspaces.ports import Workspaces
 
 from pickers.protocol import Field, Row
-from pickers.source import RELIED_ON_BY, Opening, PickerBoss, RunFailed
+from pickers.row_text import home_relative
+from pickers.source import Opening, PickerBoss, RunFailed, missing_internals
 from pickers.workspaces import workspaces_port
 
 TITLE: Final = "Window picker"
@@ -109,6 +110,12 @@ class TabManager(Protocol):
     def __iter__(self) -> Iterator[ListedTab]: ...
     @property
     def active_tab(self) -> ListedTab | None: ...
+    @property
+    def os_window_id(self) -> int: ...
+    @property
+    def wm_class(self) -> str:
+        """The OS window's class (Wayland app id); `kitty` unless it was opened with another."""
+        ...
 
 
 @runtime_checkable
@@ -126,6 +133,10 @@ class Focusing(Protocol):
     @property
     def window_id_map(self) -> Mapping[int, KittyWindow]: ...
     def set_active_window(self, window: KittyWindow, switch_os_window_if_needed: bool = False) -> object: ...
+
+
+LISTING: Final = (Listing, "Boss.all_tab_managers")
+FOCUSING: Final = (Focusing, "Boss.window_id_map/set_active_window")
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,12 +310,7 @@ class WindowPicker:
         """No run is recorded: window ids do not survive a restart."""
 
     def _shown_cwd(self, cwd: str | None) -> str:
-        if cwd is None:
-            return NO_CWD
-        if cwd == self._home:
-            return "~"
-        inside = cwd.removeprefix(self._home + "/")
-        return cwd if inside == cwd else f"~/{inside}"
+        return NO_CWD if cwd is None else home_relative(cwd, self._home)
 
 
 def source(opening: Opening) -> WindowPicker:
@@ -315,8 +321,8 @@ def source(opening: Opening) -> WindowPicker:
     """
     boss = opening.boss
     if not isinstance(boss, Listing):
-        raise KittyInternalsMissing("Boss.all_tab_managers", RELIED_ON_BY)
+        raise missing_internals(boss, (LISTING,))
     if not isinstance(boss, Focusing):
-        raise KittyInternalsMissing("Boss.window_id_map/set_active_window", RELIED_ON_BY)
+        raise missing_internals(boss, (FOCUSING,))
     workspaces = workspaces_port(boss)
     return WindowPicker(boss, workspaces, boss.all_tab_managers, opening.target_window_id, str(Path.home()))

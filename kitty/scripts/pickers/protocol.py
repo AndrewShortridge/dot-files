@@ -1,8 +1,10 @@
-"""Protocol v3 between the launcher and `kitty-picker`: a typed mirror of the canonical Rust types (crates/picker/src/protocol.rs).
+"""Protocol v4 between the launcher and `kitty-picker`: a typed mirror of the canonical Rust types (crates/picker/src/protocol.rs).
 
 The launcher writes a RowFile (`encode`) to a file whose path is the binary's
-only argument. The binary answers with at most one reply, a kitty user var
-named REPLY_VAR whose value (kitty decodes the base64) `parse_reply` reads.
+only argument. The binary answers with replies, each a kitty user var named
+REPLY_VAR whose value (kitty decodes the base64) `parse_reply` reads: any
+number of Delete replies (only when the row file `deletes`), then at most one
+Run or Failed.
 The contract test (scripts/tests/picker/test_protocol.py, with
 crates/picker/tests/contract.rs) holds the two sides to the same fixtures.
 """
@@ -12,12 +14,12 @@ from __future__ import annotations
 import json
 import operator
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, TypeGuard
 
 from pickers.json_object import JsonObject, parse_json
 from pickers.last_built import LastBuilt
 
-VERSION: Final = 3
+VERSION: Final = 4
 REPLY_VAR: Final = "kitty_picker"
 CHROME_LINES: Final = 5
 """A full box's lines that are not rows: top edge, input line, divider, footer, bottom edge (crates/picker/src/layout.rs)."""
@@ -80,11 +82,20 @@ class RowFile:
     version: int = VERSION
     trace: Trace | None = None
     """Present only while the trace is on; optional both ways, so it needs no new protocol version."""
+    deletes: bool = False
+    """Whether the Picker source deletes rows (source.DeletingSource): only then does `ctrl+d` delete one."""
 
 
 @dataclass(frozen=True, slots=True)
 class Run:
     """Run row `row` of the row file (its index there, not in the filtered view)."""
+
+    row: int
+
+
+@dataclass(frozen=True, slots=True)
+class Delete:
+    """Delete row `row` of the row file (its index there, not in the filtered view); the Picker stays open."""
 
     row: int
 
@@ -106,6 +117,7 @@ def encode(row_file: RowFile) -> str:
         "version": row_file.version,
         "title": row_file.title,
         "placeholder": row_file.placeholder,
+        "deletes": row_file.deletes,
     }
     if (trace := row_file.trace) is not None:
         head["trace"] = {"start": trace.start, "ready": trace.ready, "log": trace.log}
@@ -132,7 +144,7 @@ def _fields(fields: tuple[Field, ...]) -> list[dict[str, str | bool]]:
     return [{"text": field.text, "search": field.search} for field in fields]
 
 
-def parse_reply(text: str) -> Run | Failed:
+def parse_reply(text: str) -> Run | Delete | Failed:
     """The reply in the user var's decoded value; raises ProtocolError when it is not a reply of this version."""
     try:
         fields = parse_json(text)
@@ -144,9 +156,16 @@ def parse_reply(text: str) -> Run | Failed:
     if version != VERSION:
         raise ProtocolError(f"protocol version mismatch: kitty-picker v{version}, launcher v{VERSION}")
     match fields:
-        case {"run": int(row)} if not isinstance(row, bool) and row >= 0:
+        case {"run": row} if _row(row):
             return Run(row)
+        case {"delete": row} if _row(row):
+            return Delete(row)
         case {"error": str(message)}:
             return Failed(message)
         case _:
             raise ProtocolError(f"malformed reply from kitty-picker {text!r}")
+
+
+def _row(value: object) -> TypeGuard[int]:
+    """Whether a reply's `value` is a row index: an int, not a bool, and not negative."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0

@@ -1,4 +1,4 @@
-"""Test doubles: a Workspaces port fake, a prompt, snapshot builders, a clock, a kitty pid and fake kitty objects.
+"""Test doubles: Workspaces and Recipes port fakes, a prompt, snapshot builders, a clock, a kitty pid, kitty objects.
 
 Lives in the package so every Workspaces test imports them by one name;
 scripts/tests has no package name of its own (see kitty_remote.fake_kitty).
@@ -20,6 +20,9 @@ from kitty_workspaces.adapter import recipe_path
 from kitty_workspaces.dock_focus import DockSpec, KittyWindow
 from kitty_workspaces.domain import OpenWorkspaces, OSWindowSnapshot, TabSnapshot
 from kitty_workspaces.kitty_snapshot import SIDEBAR_VAR
+from kitty_workspaces.resumable_programs import NO_RESUMABLE_PROGRAMS, ResumableRules
+from kitty_workspaces.save import CapturedWorkspace
+from kitty_workspaces.snapshot_writer import TabCapture
 from kitty_workspaces.tab_move_planner import BarTab, TabBarState, TabMove, kitty_move
 from kitty_workspaces.workspace_order import Direction
 
@@ -150,6 +153,38 @@ class FakeWorkspaces:
 
     def release_sidebar_focus(self) -> None:
         self.calls.append(("release_sidebar_focus",))
+
+
+@dataclass
+class FakeRecipes:
+    """The save use case's Recipes port over the fixed captures of the open Workspaces, `active` the active one.
+
+    Recipes written land in `written` (recipe path to text); `changes` counts the Sidebar being told.
+    """
+
+    open_workspaces: dict[str, tuple[TabCapture, ...]]
+    active: str | None = None
+    home: Path = Path("/config/workspaces")
+    resumable: ResumableRules = NO_RESUMABLE_PROGRAMS
+    written: dict[Path, str] = field(default_factory=dict[Path, str])
+    changes: int = 0
+
+    def directory(self) -> Path:
+        return self.home
+
+    def capture(self, name: str | None) -> CapturedWorkspace | None:
+        target = self.active if name is None else name
+        tabs = None if target is None else self.open_workspaces.get(target)
+        return None if target is None or tabs is None else CapturedWorkspace(target, tabs)
+
+    def rules(self) -> ResumableRules:
+        return self.resumable
+
+    def write(self, directory: Path, name: str, text: str) -> None:
+        self.written[recipe_path(directory, name)] = text
+
+    def changed(self) -> None:
+        self.changes += 1
 
 
 @dataclass

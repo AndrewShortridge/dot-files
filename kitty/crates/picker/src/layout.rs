@@ -11,9 +11,10 @@
 //! ```
 //!
 //! A rounded frame with the Picker's name in its top edge; the input line (prompt, query or a muted placeholder,
-//! a muted match count); a divider; the rows in view, the selected one marked `▌`, each title on the left and the
-//! row's muted cells on the right, aligned in columns; the selected row's muted footer; the bottom edge. A row
-//! with nothing to show says "No matches".
+//! a muted count of the matches out of the rows left); a divider; the rows in view, the selected one marked `▌`,
+//! each title on the left and the row's muted cells on the right, aligned in columns; the selected row's muted
+//! footer, or the state's notice in its place (`press ctrl+d again to delete <title>`, `nothing to delete here`);
+//! the bottom edge. A row with nothing to show says "No matches".
 //!
 //! Every line is exactly the box's width in display columns (wide characters take two, combining marks none), so
 //! the shell draws each line over the last one without clearing. A title is cut with `…` before the cells beside
@@ -25,7 +26,7 @@ use std::ops::Range;
 use unicode_width::UnicodeWidthChar as _;
 
 use crate::matching::{Part, part_text};
-use crate::state::State;
+use crate::state::{Notice, State};
 
 /// Lines of a full box that are not rows: the top edge, the input line, the divider, the footer, the bottom edge.
 pub const CHROME_LINES: usize = 5;
@@ -57,6 +58,9 @@ pub fn slot_at(line: usize, height: usize) -> Option<usize> {
 const PROMPT: &str = "› ";
 const MARKER: &str = "▌";
 const NO_MATCHES: &str = "No matches";
+/// Before the title of the row the next `ctrl+d` deletes, in the footer.
+const CONFIRM_DELETE: &str = "press ctrl+d again to delete ";
+const NOTHING_TO_DELETE: &str = "nothing to delete here";
 /// Columns before a row's title (the marker and a space) and after the last cell.
 const LEAD: usize = 2;
 const TRAIL: usize = 1;
@@ -206,7 +210,7 @@ fn rule(left: char, right: char, inner: usize) -> Line {
 fn input_line(state: &State, placeholder: &str, inner: usize) -> (Line, usize) {
   let mut column = 1;
   let line = inner_line(inner, false, &[(PROMPT, Ink::Accent)], |avail, interior| {
-    let count = format!("{}/{}", state.matches().len(), state.rows().len());
+    let count = format!("{}/{}", state.matches().len(), state.remaining());
     let count_width = text_width(&count);
     // The count shows while the query keeps room for a few characters and the cursor.
     let shows_count = count_width + GAP + QUERY_FLOOR < avail;
@@ -270,7 +274,19 @@ fn row_line(state: &State, index: usize, columns: &[usize], inner: usize, select
 }
 
 /// The selected row's footer: its first field on the left, cut first and as far as needed, the rest on the right.
+/// The state's notice takes its place.
 fn footer_line(state: &State, inner: usize) -> Line {
+  match state.notice() {
+    Some(Notice::ConfirmDelete(row)) => {
+      let title = &state.rows()[row].title;
+      return pieces_line(
+        &[Piece::Text(CONFIRM_DELETE, Ink::Accent), Piece::Text(title, Ink::Text)],
+        inner,
+      );
+    }
+    Some(Notice::NothingToDelete) => return note(NOTHING_TO_DELETE, inner),
+    None => {}
+  }
   let Some(&index) = state.matches().get(state.selected()) else {
     return bordered(blank(inner, false));
   };
@@ -320,10 +336,15 @@ fn split(sides: &Sides<'_, '_>, avail: usize, selected: bool, line: &mut Line) {
   }
 }
 
-/// A muted note where the first row would be.
+/// A muted note where the first row would be, or in the footer.
 fn note(text: &str, inner: usize) -> Line {
+  pieces_line(&[Piece::Text(text, Ink::Muted)], inner)
+}
+
+/// `pieces` after a blank lead, cut with `…` when they are wider than the line.
+fn pieces_line(pieces: &[Piece<'_>], inner: usize) -> Line {
   inner_line(inner, false, NO_MARKER, |avail, interior| {
-    fit_pieces(&[Piece::Text(text, Ink::Muted)], avail, false, interior);
+    fit_pieces(pieces, avail, false, interior);
   })
 }
 
@@ -767,11 +788,11 @@ mod tests {
 
   #[test]
   fn a_long_footer_cuts_its_help_before_its_action() {
-    let mut row = command("x", "", "", "launch --type=overlay session-picker.sh");
+    let mut row = command("x", "", "", "launch --type=overlay fuzzy-launcher.sh");
     row.footer[0].text = "Launch the specified program in a new window".to_owned();
     let picker = State::new(vec![row], 1);
     let lines = texts(&frame(&picker, &LABELS, 50, 6));
-    assert_eq!(lines[4], "│  Lau…  launch --type=overlay session-picker.sh │");
+    assert_eq!(lines[4], "│  Lau…  launch --type=overlay fuzzy-launcher.sh │");
   }
 
   #[test]
@@ -780,11 +801,11 @@ mod tests {
       "x",
       "",
       "",
-      "launch --type=overlay --cwd=current /home/me/scripts/session-picker.sh",
+      "launch --type=overlay --cwd=current /home/me/scripts/fuzzy-launcher.sh",
     );
     let picker = State::new(vec![row], 1);
     let lines = texts(&frame(&picker, &LABELS, 40, 6));
-    assert_eq!(lines[4], "│  …/home/me/scripts/session-picker.sh │");
+    assert_eq!(lines[4], "│  …/home/me/scripts/fuzzy-launcher.sh │");
     assert_eq!(text_width(&lines[4]), 40);
   }
 
@@ -848,5 +869,40 @@ mod tests {
         }
       }
     }
+  }
+
+  #[test]
+  fn the_footer_asks_to_confirm_a_delete_the_title_cut_before_the_question() {
+    let mut picker = State::new(commands(), 2).deleting(true);
+    picker.apply(Key::Delete);
+    let drawn = frame(&picker, &LABELS, 40, 7);
+    assert_eq!(text(&drawn.lines[5]), "│  press ctrl+d again to delete close… │");
+    assert_eq!(inked(&drawn.lines[5], Ink::Accent), ["press ctrl+d again to delete "]);
+  }
+
+  #[test]
+  fn a_deleted_row_leaves_the_count_and_the_rows() {
+    let mut picker = State::new(commands(), 2).deleting(true);
+    picker.apply(Key::Delete);
+    picker.apply(Key::Delete);
+    let lines = texts(&frame(&picker, &LABELS, 40, 7));
+    assert_eq!(lines[1], "│› Run a command…                  1/1 │");
+    assert_eq!(lines[3], "│▌ new tab               ⌃⇧t ␣ t  Tabs │");
+    assert_eq!(
+      lines[5], "│  help               new_tab_with_cwd │",
+      "the footer is the row's again"
+    );
+  }
+
+  #[test]
+  fn the_footer_says_when_the_picker_deletes_nothing() {
+    let mut picker = State::new(commands(), 2);
+    picker.apply(Key::Delete);
+    let drawn = frame(&picker, &LABELS, 40, 7);
+    assert_eq!(
+      text(&drawn.lines[5]),
+      format!("│  nothing to delete here{}│", " ".repeat(14))
+    );
+    assert_eq!(inked(&drawn.lines[5], Ink::Muted), ["nothing to delete here"]);
   }
 }

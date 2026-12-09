@@ -132,6 +132,11 @@ class RunAfterClose:
         if self._pending is not None:
             self.later(self._pending)
 
+    def soon(self, act: Callable[[], None]) -> None:
+        """Do `act` on a later tick of kitty's main loop, the overlay left open; what it raises shows in kitty's error
+        window."""
+        self.later(partial(self._guarded, act))
+
     def show(self, message: str) -> None:
         """Show `message` in kitty's error window."""
         self.boss.show_error(self.error_title, message)
@@ -146,8 +151,12 @@ class RunAfterClose:
         if target is None:
             self.show(f"The Target window (id {self.target_window_id}) closed before {what} could run.")
             return
+        self._guarded(partial(act, target))
+
+    def _guarded(self, act: Callable[[], None]) -> None:
+        """Do `act`, its traceback shown should it raise."""
         try:
-            act(target)
+            act()
         except Exception:  # kitty's timer would only log it
             self.show(traceback.format_exc())
 

@@ -7,7 +7,7 @@ import unittest
 from float_fakes import OVERLAY_ID, PANE_ID, ActionRunningBoss, FakeWindow, Kitty, box_at_bottom_right
 from kitty_float.host import FLOAT_MARK, GAVE_WAY_MARK, KittyInternalsMissing, KittyWindow
 from kitty_float.protocol import BOX_VAR, RUN_VAR
-from kitty_float.runner import open_running
+from kitty_float.runner import RunAfterClose, open_running
 
 TITLE = "which-key float failed"
 WHICH_KEY = ("kitten", "which_key.py")
@@ -138,6 +138,20 @@ class FailureTest(unittest.TestCase):
         self.assertEqual(title, TITLE)
         self.assertIn("Traceback", report)
         self.assertIn("broken on purpose", report)
+
+    def test_an_act_left_for_soon_that_raises_shows_its_traceback_and_leaves_the_overlay_open(self) -> None:
+        after = RunAfterClose(self.runner.boss, PANE_ID, TITLE, self.runner.kitty.ticks.later)
+
+        def broken() -> None:
+            raise RuntimeError("broken on purpose")
+
+        after.soon(broken)
+        self.assertEqual(self.runner.boss.errors, [], "not until a later tick")
+        self.runner.kitty.tick()
+        ((title, report),) = self.runner.boss.errors
+        self.assertEqual(title, TITLE)
+        self.assertIn("broken on purpose", report)
+        self.assertEqual(self.runner.boss.closing, [])
 
 
 class PressedAgainTest(unittest.TestCase):

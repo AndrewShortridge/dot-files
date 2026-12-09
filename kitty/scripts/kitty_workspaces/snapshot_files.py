@@ -41,6 +41,14 @@ def snapshot_file_name(name: str) -> str | None:
     return f"{name}{SNAPSHOT_SUFFIX}"
 
 
+def write_atomically(path: Path, text: str) -> None:
+    """Write `text` to `path` through a temporary file beside it that replaces it, creating its directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(text)
+    temporary.replace(path)
+
+
 class SnapshotFiles:
     """The snapshot directory of the Main kitty, which alone writes it."""
 
@@ -92,9 +100,6 @@ class SnapshotFiles:
                 self._written[file_name] = path.read_text(errors="replace")
         if self._written.get(file_name) == text:
             return False
-        self.directory.mkdir(parents=True, exist_ok=True)
-        temporary = self.directory / f".{file_name}.{os.getpid()}.tmp"
-        temporary.write_text(text)
-        temporary.replace(path)
+        write_atomically(path, text)
         self._written[file_name] = text
         return True

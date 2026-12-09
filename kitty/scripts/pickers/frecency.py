@@ -3,18 +3,14 @@
 The launcher records every run (`record`): the row's usage key (a Command's
 action string) gets one more use and its time. At open it ranks every key used
 (`ranks`): a use counts 4 within the hour, 2 within the day, 0.5 within the
-week and 0.25 after that, as scripts/lib/score.jq weighs session-picker.sh's
-sessions; scripts/tests/picker/test_frecency.py holds `score` to score.jq's
-fixtures. The store is JSON written atomically (a temporary file, then a
-rename); a missing or corrupt one reads as no usage, and the next run writes it
-anew. It keeps one entry per key ever run, so it grows only with the distinct
-rows run.
+week and 0.25 after that; scripts/tests/picker/test_frecency.py holds `score`
+to the decay fixtures in scripts/tests/frecency/fixtures. The store is JSON
+written atomically (a temporary file, then a rename); a missing or corrupt one
+reads as no usage, and the next run writes it anew. It keeps one entry per key
+run and not deleted since (`forget`), so it grows only with the distinct rows run.
 
-Unlike scripts/lib/frecency.sh's store, on purpose: its own schema
-(`version`/`uses`/`last_used` in seconds, not `schema`/`entries`/`last_used_ms`),
-a corrupt store written anew rather than kept, and no lock: two kitty processes
-recording at the same moment can lose one count, but the rename never leaves a
-torn store.
+No lock: two kitty processes recording at the same moment can lose one count,
+but the rename never leaves a torn store.
 """
 
 from __future__ import annotations
@@ -124,3 +120,11 @@ def save(path: Path, usage: Usage) -> None:
 def record(path: Path, key: str, now: float) -> None:
     """Record a run of `key` at `now` in the store at `path` (a corrupt one is written anew); raises OSError."""
     save(path, bump(load(path), key, now))
+
+
+def forget(path: Path, key: str) -> None:
+    """Drop `key` from the store at `path` (its row was deleted); nothing is written when it holds no use of `key`.
+    Raises OSError."""
+    usage = load(path)
+    if usage.pop(key, None) is not None:
+        save(path, usage)

@@ -1,12 +1,14 @@
-//! Protocol v3 between the launcher inside kitty and `kitty-picker`. These types are canonical; the launcher's
+//! Protocol v4 between the launcher inside kitty and `kitty-picker`. These types are canonical; the launcher's
 //! `scripts/pickers/protocol.py` mirrors them, held to them by the fixtures in `tests/fixtures/`.
 //!
 //! - The launcher writes a [`RowFile`] as UTF-8 JSON and passes its path as the binary's last argument, after
 //!   `--trace=<ns>` while the trace is on (the row file then carries the launcher's [`Trace`]; `crate::trace`).
-//! - The binary answers with at most one [`Reply`], written to its terminal as [`Reply::osc`]: a kitty user var
-//!   named [`REPLY_VAR`] whose value is the reply's JSON. Exiting without one means nothing runs.
-//! - A [`Reply::Run`] names a row by its index in the row file, never by its place in the filtered view: the Picker
-//!   source decides what running that row means.
+//! - The binary answers with [`Reply`]s, each written to its terminal as [`Reply::osc`]: a kitty user var named
+//!   [`REPLY_VAR`] whose value is the reply's JSON. Any number of [`Reply::Delete`]s (only when the row file
+//!   [`RowFile::deletes`]) come first, then at most one [`Reply::Run`] or [`Reply::Error`]; exiting without one means
+//!   nothing runs.
+//! - A [`Reply::Run`] or [`Reply::Delete`] names a row by its index in the row file, never by its place in the
+//!   filtered view: the Picker source decides what running or deleting that row means.
 
 use std::fmt;
 
@@ -15,7 +17,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
 /// The protocol version both sides speak; a row file or reply with another one is refused, naming both.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// The kitty user var the reply is sent in.
 pub const REPLY_VAR: &str = "kitty_picker";
@@ -77,6 +79,9 @@ pub struct RowFile {
   #[serde(default)]
   pub placeholder: String,
   pub rows: Vec<Row>,
+  /// Whether the Picker source deletes rows: only then does `ctrl+d` ask to delete one and send [`Reply::Delete`].
+  #[serde(default)]
+  pub deletes: bool,
   /// The launcher's stamps when the trace is on (`KITTY_PICKER_TRACE=1`); absent, and not written, when it is off.
   /// Optional both ways, so it needs no new protocol version.
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,16 +160,20 @@ impl From<serde_json::Error> for ProtocolError {
 pub enum Reply {
   /// Run row `row` of the row file.
   Run { row: usize },
+  /// Delete row `row` of the row file; the Picker stays open unless it was the last row.
+  Delete { row: usize },
   /// The binary could not show the Picker; the launcher shows `message` in kitty's error window.
   Error { message: String },
 }
 
-/// A reply on the wire: `{"version":3,"run":3}` or `{"version":3,"error":"…"}`.
+/// A reply on the wire: `{"version":4,"run":3}`, `{"version":4,"delete":3}` or `{"version":4,"error":"…"}`.
 #[derive(Serialize)]
 struct Wire<'a> {
   version: u32,
   #[serde(skip_serializing_if = "Option::is_none")]
   run: Option<usize>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  delete: Option<usize>,
   #[serde(skip_serializing_if = "Option::is_none")]
   error: Option<&'a str>,
 }
@@ -173,17 +182,16 @@ impl Reply {
   /// The reply as the launcher reads it: one line of JSON.
   #[must_use]
   pub fn json(&self) -> String {
-    let wire = match self {
-      Self::Run { row } => Wire {
-        version: VERSION,
-        run: Some(*row),
-        error: None,
-      },
-      Self::Error { message } => Wire {
-        version: VERSION,
-        run: None,
-        error: Some(message),
-      },
+    let (run, delete, error) = match self {
+      Self::Run { row } => (Some(*row), None, None),
+      Self::Delete { row } => (None, Some(*row), None),
+      Self::Error { message } => (None, None, Some(message.as_str())),
+    };
+    let wire = Wire {
+      version: VERSION,
+      run,
+      delete,
+      error,
     };
     serde_json::to_string(&wire).unwrap_or_else(|error| unreachable!("a reply always serialises: {error}"))
   }

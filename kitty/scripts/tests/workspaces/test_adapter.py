@@ -15,7 +15,7 @@ from kitty_remote.tree import OSWindow
 from kitty_workspaces.adapter import RECIPES_DIR, KittyWorkspaces
 from kitty_workspaces.domain import OSWindowSnapshot, TabSnapshot
 from kitty_workspaces.fakes import sidebar_window
-from kitty_workspaces.kitten_command import KITTEN_PATH, SIDEBAR_RELEASE
+from kitty_workspaces.kitten_command import KITTEN_PATH, SAVE_RECIPE, SIDEBAR_RELEASE
 
 SCRIPTS = Path(__file__).resolve().parents[2]
 # kitty's config dir: this repo, which has directories a bare Workspace name could hit (`scripts`).
@@ -43,8 +43,6 @@ NAMES = (
     "(x)|y",
     "^x$",
 )
-SEARCH_ESCAPES = tuple(("\\" + char, chr(index + 1)) for index, char in enumerate('\\"()'))
-"""kitty/search_query_parser.py `replacements`: the backslash escapes a search expression may hold."""
 
 
 @dataclass
@@ -100,22 +98,6 @@ def session_name(path: str) -> str:
     return stem.rpartition(".")[0] if stem.rpartition(".")[2] in SESSION_EXTENSIONS else stem
 
 
-def session_pattern(expression: str) -> str:
-    """The regular expression kitty's search parser takes from the one search term `session:"<pattern>"`.
-
-    search_query_parser.py `Parser.tokenize` and `base_token`: escapes are set
-    aside, the quoted word ends at the first unescaped `"`, then escapes are undone.
-    """
-    for escaped, placeholder in SEARCH_ESCAPES:
-        expression = expression.replace(escaped, placeholder)
-    term = re.match(r'session:"(.*?)(?<!\\)"', expression, re.DOTALL)
-    assert term is not None and term.end() == len(expression), f"not one session term: {expression!r}"
-    pattern = str(term.group(1))
-    for escaped, placeholder in SEARCH_ESCAPES:
-        pattern = pattern.replace(placeholder, escaped[1:])
-    return pattern
-
-
 class SwitchToTest(unittest.TestCase):
     def test_kitty_switches_to_exactly_the_named_workspace_or_opens_its_recipe(self) -> None:
         for name in NAMES:
@@ -143,24 +125,15 @@ class CreateTest(unittest.TestCase):
 
 
 class SaveRecipeTest(unittest.TestCase):
-    def test_saves_only_the_named_workspaces_windows_to_its_recipe_file(self) -> None:
+    def test_asks_kittys_workspace_kitten_to_save_exactly_the_named_workspace_into_the_recipes_dir(self) -> None:
         recipes_dir = Path("/home/user/my $config/workspaces")
-        for name in NAMES:
+        # kitty expands a leading `~` in every action argument; `g c` refuses such names.
+        for name in (name for name in NAMES if not name.startswith("~")):
             with self.subTest(name=name):
                 transport = FakeTransport()
                 KittyWorkspaces(transport).save_recipe(name, recipes_dir)
                 (action,) = transport.actions
-                command, save_only, match, path = kitty_split(action)
-                self.assertEqual((command, save_only), ("save_as_session", "--save-only"))
-                self.assertEqual(path, f"{recipes_dir}/{name}.kitty-session")
-                option, _, expression = match.partition("=")
-                self.assertEqual(option, "--match")
-                pattern = re.compile(session_pattern(expression))
-                # Window.matches: `pat.search(created_in_session_name)`.
-                self.assertIsNotNone(pattern.search(name))
-                for other in ("", f"{name}x", f"x{name}", f"{name}\n", name.replace(".", "X")):
-                    if other != name:
-                        self.assertIsNone(pattern.search(other), other)
+                self.assertEqual(kitty_split(action), ["kitten", KITTEN_PATH, SAVE_RECIPE, name, str(recipes_dir)])
 
 
 class OSWindowTest(unittest.TestCase):

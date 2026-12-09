@@ -18,7 +18,7 @@ from kitty_workspaces.adapter import KittyWorkspaces
 from kitty_workspaces.change_tracker import BURST_S, ChangeTracker
 from kitty_workspaces.dock_focus import KittyInternalsChanged
 from kitty_workspaces.domain import OpenWorkspaces
-from kitty_workspaces.fakes import FakeTabBar, FakeWorkspaces, boss_with_dock, snapshot
+from kitty_workspaces.fakes import FakeRecipes, FakeTabBar, FakeWorkspaces, boss_with_dock, snapshot
 from kitty_workspaces.kitten_command import LAST
 from kitty_workspaces.kitty_objects import KittyObjectReader, focused_workspace
 from kitty_workspaces.ls_reader import LsReader
@@ -175,7 +175,7 @@ class TrackerRecencyTest(unittest.TestCase):
 def last_from(workspaces: FakeWorkspaces) -> list[tuple[object, ...]]:
     """What `last` asks of kitty, run as the Workspace kitten runs it."""
     tab_bar = FakeTabBar({1: None}, [1], active=1, last_switched=None)
-    kitten_app.run([LAST], workspaces, boss_with_dock(7), lambda: Path("/unused"), tab_bar)
+    kitten_app.run([LAST], workspaces, boss_with_dock(7), FakeRecipes({}, home=Path("/unused")), tab_bar)
     return workspaces.calls
 
 

@@ -1,8 +1,10 @@
 //! `kitty-picker [--trace=<ns>] <row-file>`: the Picker in a kitty overlay the launcher has already sized and placed.
 //!
 //! Reads the row file, then draws the `picker` library's lines on every key until a row is run (the reply goes to
-//! kitty as a user var, `picker::protocol::Reply::osc`) or the Picker is closed (Esc, focus loss: no reply). A row
-//! file it cannot use is answered with an error reply, which the launcher shows in kitty's error window.
+//! kitty as a user var, `picker::protocol::Reply::osc`) or the Picker is closed (Esc, focus loss: no reply). Each
+//! row deleted on the way (`ctrl+d` twice, when the row file says its Picker source deletes) is sent as a delete
+//! reply at once, the Picker staying open until no row is left. A row file it cannot use is answered with an error
+//! reply, which the launcher shows in kitty's error window.
 //!
 //! The kitty keyboard protocol's disambiguate mode is required: without it Ctrl+j is the same byte as Enter. The
 //! mouse is reported as presses and releases in SGR form, motion left out: a click runs its row on the release, so
@@ -123,8 +125,7 @@ fn reply_error(message: &str) -> ExitCode {
 }
 
 fn send(reply: &Reply) -> ExitCode {
-  let mut stdout = io::stdout().lock();
-  match stdout.write_all(reply.osc().as_bytes()).and_then(|()| stdout.flush()) {
+  match write_reply(&mut io::stdout().lock(), reply) {
     Ok(()) => ExitCode::SUCCESS,
     Err(error) => {
       eprintln!("kitty-picker: cannot reply: {error}");
@@ -133,7 +134,13 @@ fn send(reply: &Reply) -> ExitCode {
   }
 }
 
-/// Show the Picker until it is closed; the reply to send, if a row was run. The terminal is restored first.
+fn write_reply(out: &mut impl Write, reply: &Reply) -> io::Result<()> {
+  out.write_all(reply.osc().as_bytes())?;
+  out.flush()
+}
+
+/// Show the Picker until it is closed, sending a delete reply for each row deleted; the reply to send, if a row was
+/// run. The terminal is restored first.
 fn run(row_file: RowFile, tracer: &mut Tracer) -> io::Result<Option<Reply>> {
   let _terminal = Terminal::enter()?;
   let (width, height) = terminal::size()?;
@@ -143,7 +150,7 @@ fn run(row_file: RowFile, tracer: &mut Tracer) -> io::Result<Option<Reply>> {
     width,
     height,
   };
-  let mut state = State::new(row_file.rows, screen.rows());
+  let mut state = State::new(row_file.rows, screen.rows()).deleting(row_file.deletes);
   let mut out = io::stdout().lock();
   screen.draw(&mut out, &state, true)?;
   tracer.stamp(Recorder::first_frame);
@@ -174,6 +181,14 @@ fn run(row_file: RowFile, tracer: &mut Tracer) -> io::Result<Option<Reply>> {
       }
       Outcome::Run(row) => return Ok(Some(Reply::Run { row })),
       Outcome::Close => return Ok(None),
+      Outcome::Delete { row, close } => {
+        write_reply(&mut out, &Reply::Delete { row })?;
+        if close {
+          return Ok(None);
+        }
+        screen.draw(&mut out, &state, false)?;
+        tracer.stamp(Recorder::frame);
+      }
       Outcome::Nothing => {}
     }
   }
@@ -248,6 +263,7 @@ fn key(event: KeyEvent) -> Option<Key> {
     (KeyCode::Down, false, false) | (KeyCode::Char('j' | 'n'), true, false) => Some(Key::Down),
     (KeyCode::PageUp, false, false) => Some(Key::PageUp),
     (KeyCode::PageDown, false, false) => Some(Key::PageDown),
+    (KeyCode::Char('d'), true, false) => Some(Key::Delete),
     (KeyCode::Char(character), false, false) => Some(Key::Char(character)),
     _ => None,
   }
@@ -405,6 +421,12 @@ mod tests {
   fn control_j_moves_down_and_enter_runs() {
     assert_eq!(press(KeyCode::Char('j'), KeyModifiers::CONTROL), Some(Key::Down));
     assert_eq!(press(KeyCode::Enter, KeyModifiers::NONE), Some(Key::Enter));
+  }
+
+  #[test]
+  fn control_d_deletes() {
+    assert_eq!(press(KeyCode::Char('d'), KeyModifiers::CONTROL), Some(Key::Delete));
+    assert_eq!(press(KeyCode::Char('d'), KeyModifiers::NONE), Some(Key::Char('d')));
   }
 
   #[test]

@@ -59,6 +59,12 @@ class RowReceiverTest(unittest.TestCase):
     def test_drain_without_messages_does_not_block(self) -> None:
         self.assertIsNone(self.receiver.drain())
 
+    def test_the_largest_row_message_arrives_whole(self) -> None:
+        # Under the unix datagram limit (net.core.wmem_default): a larger one would fail to send, never arrive.
+        message = bytes(range(256)) * (MAX_MESSAGE_BYTES // 256) + b"x" * (MAX_MESSAGE_BYTES % 256)
+        send_rows(UID, self.kitty_pid, message)
+        self.assertEqual(self.receiver.drain(), message)
+
     def test_a_datagram_longer_than_any_row_message_is_refused(self) -> None:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
             sender.sendto(b"\x01\x00" + b"\0" * MAX_MESSAGE_BYTES, nudge_address(UID, self.kitty_pid))

@@ -31,6 +31,7 @@ from kitty_workspaces.row_codec import VERSION
 from kitty_workspaces.sidebar_push import ROW_MAX_WAIT_S
 from kitty_workspaces.snapshot_pass import BUDGET_S
 from live_support import ALPHA, BETA, GAMMA, WATCHER, WorkspaceKitty
+from repo_fixtures import new_repo
 from test_live_sidebar import LiveSidebarTestCase, rows
 
 _READ_LOGGER: Final = '''\
@@ -80,7 +81,7 @@ import time
 sys.path.insert(0, {scripts!r})
 from kitty_workspaces.kitty_objects import KittyObjectReader
 from kitty_workspaces.ls_reader import LsReader
-from kitty_workspaces.sidebar_push import RowPasses, SidebarRows
+from kitty_workspaces.sidebar_push import RowPasses, this_kittys_rows
 from kitty_workspaces.transports import BossTransport
 
 
@@ -91,10 +92,11 @@ def main(args):
 def handle_result(args, answer, target_window_id, boss):
     out, runs = args[1], int(args[2])
     reader = KittyObjectReader(boss)
-    rows = SidebarRows(os.getuid(), os.getpid())
+    rows = this_kittys_rows(boss)
     passes = RowPasses(reader, lambda: LsReader(BossTransport(boss)), rows, lambda _delay, _fire: None)
     samples = []
     for _ in range(runs):
+        rows.sidebar_listening()  # every step sends, as when the rows changed
         start = time.perf_counter_ns()
         passes.run_pass()
         samples.append(time.perf_counter_ns() - start)
@@ -294,6 +296,9 @@ class RowStepCostTest(PushTestCase):
         return cast("int", measured["windows"]), cast("list[int]", measured["samples"])
 
     def test_the_row_step_stays_within_the_pass_budget(self) -> None:
+        new_repo(
+            self.kitty.config_dir
+        )  # every Workspace's windows sit in it: each row step resolves its Workspace repo
         names = [f"w{n}" for n in range(8)]
         for name in names:
             self.kitty.add_recipe(name, 5)

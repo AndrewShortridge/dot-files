@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # conf-preview - emit a colorized rendering of a kitty session .conf file
 # to stdout. Used as the fzf preview command for session/.conf rows in
-# session-picker.sh, project-loader.sh, and ksession-save-prompt.sh.
+# ksession-save-prompt.sh.
 #
 # Usage: conf-preview.sh <path-to-.conf>
 #

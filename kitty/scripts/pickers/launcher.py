@@ -9,9 +9,13 @@ On each open it:
   area, sized once for the whole open (palette_size), shown at once, in the
   Picker's look (theme.LAUNCH_COLOURS), the binary
   started without forking kitty (kitty_float.spawn, docs/adr/0003);
-- on the reply (a user var, protocol.parse_reply), closes the overlay; once kitty
-  has removed it, the source runs the row against the Target window, and the
-  run is recorded in the usage store;
+- on a run reply (a user var, protocol.parse_reply), closes the overlay; once
+  kitty has removed it, the source runs the row against the Target window, and
+  the run is recorded in the usage store;
+- on each delete reply (`ctrl+d` twice, only for a source.DeletingSource,
+  which the row file says), has the source delete the row on a later tick of
+  kitty's main loop while the Picker stays open, then forgets the row's use in
+  the usage store;
 - deletes the row file when the overlay closes, whatever closed it.
 
 One Picker floats per tab, and nothing is built for an open the float host
@@ -32,8 +36,9 @@ rows once without opening it, as kitty starts (scripts/picker_warmup_watcher.py)
 Every failure shows in kitty's error window with its cause: a missing binary
 (with the command that installs it), a row file that cannot be written, a
 reply from another protocol version, a vanished Target window, a row that
-cannot run (source.RunFailed, its message alone), a run that cannot be
-recorded. Nothing falls back to kitty's built-in palette.
+cannot run or be deleted (source.RunFailed, source.DeleteFailed, their
+message alone), a run that cannot be recorded or a delete whose use cannot be
+forgotten. Nothing falls back to kitty's built-in palette.
 """
 
 from __future__ import annotations
@@ -54,10 +59,31 @@ from kitty_float.protocol import BoxSize
 from kitty_float.runner import RunAfterClose, require_combine
 from kitty_float.spawn import load_no_fork
 
-from pickers import commands, frecency, tabs, windows, workspaces
+from pickers import commands, frecency, session_load, sessions, tabs, windows, workspaces
 from pickers.files import write_new
-from pickers.protocol import CHROME_LINES, REPLY_VAR, Failed, ProtocolError, RowFile, Trace, encode, parse_reply
-from pickers.source import RELIED_ON_BY, Opening, PickerBoss, PickerSource, RunFailed, kitty_cache_dir
+from pickers.protocol import (
+    CHROME_LINES,
+    REPLY_VAR,
+    Delete,
+    Failed,
+    ProtocolError,
+    RowFile,
+    Run,
+    Trace,
+    encode,
+    parse_reply,
+)
+from pickers.source import (
+    RELIED_ON_BY,
+    DeleteFailed,
+    DeletingSource,
+    Opening,
+    PickerBoss,
+    PickerSource,
+    RunFailed,
+    failure_title,
+    kitty_cache_dir,
+)
 from pickers.theme import LAUNCH_COLOURS
 
 BINARY: Final = Path.home() / ".local" / "bin" / "kitty-picker"
@@ -76,6 +102,8 @@ class Registered:
     placeholder: str
     """The muted hint on the input line while the query is empty."""
     make: SourceFactory
+    usage: str | None = None
+    """The name of the source whose usage store this one shares, for rows run either way; None for its own."""
 
 
 SOURCES: Final[Mapping[str, Registered]] = {
@@ -83,12 +111,15 @@ SOURCES: Final[Mapping[str, Registered]] = {
     "workspaces": Registered(workspaces.TITLE, workspaces.PLACEHOLDER, workspaces.source),
     "windows": Registered(windows.TITLE, windows.PLACEHOLDER, windows.source),
     "tabs": Registered(tabs.TITLE, tabs.PLACEHOLDER, tabs.source),
+    "sessions": Registered(sessions.TITLE, sessions.PLACEHOLDER, sessions.source),
+    "load-session": Registered(session_load.TITLE, session_load.PLACEHOLDER, session_load.source, usage="sessions"),
 }
 """The Picker sources by the name the kitten is given."""
 KIND_PREFIX: Final = "picker "
 """Before a Picker source's name, the name of its Picker's float Kind."""
 USAGE_DIR: Final = "picker-usage"
-"""The directory in kitty's cache dir holding each Picker source's usage store, `<source name>.json`."""
+"""The directory in kitty's cache dir holding each Picker source's usage store, `<source name>.json` (the name of the
+source it shares with, if any: Registered.usage)."""
 ROW_FILE_PREFIX: Final = "kitty-picker-"
 TRACE_LOG: Final = "kitty-picker.trace"
 """The trace log in $XDG_RUNTIME_DIR: one line per traced open (named outside ROW_FILE_PREFIX's files)."""
@@ -145,7 +176,12 @@ def open_in_kitty(
         return
     require_combine(boss, RELIED_ON_BY)
     name = args[0]
-    open_picker(boss, target_window_id, name, SOURCES[name], _world(name, started))
+    open_picker(boss, target_window_id, name, SOURCES[name], _world(usage_name(name), started))
+
+
+def usage_name(name: str) -> str:
+    """The name of the usage store the Picker source `name` keeps its runs in: its own, or the one it shares."""
+    return SOURCES[name].usage or name
 
 
 def warm_up() -> None:
@@ -158,10 +194,11 @@ def warm_up() -> None:
     encode(RowFile(commands.TITLE, commands.palette(_ranks(world)).rows(), commands.PLACEHOLDER))
 
 
-def _world(name: str, started: int | None) -> World:
-    """The World of an open of the Picker source `name` in the running kitty, traced from `started` if given."""
+def _world(usage: str, started: int | None) -> World:
+    """The World of an open of a Picker source in the running kitty, keeping runs in the usage store of the source
+    named `usage`, traced from `started` if given."""
     internals = load_internals()
-    usage_path = usage_store(kitty_cache_dir(), name)
+    usage_path = usage_store(kitty_cache_dir(), usage)
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
     trace = None
     if started is not None and runtime_dir:
@@ -178,7 +215,7 @@ def _ranks(world: World) -> Mapping[str, int]:
 def open_picker(boss: PickerBoss, target_window_id: int, name: str, registered: Registered, world: World) -> None:
     """Open the Picker of the source `registered` as `name` over window `target_window_id`; failures show in kitty's
     error window. Raises KittyInternalsMissing when kitty lacks something the source or the float relies on."""
-    error_title = f"{registered.title} failed"
+    error_title = failure_title(registered.title)
     kind = Kind(KIND_PREFIX + name, _Reopening(boss, name, registered, world).reopen)
     claimed = claim(boss, target_window_id, kind, error_title)
     if claimed is None:  # the tab floated something, which closes instead, or this Picker's key was pressed again
@@ -191,7 +228,14 @@ def open_picker(boss: PickerBoss, target_window_id: int, name: str, registered: 
     trace = None if world.trace is None else Trace(world.trace.started, world.trace.clock(), str(world.trace.log))
     try:
         row_file = write_row_file(
-            world.runtime_dir, RowFile(registered.title, rows, registered.placeholder, trace=trace)
+            world.runtime_dir,
+            RowFile(
+                registered.title,
+                rows,
+                registered.placeholder,
+                trace=trace,
+                deletes=isinstance(source, DeletingSource),
+            ),
         )
     except OSError as error:
         boss.show_error(error_title, f"Cannot write the row file for kitty-picker: {error}")
@@ -251,7 +295,7 @@ def write_row_file(runtime_dir: str | None, row_file: RowFile) -> Path:
 
 @dataclass(frozen=True, slots=True)
 class _Session:
-    """One open Picker: hears its reply, which `after` acts on once the overlay has closed."""
+    """One open Picker: hears its replies; `after` acts on a run or a failure once the overlay has closed."""
 
     _boss: PickerBoss
     _source: PickerSource
@@ -261,7 +305,8 @@ class _Session:
     _world: World
 
     def on_user_var(self, overlay: KittyWindow, key: str, value: str | None) -> None:
-        """The binary's reply: close the overlay, then run the row or show the failure. Only its first reply counts."""
+        """The binary's reply: delete a row while the Picker stays open; or close the overlay, then run the row or show
+        the failure, of which only the first counts."""
         if key != REPLY_VAR or value is None:
             return
         try:
@@ -269,12 +314,15 @@ class _Session:
         except ProtocolError as error:
             self._after.fail(overlay, str(error))
             return
-        if isinstance(reply, Failed):
-            self._after.fail(overlay, reply.message)
-        elif reply.row >= self._row_count:
-            self._after.fail(overlay, f"kitty-picker picked row {reply.row}, but there are {self._row_count} rows")
-        else:
-            self._after.run(overlay, "the row", partial(self._run, reply.row))
+        match reply:
+            case Failed(message=message):
+                self._after.fail(overlay, message)
+            case Run(row=row) | Delete(row=row) if row >= self._row_count:
+                self._after.fail(overlay, f"kitty-picker picked row {row}, but there are {self._row_count} rows")
+            case Delete(row=row):
+                self._ask_to_delete(overlay, row)
+            case Run(row=row):
+                self._after.run(overlay, "the row", partial(self._run, row))
 
     def on_close(self, overlay: KittyWindow) -> None:
         """kitty is closing the overlay: delete the row file, then act on the reply once kitty is done."""
@@ -284,6 +332,25 @@ class _Session:
             self._after.later(partial(self._after.show, f"Cannot delete the row file {self._row_file}: {error}"))
         self._after.on_close(overlay)
 
+    def _ask_to_delete(self, overlay: KittyWindow, row: int) -> None:
+        """Delete `row` on a later tick, out of kitty's parsing of the binary's output; a source that deletes nothing
+        fails, closing the overlay."""
+        source = self._source
+        if not isinstance(source, DeletingSource):
+            self._after.fail(overlay, f"kitty-picker asked to delete row {row}, but this Picker deletes no rows")
+            return
+        self._after.soon(partial(self._delete, source, row))
+
+    def _delete(self, source: DeletingSource, row: int) -> None:
+        """Delete the row, then forget its use; a row that cannot be deleted says why, and a use that cannot be
+        forgotten says so."""
+        try:
+            source.delete(self._boss, row)
+        except DeleteFailed as failure:
+            self._after.show(str(failure))
+            return
+        self._update_use(row, frecency.forget, "was deleted, but its use cannot be forgotten")
+
     def _run(self, row: int, target: KittyWindow) -> None:
         """Run the row, then record the run; a row that cannot run says why, and a run that cannot be recorded has
         still run, and says so."""
@@ -292,11 +359,16 @@ class _Session:
         except RunFailed as failure:
             self._after.show(str(failure))
             return
+        self._update_use(row, partial(frecency.record, now=self._world.clock()), "ran, but its use cannot be recorded")
+
+    def _update_use(self, row: int, update: Callable[[Path, str], None], failed: str) -> None:
+        """`update` the row's use in the usage store (nothing for a row of no usage key); a store that cannot be
+        updated shows `` `key` <failed> in <path> ``."""
         usage_key = self._source.usage_key(row)
         if usage_key is None:
             return
         path = self._world.usage_path
         try:
-            frecency.record(path, usage_key, self._world.clock())
+            update(path, usage_key)
         except OSError as error:
-            self._after.show(f"`{usage_key}` ran, but its use cannot be recorded in {path}: {error}")
+            self._after.show(f"`{usage_key}` {failed} in {path}: {error}")

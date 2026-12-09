@@ -18,9 +18,22 @@ from kitty_float.host import FLOAT_MARK, GAVE_WAY_MARK, KittyWindow
 from kitty_float.protocol import BoxSize
 from kitty_float.runner import open_running
 from kitty_workspaces.fakes import FakeWorkspaces, snapshot
-from picker_fakes import HOME, NOW, FakeKittyWindow, FakeTabManager, TabsBoss, WindowsBoss, kitty_tab
+from picker_fakes import (
+    HOME,
+    NOW,
+    FakeKittyWindow,
+    FakeLoadingTabs,
+    FakeTabManager,
+    LoadingBoss,
+    SessionsBoss,
+    TabsBoss,
+    WindowsBoss,
+    fake_loader,
+    kitty_tab,
+    places_under,
+)
 from pickers.commands import CHORD_SPEC, Command, Commands, load_chord_spec
-from pickers.frecency import Use, load
+from pickers.frecency import Use, load, save
 from pickers.launcher import (
     INSTALL,
     ROW_FILE_PREFIX,
@@ -30,9 +43,15 @@ from pickers.launcher import (
     World,
     open_picker,
     palette_size,
+    usage_name,
     usage_store,
 )
 from pickers.protocol import REPLY_VAR, VERSION, RowFile, Trace, encode
+from pickers.session_load import PLACEHOLDER as LOAD_PLACEHOLDER
+from pickers.session_load import TITLE as LOAD_TITLE
+from pickers.sessions import PLACEHOLDER as SESSIONS_PLACEHOLDER
+from pickers.sessions import TITLE as SESSIONS_TITLE
+from pickers.sessions import SessionPicker
 from pickers.source import Opening, PickerSource
 from pickers.tabs import TabPicker
 from pickers.theme import LAUNCH_COLOURS
@@ -48,6 +67,11 @@ GO_TO_WORKSPACE = "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py wo
 def run_reply(row: int) -> str:
     """The binary's reply that runs row `row`."""
     return f'{{"version":{VERSION},"run":{row}}}'
+
+
+def delete_reply(row: int) -> str:
+    """The binary's reply that deletes row `row`."""
+    return f'{{"version":{VERSION},"delete":{row}}}'
 
 
 COMMANDS = (
@@ -94,7 +118,7 @@ class Launch:
 
     def open_source(self, name: str, make: Callable[[Opening], PickerSource], target_window_id: int = PANE_ID) -> Path:
         """The Picker `name` over the source `make` makes, as its key opens it; its usage store."""
-        usage = usage_store(self.runtime_dir / "cache", name)
+        usage = usage_store(self.runtime_dir / "cache", usage_name(name))
         registered = dataclasses.replace(SOURCES[name], make=make)
         open_picker(self.boss, target_window_id, name, registered, dataclasses.replace(self.world, usage_path=usage))
         return usage
@@ -556,6 +580,169 @@ class TabPickerTest(unittest.TestCase):
         self.launch.reply(run_reply(1))
         self.assertEqual(self.focusing.log, [("focus", OTHER_PANE_ID, True)])
         self.assertEqual(self.launch.boss.errors, [])
+
+
+class _SessionPickerCase(unittest.TestCase):
+    """The Session picker through the launcher over the pane's OS window (rows: zsh, the ksession Session saved, the
+    project folder tool), its Session and folder on disk."""
+
+    def setUp(self) -> None:
+        self.launch = Launch(self)
+        home = self.launch.runtime_dir / "home"
+        (home / "sessions").mkdir(parents=True)
+        (home / "sessions" / "saved.conf").write_text("new_tab\n", encoding="utf-8")
+        (home / "projects" / "tool").mkdir(parents=True)
+        self.places = places_under(home, (home / "projects",))
+        tab = kitty_tab(FakeKittyWindow(PANE_ID, "", 1.0, "zsh"), title="zsh", active=PANE_ID)
+        self.kitty = SessionsBoss(self.launch.boss.window_id_map, tab_managers=[FakeTabManager([tab], tab, 1)])
+        """kitty's Boss as the Session picker lists, focuses, launches and deletes through it."""
+        self.usage = self.launch.open_source("sessions", self.session_picker)
+
+    def session_picker(self, opening: Opening) -> SessionPicker:
+        return SessionPicker(self.kitty, opening.target_window_id, self.places, opening.ranks)
+
+
+class SessionPickerTest(_SessionPickerCase):
+    def test_a_run_is_recorded_under_its_key_and_the_next_open_lists_it_first(self) -> None:
+        self.launch.reply(run_reply(2))
+        tool = self.places.home / "projects" / "tool"
+        launch = ("launch", "--type=os-window", "--os-window-class=kitty-project-tool", f"--cwd={tool}")
+        self.assertEqual(self.kitty.log, [("remote", *launch)])
+        self.assertEqual(load(self.usage), {"tool": Use(1, NOW)})
+        self.launch.open_source("sessions", self.session_picker)
+        rows = self.session_picker(Opening(self.launch.boss, PANE_ID, {"tool": 1})).rows()
+        self.assertEqual([row.title for row in rows], ["tool", "zsh", "saved"])
+        expected = RowFile(SESSIONS_TITLE, rows, SESSIONS_PLACEHOLDER, deletes=True)
+        self.assertEqual(self.launch.row_file(), encode(expected))
+        self.assertEqual(self.launch.boss.errors, [])
+
+    def test_a_missing_ksession_binary_shows_in_kittys_error_window_and_nothing_is_recorded(self) -> None:
+        self.launch.reply(run_reply(1))
+        ((title, message),) = self.launch.boss.errors
+        self.assertEqual(title, "Session picker failed")
+        self.assertIn(f"the ksession binary {self.places.ksession} is missing", message)
+        self.assertFalse(self.usage.exists(), "nothing recorded")
+
+
+class DeleteTest(_SessionPickerCase):
+    """`ctrl+d` twice in the Session picker."""
+
+    SAVED, TOOL = 1, 2
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.overlay = self.launch.overlay()
+        self.rm_saved = ("background", str(self.places.ksession), "rm", "saved")
+        """How the fake kitty logs deleting the Session saved."""
+
+    def install_ksession(self) -> None:
+        self.places.ksession.write_text("#!/bin/sh\n")
+        self.places.ksession.chmod(stat.S_IRWXU)
+
+    def delete(self, row: int) -> None:
+        """The binary sends a delete reply and stays open; kitty then runs what was left for later."""
+        self.overlay.set_user_var(REPLY_VAR, delete_reply(row))
+        self.launch.kitty.tick()
+
+    def test_a_delete_reply_deletes_the_row_on_a_later_tick_and_leaves_the_picker_open(self) -> None:
+        self.install_ksession()
+        self.overlay.set_user_var(REPLY_VAR, delete_reply(self.SAVED))
+        self.assertEqual(self.kitty.log, [], "not while kitty parses the reply")
+        self.launch.kitty.tick()
+        self.assertEqual(self.kitty.log, [self.rm_saved])
+        self.assertEqual((self.launch.boss.closing, self.launch.boss.errors), ([], []))
+        self.assertNotEqual(self.launch.row_files(), [], "the row file stays while the Picker is open")
+
+    def test_deletes_then_a_run_runs_that_row(self) -> None:
+        self.install_ksession()
+        self.delete(self.SAVED)
+        self.launch.reply(run_reply(self.TOOL))
+        tool = self.places.home / "projects" / "tool"
+        launch = ("launch", "--type=os-window", "--os-window-class=kitty-project-tool", f"--cwd={tool}")
+        self.assertEqual(self.kitty.log, [self.rm_saved, ("remote", *launch)])
+        self.assertEqual(self.launch.boss.closing, [self.overlay])
+        self.assertEqual(self.launch.boss.errors, [])
+
+    def test_the_deleted_rows_use_is_forgotten_and_the_rest_kept(self) -> None:
+        self.install_ksession()
+        save(self.usage, {"saved": Use(2, NOW), "tool": Use(1, NOW)})
+        self.delete(self.SAVED)
+        self.assertEqual(load(self.usage), {"tool": Use(1, NOW)})
+
+    def test_a_delete_that_fails_shows_why_in_kittys_error_window_and_the_picker_stays_open(self) -> None:
+        save(self.usage, {"saved": Use(2, NOW)})
+        self.delete(self.SAVED)
+        ((title, message),) = self.launch.boss.errors
+        self.assertEqual(title, "Session picker failed")
+        self.assertIn(f"the ksession binary {self.places.ksession} is missing", message)
+        self.assertEqual((self.kitty.log, self.launch.boss.closing), ([], []))
+        self.assertEqual(load(self.usage), {"saved": Use(2, NOW)}, "its use is kept")
+
+    def test_a_delete_out_of_range_closes_the_picker_and_says_so(self) -> None:
+        self.install_ksession()
+        self.launch.reply(delete_reply(3))
+        self.assertEqual(self.launch.boss.closing, [self.overlay])
+        ((_, message),) = self.launch.boss.errors
+        self.assertIn("row 3", message)
+        self.assertEqual(self.kitty.log, [])
+
+
+class PaletteDeleteTest(unittest.TestCase):
+    """The Command palette, whose source deletes no rows."""
+
+    def setUp(self) -> None:
+        self.launch = Launch(self)
+        self.launch.open()
+
+    def test_its_row_file_says_it_deletes_nothing(self) -> None:
+        self.assertIn('"deletes":false', self.launch.row_file())
+
+    def test_a_delete_reply_fails_and_closes_it(self) -> None:
+        overlay = self.launch.overlay()
+        self.launch.reply(delete_reply(0))
+        message = "kitty-picker asked to delete row 0, but this Picker deletes no rows"
+        self.assertEqual(self.launch.boss.errors, [("Command palette failed", message)])
+        self.assertEqual(self.launch.boss.closing, [overlay])
+        self.assertEqual(self.launch.boss.ran, [])
+
+
+class LoadSessionTest(unittest.TestCase):
+    """The Session picker's load mode through the launcher, over the pane, the one window of its OS window's one tab,
+    beside the ksession Session `saved` of two tabs on disk."""
+
+    def setUp(self) -> None:
+        self.launch = Launch(self)
+        home = self.launch.runtime_dir / "home"
+        (home / "sessions").mkdir(parents=True)
+        self.saved = home / "sessions" / "saved.conf"
+        self.saved.write_text("new_tab edit\nnew_tab run\n", encoding="utf-8")
+        self.places = places_under(home)
+        tab = kitty_tab(FakeKittyWindow(PANE_ID, "", 1.0, "zsh"), title="zsh", active=PANE_ID, tab_id=1)
+        self.tabs = FakeLoadingTabs([tab], tab, os_window_id=1)
+        self.kitty = LoadingBoss(self.launch.boss.window_id_map, tab_managers=[self.tabs])
+        """kitty's Boss as load mode lists and loads through it."""
+        self.usage = self.launch.open_source("load-session", self.loader)
+
+    def loader(self, opening: Opening) -> SessionPicker:
+        load = fake_loader(self.kitty, self.tabs, self.launch.kitty.ticks.later).load
+        return SessionPicker(self.kitty, opening.target_window_id, self.places, opening.ranks, load)
+
+    def test_the_title_names_the_mode_rows_delete_as_in_s_and_a_load_adds_the_tabs_and_is_recorded_with_s(self) -> None:
+        rows = self.loader(Opening(self.launch.boss, PANE_ID, {})).rows()
+        self.assertEqual(self.launch.row_file(), encode(RowFile(LOAD_TITLE, rows, LOAD_PLACEHOLDER, deletes=True)))
+        self.launch.reply(run_reply(1))
+        self.assertEqual([tab.title for tab in self.tabs], ["zsh", "edit", "run"])
+        self.assertEqual(self.usage, usage_store(self.launch.runtime_dir / "cache", "sessions"), "where `s` ranks it")
+        self.assertEqual(load(self.usage), {"saved": Use(1, NOW)})
+        self.assertEqual(self.launch.boss.errors, [])
+
+    def test_a_session_that_fails_to_load_shows_in_kittys_error_window_and_nothing_is_recorded(self) -> None:
+        self.saved.write_text("bogus\n", encoding="utf-8")
+        self.launch.reply(run_reply(1))
+        message = "cannot load ~/sessions/saved.conf: Unknown command in session file: bogus"
+        self.assertEqual(self.launch.boss.errors, [("Load session failed", message)])
+        self.assertEqual([tab.title for tab in self.tabs], ["zsh"])
+        self.assertFalse(self.usage.exists(), "nothing recorded")
 
 
 class GoToTest(unittest.TestCase):

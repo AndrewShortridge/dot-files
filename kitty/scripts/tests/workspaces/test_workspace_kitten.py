@@ -22,6 +22,7 @@ from kitty_workspaces import kitten_app
 from kitty_workspaces.dock_focus import KittyInternalsChanged
 from kitty_workspaces.fakes import (
     FakeBoss,
+    FakeRecipes,
     FakeTabBar,
     FakeWorkspaces,
     boss_with_dock,
@@ -42,7 +43,10 @@ from kitty_workspaces.kitten_command import (
     SIDEBAR_RELEASE,
     SIDEBAR_TOGGLE,
 )
-from kitty_workspaces.save import NoActiveWorkspace
+from kitty_workspaces.resumable_programs import ResumableRules
+from kitty_workspaces.save import NoActiveWorkspace, WorkspaceNotOpen
+from kitty_workspaces.snapshot_fakes import FakeTabManager, kitty_boss, kitty_tab
+from kitty_workspaces.snapshot_writer import RECIPE_HEADER, TabCapture, WindowCapture
 
 SIDEBAR_ID = 7
 OTHER_SIDEBAR_ID = 9
@@ -51,11 +55,43 @@ KITTEN = Path(KITTEN_PATH)
 
 
 def run(
-    subcommand: Sequence[str], workspaces: FakeWorkspaces, boss: FakeBoss, tab_bar: FakeTabBar | None = None
+    subcommand: Sequence[str],
+    workspaces: FakeWorkspaces,
+    boss: FakeBoss,
+    tab_bar: FakeTabBar | None = None,
+    recipes: FakeRecipes | None = None,
 ) -> None:
     """The kitten's `run`, in a kitty whose Workspace recipes live in RECIPES_DIR; `tab_bar` defaults to sh, a, b, c on b."""
     tabs = tab_bar or FakeTabBar({1: None, 2: "a", 3: "b", 4: "c"}, [1, 2, 3, 4], active=3, last_switched="b")
-    kitten_app.run(subcommand, workspaces, boss, lambda: RECIPES_DIR, tabs)
+    kitten_app.run(subcommand, workspaces, boss, recipes or FakeRecipes({}, home=RECIPES_DIR), tabs)
+
+
+EDITORS = ResumableRules(editors=frozenset({"nvim"}))
+
+
+def editing_tab(lasting_tab_id: str, os_window: int) -> TabCapture:
+    """A Workspace tab as a pass captures it: `nvim kitty.conf` beside `sleep 600`, with its Lasting tab id and group."""
+    return TabCapture(
+        title="edit",
+        layout="tall",
+        enabled_layouts=("tall",),
+        layout_state="{}",
+        windows=(
+            WindowCapture(1, "/proj", ("nvim", "kitty.conf")),
+            WindowCapture(2, "/proj/sub", ("sleep", "600")),
+        ),
+        active_window=0,
+        last_focused_at=1.0,
+        lasting_tab_id=lasting_tab_id,
+        os_window=os_window,
+    )
+
+
+def recipes_on_b() -> FakeRecipes:
+    """kitty on Workspace b, whose one tab runs nvim and sleep, of the open a and b; nvim is a Resumable program."""
+    return FakeRecipes(
+        {"a": (editing_tab("1a", 0),), "b": (editing_tab("2b", 1),)}, active="b", home=RECIPES_DIR, resumable=EDITORS
+    )
 
 
 def workspaces_on_b(*, sidebar: int | None = None, elsewhere: int | None = None) -> FakeWorkspaces:
@@ -70,12 +106,15 @@ def workspaces_on_b(*, sidebar: int | None = None, elsewhere: int | None = None)
 
 @dataclass
 class KittenBoss(FakeBoss):
-    """kitty's Boss as the kitten sees it: in-process remote control over `tree`, and its error window."""
+    """kitty's Boss as the kitten sees it: in-process remote control over `tree`, its error window, and the tab
+    managers of its OS windows the kitty object reader reads."""
 
     tree: list[OSWindow] = field(default_factory=list[OSWindow])
     errors: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     commands: list[tuple[str, ...]] = field(default_factory=list[tuple[str, ...]])
     """The remote-control commands run, `ls` aside."""
+    os_window_map: dict[int, FakeTabManager] = field(default_factory=dict[int, FakeTabManager])
+    active_tab_manager: FakeTabManager | None = None
 
     def call_remote_control(self, self_window: None, args: tuple[str, ...]) -> object:
         if args == ("ls",):
@@ -116,7 +155,14 @@ def kitten_boss() -> KittenBoss:
     boss.window_id_map[SIDEBAR_ID].tab.windows.docks.clear()
     workspace_tab = tab(1, window(1, "a", active=True), active=True, docks=(sidebar_window(SIDEBAR_ID),))
     tree = [os_window(1, workspace_tab, focused=True)]
-    return KittenBoss(boss.window_id_map, boss.active_window, tree=tree)
+    objects = kitty_boss([kitty_tab(1, "a", 1)])
+    return KittenBoss(
+        boss.window_id_map,
+        boss.active_window,
+        tree=tree,
+        os_window_map=objects.os_window_map,
+        active_tab_manager=objects.active_tab_manager,
+    )
 
 
 class KittyProtocolTest(unittest.TestCase):
@@ -162,16 +208,41 @@ class RunTest(unittest.TestCase):
         run([SIDEBAR_RELEASE], workspaces, boss)
         self.assertFalse(dock_group(boss, SIDEBAR_ID).dock.focusable)
 
-    def test_save_recipe_saves_the_active_workspace_in_kittys_recipes_dir(self) -> None:
-        workspaces = workspaces_on_b()
-        run([SAVE_RECIPE], workspaces, boss_with_dock(SIDEBAR_ID))
-        self.assertEqual(workspaces.calls, [("save_recipe", "b", RECIPES_DIR)])
+    def test_save_recipe_writes_the_active_workspace_through_the_snapshot_writer_in_recipe_mode(self) -> None:
+        workspaces, recipes = workspaces_on_b(), recipes_on_b()
+        run([SAVE_RECIPE], workspaces, boss_with_dock(SIDEBAR_ID), recipes=recipes)
+        ((path, text),) = recipes.written.items()
+        self.assertEqual(path, RECIPES_DIR / "b.kitty-session")
+        launches = [line for line in text.splitlines() if line.startswith("launch ")]
+        self.assertEqual(len(launches), 2)
+        # nvim starts again on its file; sleep comes back as a shell in its directory.
+        self.assertTrue(launches[0].endswith("--cwd=/proj -- nvim kitty.conf"), launches[0])
+        self.assertTrue(launches[1].endswith("--cwd=/proj/sub"), launches[1])
+        # A recipe starts its Workspace fresh: no Lasting tab id, no OS window group.
+        self.assertNotIn("lasting_tab_id", text)
+        self.assertNotIn("# os_window", text)
+        self.assertIn("new_tab edit", text)
+        self.assertEqual(recipes.changes, 1)
+        self.assertEqual(workspaces.calls, [])
 
     def test_save_recipe_on_a_tab_of_no_workspace_says_there_is_nothing_to_save(self) -> None:
         workspaces = FakeWorkspaces({None: snapshot("a", None, active=None)})
+        recipes = FakeRecipes({"a": (editing_tab("1a", 0),)}, active=None, home=RECIPES_DIR)
         with self.assertRaisesRegex(NoActiveWorkspace, "No active Workspace"):
-            run([SAVE_RECIPE], workspaces, boss_with_dock(SIDEBAR_ID))
-        self.assertEqual(workspaces.calls, [])
+            run([SAVE_RECIPE], workspaces, boss_with_dock(SIDEBAR_ID), recipes=recipes)
+        self.assertEqual((recipes.written, recipes.changes, workspaces.calls), ({}, 0, []))
+
+    def test_save_recipe_with_a_name_and_a_directory_saves_that_open_workspace_there(self) -> None:
+        recipes = recipes_on_b()
+        run([SAVE_RECIPE, "a", "/elsewhere"], workspaces_on_b(), boss_with_dock(SIDEBAR_ID), recipes=recipes)
+        self.assertEqual(list(recipes.written), [Path("/elsewhere/a.kitty-session")])
+        self.assertEqual(recipes.changes, 1)
+
+    def test_save_recipe_of_a_workspace_that_is_not_open_writes_nothing(self) -> None:
+        recipes = recipes_on_b()
+        with self.assertRaisesRegex(WorkspaceNotOpen, "gone"):
+            run([SAVE_RECIPE, "gone", "/elsewhere"], workspaces_on_b(), boss_with_dock(SIDEBAR_ID), recipes=recipes)
+        self.assertEqual((recipes.written, recipes.changes), ({}, 0))
 
     def test_close_closes_a_workspace_with_a_recipe_in_kittys_recipes_dir_at_once(self) -> None:
         workspaces = workspaces_on_b()
@@ -224,6 +295,22 @@ class MainTest(unittest.TestCase):
             kitten_app.main([SIDEBAR_RELEASE], boss)
         self.assertEqual(boss.errors, [])
 
+    def test_a_failed_save_by_name_raises_back_to_the_close_prompt(self) -> None:
+        boss = kitten_boss()
+        with self.assertRaises(WorkspaceNotOpen):
+            kitten_app.main([SAVE_RECIPE, "gone", "/elsewhere"], boss)
+        self.assertEqual((boss.errors, boss.commands), ([], []))
+
+    def test_save_recipe_on_a_tab_of_no_workspace_shows_that_in_kittys_error_window(self) -> None:
+        boss = kitten_boss()
+        boss.os_window_map[1].tabs[0].windows.groups[0].windows[0].created_in_session_name = ""
+        kitty_constants = ModuleType("kitty.constants")
+        vars(kitty_constants)["config_dir"] = "/config"
+        with mock.patch.dict(sys.modules, {"kitty.constants": kitty_constants}):
+            kitten_app.main([SAVE_RECIPE], boss)
+        self.assertEqual(len(boss.errors), 1)
+        self.assertIn("No active Workspace to save", boss.errors[0][1])
+
 
 class CodeOnDiskTest(unittest.TestCase):
     """The kitten runs the code on disk, whatever modules the kitty running it imported before."""
@@ -239,18 +326,18 @@ class CodeOnDiskTest(unittest.TestCase):
     def test_a_kitty_holding_stale_modules_saves_the_recipe_with_the_code_on_disk(self) -> None:
         # As imported by a watcher before SAVE_RECIPE existed.
         sys.modules["kitty_workspaces.kitten_command"] = ModuleType("kitty_workspaces.kitten_command")
+        config_dir = self.scratch()
         kitty_constants = ModuleType("kitty.constants")
-        vars(kitty_constants)["config_dir"] = "/config"
+        vars(kitty_constants)["config_dir"] = str(config_dir)
         sys.modules["kitty.constants"] = kitty_constants
         boss = kitten_boss()
 
         load_kitten(KITTEN)([KITTEN.name, SAVE_RECIPE], None, 1, boss)
 
-        self.assertEqual(boss.errors, [])
-        ((command, action),) = boss.commands
-        self.assertEqual(command, "action")
-        self.assertTrue(action.startswith("save_as_session "), action)
-        self.assertIn(str(RECIPES_DIR / "a.kitty-session"), action)
+        self.assertEqual((boss.errors, boss.commands), ([], []))
+        recipe = (config_dir / "workspaces" / "a.kitty-session").read_text()
+        self.assertTrue(recipe.startswith(RECIPE_HEADER), recipe)
+        self.assertEqual(sum(line.startswith("launch ") for line in recipe.splitlines()), 1)
 
     def test_a_change_on_disk_reaches_the_next_run(self) -> None:
         kitten = kitten_copy(self.scratch())

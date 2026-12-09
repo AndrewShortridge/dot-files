@@ -11,7 +11,7 @@ A floating overlay that filters a list of rows as you type and runs the one you 
 _Avoid_: fuzzy finder, fzf picker, launcher
 
 **Picker source**:
-What gives one kind of **Picker** its rows and decides what running a row does.
+What gives one kind of **Picker** its rows and decides what running a row does, and, where it allows it, what deleting one (`ctrl+d`) does.
 _Avoid_: delegate, provider, backend
 
 **Command palette**:
@@ -20,7 +20,11 @@ _Avoid_: kitty command palette (that is kitty's built-in one, which this replace
 
 **Window picker**, **Tab picker**, **Workspace picker**:
 The **Pickers** whose rows are kitty windows, tabs, or **Workspaces**; running a row goes to it.
-_Avoid_: session picker, tab/split picker (the fzf scripts these replace)
+_Avoid_: tab/split picker (the fzf script the Window picker replaced)
+
+**Session picker**:
+The **Picker** whose rows are this kitty's OS windows, the ksession Sessions not open in it, ssh hosts and project folders; running a row focuses, restores or opens it. In load mode it loads a ksession Session into the current OS window instead.
+_Avoid_: session-picker.sh, project loader (the fzf scripts it replaces); a ksession Session is not a **Workspace**
 
 **Workspace**:
 A kitty native session living as a named set of tabs in the main OS window (defined in full in `.scratch/workspaces-drawer/PRD.md`). Its name is its identity and is fixed while it is open: there is no rename.
@@ -49,6 +53,14 @@ _Avoid_: primary instance, owner kitty; not the main OS window, which is an OS w
 **Workspace recency**:
 The order in which the **Workspaces** were last active, whichever way each switch was made (keys, **Sidebar**, **Workspace picker**), and kept across a restart. "Last Workspace" is the most recent one other than the active one, and the **Workspace picker** ranks Workspaces by it.
 _Avoid_: MRU, session history, Workspace frecency (frecency is the **Command palette**'s ranking of **Commands**)
+
+**Workspace repo**:
+The git repository of a **Workspace**'s active window, the window kitty focuses on switching to that Workspace. It follows that window from directory to directory, so a Workspace spanning several repositories has one Workspace repo at a time, and a Workspace whose active window is outside any repository, or is running ssh to another host, has none.
+_Avoid_: project, Workspace folder, root (a Workspace has no fixed folder)
+
+**Repo status**:
+What the **Sidebar** shows of a **Workspace repo**: its branch, or the commit when no branch is checked out; whether it is a linked worktree; any operation in progress (rebase, merge, cherry-pick, revert, bisect); and whether it has uncommitted changes. There is one per Workspace repo, shared by every Workspace whose active window is in that repository.
+_Avoid_: git info, git state, VCS status, git glyphs (those are how the Sidebar draws it)
 
 **Lasting tab id**:
 The identity a tab of a **Workspace** in the **Main kitty** keeps across a restart, because its **Workspace snapshot** brings it back with the tab. A Tab drawer in the Main kitty belongs to it, not to the kitty process.

@@ -9,10 +9,22 @@ SystemExit. SIGWINCH makes `resize_fd` readable (a self-pipe), so the event
 loop learns about resizes in its select().
 
 Styles use SGR attributes and the terminal's own palette colours, never RGB.
+A Repo status line is drawn faint whatever its row's style, so a selected or
+active Workspace still shows one line in its colours. A line's marks are
+drawn on top of its style, which resumes after each: the Ad-hoc `+` faint
+and never bold; on the faint Repo status line, at normal intensity, the
+operation word in the error colour (palette red) and the dirty mark `●` in
+the warning colour (palette yellow), while the unknown mark `?`, in the
+dirty mark's place, stays faint like the `+`.
+
+`set_user_var` sets one of kitty's user vars on the Sidebar's own window
+(OSC 1337 SetUserVar), the one way the Sidebar tells kitty's watcher
+something (nudge.LISTENING_VAR).
 """
 
 from __future__ import annotations
 
+import base64
 import os
 import signal
 import termios
@@ -23,7 +35,7 @@ from dataclasses import dataclass
 from types import FrameType
 from typing import Final
 
-from kitty_workspaces.sidebar_view import LineStyle, SidebarView
+from kitty_workspaces.sidebar_view import Line, LineStyle, MarkStyle, SidebarView
 
 SETUP: Final = (
     b"\x1b[?1049h"  # alternate screen
@@ -43,15 +55,38 @@ _SGR: Final = {
     LineStyle.ACTIVE_SELECTED_ROW: "1;34;7",
     LineStyle.EMPTY: "2;3",
     LineStyle.ERROR: "31",
+    LineStyle.REPO_STATUS: "2",
 }
+_MUTED_MARK_SGR: Final = "22;2"
+"""The faint look of the ad hoc `+` and the unknown `?`, which stay alike."""
+_MARK_SGR: Final = {
+    MarkStyle.AD_HOC: _MUTED_MARK_SGR,
+    MarkStyle.OPERATION: "22;31",
+    MarkStyle.DIRTY: "22;33",
+    MarkStyle.UNKNOWN: _MUTED_MARK_SGR,
+}
+"""A mark's look on top of its line's: `22` first drops the line's bold or faint."""
 
 
 def screen_frame(view: SidebarView) -> bytes:
     """One full screen of `view`, drawn as a single synchronized update."""
-    lines = "".join(
-        f"\x1b[{y};1H\x1b[{_SGR[line.style]}m{line.text}\x1b[0m" for y, line in enumerate(view.lines, start=1)
-    )
+    lines = "".join(f"\x1b[{y};1H{_styled(line)}\x1b[0m" for y, line in enumerate(view.lines, start=1))
     return f"\x1b[?2026h\x1b[0m\x1b[2J{lines}\x1b[?2026l".encode()
+
+
+def _styled(line: Line) -> str:
+    sgr = _SGR[line.style]
+    if not line.marks:
+        return f"\x1b[{sgr}m{line.text}"
+    text = line.text
+    parts = [f"\x1b[{sgr}m"]
+    done = 0
+    for mark in line.marks:
+        parts.append(text[done : mark.start])
+        parts.append(f"\x1b[{_MARK_SGR[mark.style]}m{text[mark.start : mark.end]}\x1b[0;{sgr}m")
+        done = mark.end
+    parts.append(text[done:])
+    return "".join(parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +111,15 @@ class Terminal:
     def show(self, view: SidebarView) -> None:
         """Replace what the screen shows with `view`."""
         _write_all(self.input_fd, screen_frame(view))
+
+    def set_user_var(self, name: str, value: str) -> None:
+        """Set kitty's user var `name` to `value` on the Sidebar's window."""
+        _write_all(self.input_fd, user_var_sequence(name, value))
+
+
+def user_var_sequence(name: str, value: str) -> bytes:
+    """The escape sequence that sets kitty's user var `name` to `value` on the window it is written to."""
+    return b"\x1b]1337;SetUserVar=" + name.encode() + b"=" + base64.b64encode(value.encode()) + b"\x07"
 
 
 @contextmanager

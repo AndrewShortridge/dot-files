@@ -54,7 +54,11 @@ class Workspaces(Protocol):
         ...
 
     def save_recipe(self, name: str, recipes_dir: Path) -> None:
-        """Save the open Workspace `name` as its Workspace recipe in `recipes_dir`, replacing an older one."""
+        """Save the open Workspace `name` as its Workspace recipe in `recipes_dir`, replacing an older one.
+
+        The save runs inside kitty's process (the Workspace kitten's `save-recipe NAME DIR`, save.save_open) and
+        tells the Sidebar; a failure, such as `name` not being open, raises here.
+        """
         ...
 
     def has_recipe(self, name: str, recipes_dir: Path) -> bool:

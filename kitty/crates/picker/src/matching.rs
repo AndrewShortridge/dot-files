@@ -349,7 +349,7 @@ mod tests {
   fn the_category_is_searched_and_the_keys_are_not() {
     let rows = vec![
       command("new tab", "⌃⇧t ␣ t", "Tabs", "new_tab_with_cwd"),
-      command("session picker", "␣ s", "Sessions", "launch session-picker.sh"),
+      command("session picker", "␣ s", "Sessions", "kitten picker_kitten.py sessions"),
     ];
     assert_eq!(titles_of(&rows, "sessions"), ["session picker"]);
     assert_eq!(titles_of(&rows, "tabs"), ["new tab"]);

@@ -15,7 +15,7 @@ from unittest import mock
 
 from kitty_workspaces.domain import OSWindowSnapshot, WorkspaceRow
 from kitty_workspaces.fakes import FakeClock, FakeWorkspaces, snapshot, unused_kitty_pid
-from kitty_workspaces.nudge import RowReceiver, send_rows
+from kitty_workspaces.nudge import LISTENING_VAR, RowReceiver, send_rows
 from kitty_workspaces.row_codec import VERSION, encode_rows
 from kitty_workspaces.sidebar import Sidebar
 from kitty_workspaces.sidebar_app import ReadRetry, listen_for_pushes, log_path, main, run
@@ -55,6 +55,7 @@ class PipeScreen:
     input_fd: int
     resize_fd: int
     views: list[SidebarView] = field(default_factory=list[SidebarView])
+    user_vars: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
 
     def read(self) -> bytes:
         return os.read(self.input_fd, 4096)
@@ -67,6 +68,13 @@ class PipeScreen:
 
     def show(self, view: SidebarView) -> None:
         self.views.append(view)
+
+    def set_user_var(self, name: str, value: str) -> None:
+        self.user_vars.append((name, value))
+
+
+LISTENING: Final = (LISTENING_VAR, "1")
+"""The Sidebar telling kitty it listens for pushes."""
 
 
 PUSHED: Final = (
@@ -114,7 +122,8 @@ class RunTest(unittest.TestCase):
         for message in pushed:
             send_rows(UID, kitty_pid, message)
         screen = PipeScreen(input_read, resize_read)
-        sidebar = Sidebar(workspaces, SIDEBAR_ID, transient_errors=(Unreachable,))
+        recipes = frozenset(("alpha", "beta", "gamma"))  # none Ad-hoc: test_ad_hoc_marker covers those
+        sidebar = Sidebar(workspaces, SIDEBAR_ID, transient_errors=(Unreachable,), recipe_names=lambda: recipes)
         run(sidebar, screen, receiver, ReadRetry(retry_after_s, FakeClock()))
         return screen
 
@@ -123,6 +132,7 @@ class RunTest(unittest.TestCase):
         screen = self.run_sidebar(workspaces)
         self.assertEqual(workspaces.reads, 1)
         self.assertEqual([row.name for row in screen.views[0].line_rows if row], ["alpha", "beta", "gamma"])
+        self.assertEqual(screen.user_vars, [LISTENING], "kitty pushes the rows, Repo statuses included, once told")
 
     def test_a_click_switches_through_the_decoded_input(self) -> None:
         workspaces = kitty()
@@ -154,6 +164,7 @@ class RunTest(unittest.TestCase):
         screen = self.run_sidebar(workspaces, typed=b"x", pushed=(unknown,))
         self.assertEqual(workspaces.reads, 2)
         self.assertEqual(names(screen), ["alpha", "beta", "gamma"])
+        self.assertEqual(screen.user_vars, [LISTENING], "kitty would push the same message again")
 
     def test_rows_that_did_not_fit_are_read_from_kitty(self) -> None:
         workspaces = kitty()
@@ -161,6 +172,7 @@ class RunTest(unittest.TestCase):
         screen = self.run_sidebar(workspaces, typed=b"x", pushed=(encode_rows(too_many),))
         self.assertEqual(workspaces.reads, 2)
         self.assertEqual(names(screen), ["alpha", "beta", "gamma"])
+        self.assertEqual(screen.user_vars, [LISTENING], "kitty would push the same message again")
 
     def test_after_kitty_could_not_be_asked_kitty_is_read_again(self) -> None:
         workspaces = kitty()
@@ -170,6 +182,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(workspaces.reads, 2)
         self.assertEqual(names(screen), ["alpha", "beta", "gamma"])
         self.assertFalse(error_shown(screen.views[-1]))
+        self.assertEqual(screen.user_vars, [LISTENING, LISTENING], "the read replaced the pushed rows: push them again")
 
     def test_a_push_after_kitty_could_not_be_asked_clears_the_error(self) -> None:
         workspaces = kitty()

@@ -9,21 +9,16 @@ import io
 import tempfile
 import unittest
 from contextlib import redirect_stderr
-from dataclasses import dataclass
 from pathlib import Path
 from unittest import mock
 
 import kitty_workspaces_watcher as watcher
 from kitty_workspaces.kitty_objects import KittyObjectReader
 from kitty_workspaces.main_kitty import MainKittyLock
-from kitty_workspaces.snapshot_fakes import FakeMainLoop, kitty_boss, kitty_tab
+from kitty_workspaces.snapshot_fakes import FakeMainLoop, WindowRef, kitty_boss, kitty_tab
 from kitty_workspaces.snapshot_files import INDEX_FILE, SnapshotFiles
 from kitty_workspaces.snapshot_pass import MainKitty, SnapshotKeeper
-
-
-@dataclass(frozen=True)
-class WindowRef:
-    id: int
+from kitty_workspaces_reports import WindowReportStore
 
 
 class SnapshotEventsTest(unittest.TestCase):
@@ -69,13 +64,20 @@ class SnapshotEventsTest(unittest.TestCase):
 
 
 class NotMainKittyTest(unittest.TestCase):
-    def test_snapshot_events_in_a_kitty_that_is_not_the_main_kitty_do_nothing(self) -> None:
+    def test_a_kitty_that_is_not_the_main_kitty_keeps_shell_reports_for_g_s_and_writes_nothing(self) -> None:
+        reports = WindowReportStore()
         stderr = io.StringIO()
-        with redirect_stderr(stderr):
+        with redirect_stderr(stderr), mock.patch.object(watcher, "PROCESS_REPORTS", reports):
             watcher.on_cwd_change(object(), WindowRef(1), {"cwd": "/srv"})
             watcher.on_cmd_startstop(object(), WindowRef(1), {"is_start": True, "cmdline": "make"})
+            watcher.on_cwd_change(object(), WindowRef(2), {"cwd": "/tmp"})
             watcher.on_quit(object(), object(), {"confirmed": True})
+            self.assertEqual((dict(reports.cwds), dict(reports.commands)), ({1: "/srv", 2: "/tmp"}, {1: "make"}))
 
+            watcher.on_cmd_startstop(object(), WindowRef(1), {"is_start": False, "cmdline": "make"})
+            watcher.on_close(object(), WindowRef(2), {})
+
+        self.assertEqual((dict(reports.cwds), dict(reports.commands)), ({1: "/srv"}, {}))
         self.assertEqual(stderr.getvalue(), "")
 
     def test_a_load_outside_kitty_is_reported_not_raised(self) -> None:

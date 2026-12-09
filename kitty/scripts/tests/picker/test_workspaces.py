@@ -8,10 +8,12 @@ from pathlib import Path
 
 from float_fakes import PANE_ID, ActionRunningBoss, Kitty
 from kitty_float.host import KittyInternalsMissing
+from kitty_workspaces.adapter import RECIPE_SUFFIX
 from kitty_workspaces.fakes import FakeWorkspaces, snapshot
+from pickers.files import visible_stems
 from pickers.protocol import Field
 from pickers.source import Opening
-from pickers.workspaces import RECIPE, WorkspacePicker, recipe_names, source
+from pickers.workspaces import RECIPE, WorkspacePicker, source
 
 OTHER_OS_WINDOW_PANE = 9
 """A window in another OS window than the Target window's."""
@@ -85,11 +87,11 @@ class RecipeNamesTest(unittest.TestCase):
         for name in ("gamma.kitty-session", "beta proj.kitty-session", ".hidden.kitty-session", "notes.txt"):
             (recipes_dir / name).write_text("new_tab\n")
         (recipes_dir / "folder.kitty-session").mkdir()
-        self.assertEqual(recipe_names(recipes_dir), ["beta proj", "gamma"])
+        self.assertEqual(visible_stems(recipes_dir, RECIPE_SUFFIX), ["beta proj", "gamma"])
 
     def test_a_missing_recipes_dir_has_no_recipes(self) -> None:
         missing = Path(self.enterContext(tempfile.TemporaryDirectory())) / "workspaces"
-        self.assertEqual(recipe_names(missing), [])
+        self.assertEqual(visible_stems(missing, RECIPE_SUFFIX), [])
 
 
 class SourceTest(unittest.TestCase):

@@ -12,20 +12,20 @@ With an empty query the Workspaces run before come first, most frecent first
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Final, Protocol, runtime_checkable
 
-from kitty_float.host import KittyInternalsMissing, KittyWindow
+from kitty_float.host import KittyWindow
 from kitty_workspaces.adapter import RECIPE_SUFFIX, RECIPES_DIR, KittyWorkspaces
 from kitty_workspaces.ports import Workspaces, rows_in
 from kitty_workspaces.transports import BossTransport, RemoteControlBoss
 
+from pickers.files import visible_stems
 from pickers.frecency import frecent_first
 from pickers.protocol import Field, Row
-from pickers.source import RELIED_ON_BY, Opening, PickerBoss, kitty_config_dir
+from pickers.row_text import counted
+from pickers.source import Opening, PickerBoss, kitty_config_dir, missing_internals
 
 TITLE: Final = "Workspace picker"
 PLACEHOLDER: Final = "Go to a Workspace…"
@@ -41,20 +41,6 @@ class Entry:
     footer: str
     """What the row's footer says about it."""
     is_recipe: bool = False
-
-
-def recipe_names(recipes_dir: Path) -> list[str]:
-    """The names of the Workspace recipes in `recipes_dir`, sorted: the stems of its RECIPE_SUFFIX files, hidden ones
-    left out; none when the directory is missing. Raises OSError when it cannot be read otherwise."""
-    try:
-        entries = list(os.scandir(recipes_dir))
-    except FileNotFoundError:
-        return []
-    return sorted(
-        entry.name.removesuffix(RECIPE_SUFFIX)
-        for entry in entries
-        if entry.name.endswith(RECIPE_SUFFIX) and not entry.name.startswith(".") and entry.is_file()
-    )
 
 
 class WorkspacePicker:
@@ -103,15 +89,18 @@ class WorkspacePicker:
 
 
 @runtime_checkable
-class _RemoteControlled(RemoteControlBoss, Protocol):
+class RemoteControlled(RemoteControlBoss, Protocol):
     """kitty's Boss runs remote-control commands in its process, which the Workspaces transport needs."""
+
+
+REMOTE_CONTROL: Final = (RemoteControlled, "Boss.call_remote_control")
 
 
 def workspaces_port(boss: PickerBoss) -> Workspaces:
     """The Workspaces port over kitty's Boss `boss`, in its process; raises KittyInternalsMissing when the Boss
     cannot run remote-control commands."""
-    if not isinstance(boss, _RemoteControlled):
-        raise KittyInternalsMissing("Boss.call_remote_control", RELIED_ON_BY)
+    if not isinstance(boss, RemoteControlled):
+        raise missing_internals(boss, (REMOTE_CONTROL,))
     return KittyWorkspaces(BossTransport(boss))
 
 
@@ -121,10 +110,10 @@ def source(opening: Opening) -> WorkspacePicker:
     Raises KittyInternalsMissing when kitty's Boss cannot run remote-control commands, or kitty has no config dir.
     """
     workspaces = workspaces_port(opening.boss)
-    recipes = recipe_names(kitty_config_dir() / RECIPES_DIR)
+    recipes = visible_stems(kitty_config_dir() / RECIPES_DIR, RECIPE_SUFFIX)
     return WorkspacePicker(workspaces, opening.target_window_id, recipes, opening.ranks)
 
 
 def _open_footer(tab_count: int, is_active: bool) -> str:
-    tabs = f"{tab_count} tab" if tab_count == 1 else f"{tab_count} tabs"
+    tabs = counted(tab_count, "tab")
     return f"active · {tabs}" if is_active else f"open · {tabs}"

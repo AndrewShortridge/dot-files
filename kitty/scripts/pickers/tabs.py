@@ -27,12 +27,15 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Final, Protocol, runtime_checkable
 
-from kitty_float.host import KittyInternalsMissing, KittyWindow
+from kitty_float.host import KittyWindow
 from kitty_workspaces.ports import Workspaces
 
 from pickers.protocol import Field, Row
-from pickers.source import RELIED_ON_BY, Opening, PickerBoss, RunFailed
+from pickers.row_text import counted
+from pickers.source import Opening, PickerBoss, RunFailed, missing_internals
 from pickers.windows import (
+    FOCUSING,
+    LISTING,
     Focusing,
     ListedTab,
     ListedWindow,
@@ -60,6 +63,9 @@ class TabFocusing(Focusing, Protocol):
     def tab_for_id(self, tab_id: int) -> ListedTab | None:
         """Tab `tab_id`; None once it has closed."""
         ...
+
+
+TAB_FINDING: Final = (TabFocusing, "Boss.tab_for_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,8 +119,10 @@ def window_to_focus(tab: ListedTab) -> ListedWindow | None:
     return max(own_windows(tab), key=lambda window: window.last_focused_at, default=None)
 
 
-def _window_count(count: int) -> str:
-    return f"{count} window" if count == 1 else f"{count} windows"
+def live_window_going_to(kitty: Focusing, tab: ListedTab | None) -> KittyWindow | None:
+    """The window going to `tab` focuses (window_to_focus); None when there is no tab, or that window is gone."""
+    listed = None if tab is None else window_to_focus(tab)
+    return None if listed is None else live_window(kitty, listed.id)
 
 
 class TabPicker:
@@ -137,7 +145,7 @@ class TabPicker:
             Row(
                 listed.title,
                 cells=workspace_cells(listed.workspace),
-                footer=(Field(f"tab {listed.tab_id}"), Field(_window_count(listed.window_count))),
+                footer=(Field(f"tab {listed.tab_id}"), Field(counted(listed.window_count, "window"))),
                 frecency=count - place,
             )
             for place, listed in enumerate(self._listed)
@@ -147,19 +155,13 @@ class TabPicker:
         """Go to the row's tab, switching to its Workspace when that is not the one shown; raises RunFailed when the
         tab has closed."""
         listed = self._listed[row]
-        window = self._window_of(listed.tab_id)
+        window = live_window_going_to(self._kitty, self._kitty.tab_for_id(listed.tab_id))
         if window is None:
             raise RunFailed(f"tab {listed.tab_id} is gone")
         go_to(self._kitty, self._workspaces, window, listed, self._here)
 
     def usage_key(self, row: int) -> None:
         """No run is recorded: tab ids do not survive a restart."""
-
-    def _window_of(self, tab_id: int) -> KittyWindow | None:
-        """The window going to tab `tab_id` focuses (window_to_focus); None when the tab or that window is gone."""
-        tab = self._kitty.tab_for_id(tab_id)
-        listed = None if tab is None else window_to_focus(tab)
-        return None if listed is None else live_window(self._kitty, listed.id)
 
 
 def source(opening: Opening) -> TabPicker:
@@ -170,11 +172,11 @@ def source(opening: Opening) -> TabPicker:
     """
     boss = opening.boss
     if not isinstance(boss, Listing):
-        raise KittyInternalsMissing("Boss.all_tab_managers", RELIED_ON_BY)
+        raise missing_internals(boss, (LISTING,))
     tab_managers = boss.all_tab_managers
     if not isinstance(boss, Focusing):
-        raise KittyInternalsMissing("Boss.window_id_map/set_active_window", RELIED_ON_BY)
+        raise missing_internals(boss, (FOCUSING,))
     if not isinstance(boss, TabFocusing):
-        raise KittyInternalsMissing("Boss.tab_for_id", RELIED_ON_BY)
+        raise missing_internals(boss, (TAB_FINDING,))
     workspaces = workspaces_port(boss)
     return TabPicker(boss, workspaces, tab_managers, opening.target_window_id)

@@ -13,7 +13,7 @@ set -euo pipefail
 # isn't sourced and miniconda/local paths are missing. Add them explicitly.
 export PATH="$PATH:/usr/local/bin:/usr/bin:/home/andrew/miniconda3/bin:/home/andrew/.local/bin"
 
-LOG="${HOME}/.cache/kitty-session-picker.log"
+LOG="${HOME}/.cache/kitty-session-toggle.log"
 RANKER="/home/andrew/.config/kitty/scripts/lib/mru-rank.jq"
 mkdir -p "$(dirname "$LOG")"
 
@@ -59,6 +59,6 @@ target_lfa=$(printf  '%s' "$target" | cut -f4)
 echo "--- $(date -Is) session-toggle sock=$target_sock osw=$target_osw win=$target_win lfa=$target_lfa ---" >>"$LOG"
 
 # Focus the kitty-internal window. kitty's focus-window also raises the
-# containing OS window, mirroring the working session-picker.sh pattern.
+# containing OS window.
 # (focus-os-window was added in a later kitty; we can't rely on it.)
 kitty @ --to "unix:$target_sock" focus-window --match "id:$target_win" >>"$LOG" 2>&1 || true

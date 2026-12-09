@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Final, Protocol
 
 from kitty_workspaces_recency import RecencyEntry, WorkspaceRecency
+from kitty_workspaces_reports import WindowReportStore
 
 from kitty_workspaces.adapter import LAUNCH_ARGS, KittyWorkspaces, kitty_argument
 from kitty_workspaces.change_tracker import ArmTimer, ChangeTracker
@@ -159,6 +160,7 @@ class SnapshotKeeper:
 
     With `lasting_tab_ids`, each pass first gives every Workspace tab its Lasting tab id; without, it assigns none.
     With `recency`, its change tracker keeps that Workspace recency, which each pass saves and the restore loads.
+    With `reports`, its change tracker stores the windows' shell-integration reports there (kitty_workspaces_reports).
     `rules` say which windows' programs a snapshot starts again (resumable_programs); by default none, all shells.
     """
 
@@ -171,9 +173,10 @@ class SnapshotKeeper:
         lasting_tab_ids: LastingTabIds | None = None,
         recency: WorkspaceRecency | None = None,
         rules: ResumableRules = NO_RESUMABLE_PROGRAMS,
+        reports: WindowReportStore | None = None,
     ) -> None:
         self.files = files
-        self.tracker = ChangeTracker(arm_timer, self._pass_reporting, recency=recency)
+        self.tracker = ChangeTracker(arm_timer, self._pass_reporting, recency=recency, report_store=reports)
         self._reader = reader
         self._fallback = fallback
         self._lasting_tab_ids = lasting_tab_ids
@@ -319,10 +322,12 @@ def start(
     boss: RemoteControlBoss,
     environ: Mapping[str, str] = os.environ,
     recency: WorkspaceRecency | None = None,
+    reports: WindowReportStore | None = None,
 ) -> MainKitty | None:
     """Make this kitty the Main kitty if it may be and no other is, and resume its Workspaces on the next tick.
 
-    Its passes save `recency`. None when this kitty is not the Main kitty.
+    Its passes save `recency` and read the shell-integration reports its tracker stores in `reports`.
+    None when this kitty is not the Main kitty.
     """
     lock = claim(startup_facts(boss), environ)
     if lock is None:
@@ -338,6 +343,7 @@ def start(
         recency,
         # Loaded once per kitty; a missing or unreadable rules file logs once and leaves every window a shell.
         rules=load_rules(),
+        reports=reports,
     )
 
     index = keeper.read_index()

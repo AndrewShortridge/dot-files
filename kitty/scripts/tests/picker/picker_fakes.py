@@ -1,14 +1,20 @@
-"""What the Picker tests share besides the float host's fakes (float_fakes): the time, and kitty's windows, tabs
-and Boss as the Window and Tab pickers read them."""
+"""What the Picker tests share besides the float host's fakes (float_fakes): the time, and kitty's windows, tabs,
+Sessions and Boss as the Window, Tab and Session pickers read them and the Session picker's load mode loads them."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
 from typing import Final
 
 from float_fakes import ActionRunningBoss, FakeBordersModule, FakeTab, FakeWindow
-from kitty_float.host import KittyWindow
+from kitty_float.host import KittyWindow, Later
+from pickers.session_load import KittySession, Loader
+from pickers.sessions import Places, Restored
+from pickers.windows import ListedTab
 
 NOW: Final = 1_000_000_000.0
 """The time the tests' clocks stand at, in seconds since the epoch."""
@@ -66,6 +72,8 @@ class FakeTabManager:
 
     tabs: list[FakeKittyTab]
     active_tab: FakeKittyTab | None = None
+    os_window_id: int = 0
+    wm_class: str = "kitty"
 
     def __iter__(self) -> Iterator[FakeKittyTab]:
         return iter(self.tabs)
@@ -128,3 +136,148 @@ class TabsBoss(WindowsBoss):
 @dataclass
 class RemoteTabsBoss(TabsBoss, RemoteWindowsBoss):
     """A TabsBoss that also runs remote-control commands in its process, which `log` records as ("remote", *args)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Background:
+    """A program kitty runs in the background: its argv, its stdout and stderr fds, and what kitty calls once it ends
+    (its wait status, or the error that kept it from starting)."""
+
+    cmd: list[str]
+    stdout: int | None
+    stderr: int | None
+    notify_on_death: Restored | None
+
+
+@dataclass
+class SessionsBoss(RemoteWindowsBoss):
+    """A RemoteWindowsBoss that also runs programs in the background, as the Session picker runs ksession: each is
+    kept in `background` for the test to end, and `log` records it as ("background", *argv); and closes OS windows,
+    which `log` records as ("close-os-window", id)."""
+
+    background: list[Background] = field(default_factory=list[Background])
+
+    def run_background_process(
+        self,
+        cmd: list[str],
+        *,
+        notify_on_death: Restored | None = None,
+        stdout: int | None = None,
+        stderr: int | None = None,
+    ) -> None:
+        self.log.append(("background", *cmd))
+        self.background.append(Background(cmd, stdout, stderr, notify_on_death))
+
+    def mark_os_window_for_close(self, os_window_id: int) -> None:
+        self.log.append(("close-os-window", os_window_id))
+
+
+@dataclass
+class FakeKittySession:
+    """kitty's Session: one OS window a Session file defines, as tabs of one window each, by title."""
+
+    tabs: list[object]
+    active_tab_idx: int = 0
+    focus_tab_spec: str | None = None
+
+    @property
+    def num_of_windows_in_definition(self) -> int:
+        return len(self.tabs)
+
+
+def parse_session(text: str) -> tuple[FakeKittySession, ...]:
+    """kitty's parse of a Session file of `new_tab <title>`, `focus`, `focus_tab <spec>` and `new_os_window` lines,
+    comments and blank lines skipped: one Session per OS window, an empty one before a leading `new_os_window` and for
+    a file of no tab, as kitty yields them; `focus` makes the last tab the active one; any other line raises
+    ValueError, as kitty does."""
+    sessions: list[FakeKittySession] = []
+    session = FakeKittySession([])
+    for line in text.splitlines():
+        command, _, value = line.partition(" ")
+        if command == "new_os_window":
+            sessions.append(session)
+            session = FakeKittySession([])
+        elif command == "new_tab":
+            session.tabs.append(value)
+        elif command == "focus":
+            session.active_tab_idx = len(session.tabs) - 1
+        elif command == "focus_tab":
+            session.focus_tab_spec = value
+        elif command and not command.startswith("#"):
+            raise ValueError(f"Unknown command in session file: {command}")
+    return (*sessions, session)
+
+
+@dataclass
+class FakeLoadingTabs(FakeTabManager):
+    """One OS window's tabs, which loading adds a Session's to: a tab of one window per title, in the session it is
+    given, ids counting on from `next_id`, the Session's active one made active; adding the tab titled `failing`
+    raises. `log` records each load as ("load", titles, session name) while `no_fork` is set (starting_without_fork),
+    else as ("load-forking", …), and each focus as ("focus-tab", tab id)."""
+
+    log: list[tuple[object, ...]] = field(default_factory=list[tuple[object, ...]])
+    next_id: int = 100
+    failing: str | None = None
+    no_fork: bool = False
+
+    def add_tabs_from_session(self, session: KittySession, session_name: str = "") -> None:
+        assert isinstance(session, FakeKittySession), "loading hands on what the parse returned"
+        titles = tuple(str(title) for title in session.tabs)
+        self.log.append(("load" if self.no_fork else "load-forking", titles, session_name))
+        for index, title in enumerate(titles):
+            if title == self.failing:
+                raise OSError("fork failed")
+            window = FakeKittyWindow(self.next_id, session_name, title=title)
+            tab = kitty_tab(window, title=title, active=window.id, tab_id=self.next_id)
+            self.tabs.append(tab)
+            self.next_id += 1
+            if index == session.active_tab_idx:
+                self.active_tab = tab
+
+    def set_active_tab(self, tab: ListedTab) -> bool:
+        self.log.append(("focus-tab", tab.id))
+        self.active_tab = next((kept for kept in self.tabs if kept.id == tab.id), None)
+        return self.active_tab is not None
+
+
+@contextmanager
+def starting_without_fork(tabs: FakeLoadingTabs) -> Generator[None]:
+    """How loading starts a tab's windows without forking kitty: `tabs` records its loads as such meanwhile."""
+    tabs.no_fork = True
+    try:
+        yield
+    finally:
+        tabs.no_fork = False
+
+
+@dataclass
+class LoadingBoss(SessionsBoss):
+    """A SessionsBoss that also finds an OS window's tabs, those of its FakeLoadingTabs managers, closes a tab without
+    asking, which `log` records as ("close-tab", tab id), and matches tabs by `title:<title>`."""
+
+    @property
+    def os_window_map(self) -> dict[int, FakeLoadingTabs]:
+        managers = (manager for manager in self.tab_managers if isinstance(manager, FakeLoadingTabs))
+        return {manager.os_window_id: manager for manager in managers}
+
+    def close_tab_no_confirm(self, tab: ListedTab) -> None:
+        self.log.append(("close-tab", tab.id))
+        for manager in self.tab_managers:
+            manager.tabs = [kept for kept in manager.tabs if kept.id != tab.id]
+
+    def match_tabs(self, match: str, all_tabs: Iterable[ListedTab] | None = None) -> Iterator[ListedTab]:
+        assert all_tabs is not None, "loading matches among the tabs that stay"
+        _, _, title = match.partition("title:")
+        return (tab for tab in all_tabs if tab.title == title)
+
+
+def fake_loader(kitty: LoadingBoss, tabs: FakeLoadingTabs, later: Later) -> Loader:
+    """Load mode's Loader over `kitty`, parsing with parse_session, a tab per tick of `later`, each tab's windows
+    started without forking kitty into `tabs`."""
+    return Loader(kitty, parse_session, later, partial(starting_without_fork, tabs))
+
+
+def places_under(home: Path, roots: tuple[Path, ...] = ()) -> Places:
+    """The Session picker's places under `home`: its `sessions` dir, `ssh_config` and `ksession`, and the project
+    folders' roots `roots`."""
+    return Places(home, home / "sessions", home / "ssh_config", roots, home / "ksession")

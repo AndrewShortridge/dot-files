@@ -1,4 +1,4 @@
-"""Frecency: the decay (held to score.jq's fixtures), a run's bump, ranks, the frecent-first order and the usage store."""
+"""Frecency: the decay (held to scripts/tests/frecency's fixtures), a run's bump, ranks, the frecent-first order and the usage store."""
 
 from __future__ import annotations
 
@@ -12,21 +12,21 @@ from typing import Final, NoReturn
 from unittest import mock
 
 from picker_fakes import NOW
-from pickers.frecency import Use, bump, frecent_first, load, ranks, record, save, score
+from pickers.frecency import Use, bump, forget, frecent_first, load, ranks, record, save, score
 from pickers.json_object import JsonObject, parse_json
 
 HOUR: Final = 3600.0
 DAY: Final = 24 * HOUR
 WEEK: Final = 7 * DAY
-SCORE_JQ_FIXTURES: Final = Path(__file__).parents[1] / "frecency" / "fixtures"
-"""scripts/lib/score.jq's fixtures (scripts/tests/frecency/run.sh): `<stem>.entries.json` of keys to count and
-last_used_ms, `<stem>.now` in ms, `<stem>.expected.txt` of `key<TAB>score` lines."""
+DECAY_FIXTURES: Final = Path(__file__).parents[1] / "frecency" / "fixtures"
+"""The decay's fixtures: `<stem>.entries.json` of keys to count and last_used_ms, `<stem>.now` in ms,
+`<stem>.expected.txt` of `key<TAB>score` lines."""
 
 
-def score_jq_case(stem: str) -> tuple[dict[str, float], dict[str, float]]:
-    """The scores `score` gives fixture `stem`'s entries at its now, and the scores score.jq is expected to give."""
-    now = int((SCORE_JQ_FIXTURES / f"{stem}.now").read_text(encoding="utf-8")) / 1000
-    entries = parse_json((SCORE_JQ_FIXTURES / f"{stem}.entries.json").read_text(encoding="utf-8"))
+def decay_case(stem: str) -> tuple[dict[str, float], dict[str, float]]:
+    """The scores `score` gives fixture `stem`'s entries at its now, and the scores the fixture expects."""
+    now = int((DECAY_FIXTURES / f"{stem}.now").read_text(encoding="utf-8")) / 1000
+    entries = parse_json((DECAY_FIXTURES / f"{stem}.entries.json").read_text(encoding="utf-8"))
     assert isinstance(entries, JsonObject)
     scores: dict[str, float] = {}
     for key, entry in entries.items():
@@ -34,20 +34,20 @@ def score_jq_case(stem: str) -> tuple[dict[str, float], dict[str, float]]:
         count, last_used_ms = entry["count"], entry["last_used_ms"]
         assert isinstance(count, int) and isinstance(last_used_ms, int)
         scores[key] = score(Use(count, last_used_ms / 1000), now)
-    lines = (SCORE_JQ_FIXTURES / f"{stem}.expected.txt").read_text(encoding="utf-8").splitlines()
+    lines = (DECAY_FIXTURES / f"{stem}.expected.txt").read_text(encoding="utf-8").splitlines()
     expected = {key: float(value) for key, value in (line.split("\t") for line in lines if line)}
     return scores, expected
 
 
 class ScoreTest(unittest.TestCase):
-    def test_a_use_weighs_as_score_jq_weighs_a_session(self) -> None:
+    def test_a_use_weighs_as_the_fixtures_say(self) -> None:
         """4 within the hour, 2 the day, 0.5 the week and 0.25 after, each bucket's edges included. Compared by key:
-        the tie orders differ on purpose (score.jq sorts ties by key, `ranks` by last run, then key)."""
-        stems = sorted(path.name.removesuffix(".entries.json") for path in SCORE_JQ_FIXTURES.glob("*.entries.json"))
-        self.assertTrue(stems, f"no fixtures in {SCORE_JQ_FIXTURES}")
+        the fixtures list ties by key, `ranks` orders them by last run, then key."""
+        stems = sorted(path.name.removesuffix(".entries.json") for path in DECAY_FIXTURES.glob("*.entries.json"))
+        self.assertTrue(stems, f"no fixtures in {DECAY_FIXTURES}")
         for stem in stems:
             with self.subTest(fixture=stem):
-                scores, expected = score_jq_case(stem)
+                scores, expected = decay_case(stem)
                 self.assertEqual(scores, expected)
 
 
@@ -155,6 +155,15 @@ class StoreTest(unittest.TestCase):
         self.addCleanup(self.path.parent.chmod, stat.S_IRWXU)
         with self.assertRaises(PermissionError):
             record(self.path, "new_tab", NOW)
+
+    def test_forgetting_a_key_drops_its_use_and_keeps_the_others(self) -> None:
+        save(self.path, {"saved": Use(3, NOW), "tool": Use(1, NOW - DAY)})
+        forget(self.path, "saved")
+        self.assertEqual(load(self.path), {"tool": Use(1, NOW - DAY)})
+
+    def test_forgetting_a_key_never_used_writes_nothing(self) -> None:
+        forget(self.path, "saved")
+        self.assertFalse(self.path.parent.exists(), "no store made")
 
 
 if __name__ == "__main__":

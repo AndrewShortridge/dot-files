@@ -4,6 +4,10 @@
 //! at both ends while pages stop there, and the scroll window always shows the selected row: scrolling the window
 //! pulls the selection along. What the query matched is highlighted on the rows in view only, worked out again
 //! whenever they change.
+//!
+//! Deleting asks first: [`Key::Delete`] puts [`Notice::ConfirmDelete`] in the footer, a second one deletes the row,
+//! and any other key takes the notice away and acts as it always does. A deleted row keeps its place in
+//! [`State::rows`] (replies name rows by their index in the row file) and never matches again.
 
 use crate::matching::{Highlight, Matcher};
 use crate::protocol::Row;
@@ -39,6 +43,8 @@ pub enum Key {
   Esc,
   /// The Picker's window lost focus: close without running anything.
   FocusLost,
+  /// Ask to delete the selected row (`ctrl+d`), or delete it when just asked.
+  Delete,
 }
 
 /// What the shell does after a key.
@@ -52,6 +58,18 @@ pub enum Outcome {
   Close,
   /// Nothing changed.
   Nothing,
+  /// Delete this row of the row file: tell the launcher, then exit when `close` (no rows are left), else draw
+  /// again.
+  Delete { row: usize, close: bool },
+}
+
+/// A message the footer shows instead of the selected row's footer, until the next key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notice {
+  /// The next [`Key::Delete`] deletes this row of the row file (the selected one).
+  ConfirmDelete(usize),
+  /// The Picker source does not delete rows.
+  NothingToDelete,
 }
 
 /// The open Picker.
@@ -64,12 +82,20 @@ pub struct State {
   selected: usize,
   offset: usize,
   height: usize,
+  /// Whether the Picker source deletes rows.
+  deletes: bool,
+  notice: Option<Notice>,
+  /// Per row of the row file, whether it was deleted; empty until the first delete.
+  deleted: Vec<bool>,
+  /// Rows not deleted.
+  remaining: usize,
 }
 
 impl State {
   /// A Picker over `rows` with an empty query, showing at most `height` rows at once.
   #[must_use]
   pub fn new(rows: Vec<Row>, height: usize) -> Self {
+    let remaining = rows.len();
     let mut state = Self {
       rows,
       query: String::new(),
@@ -79,14 +105,25 @@ impl State {
       selected: 0,
       offset: 0,
       height,
+      deletes: false,
+      notice: None,
+      deleted: Vec::new(),
+      remaining,
     };
     state.refilter();
     state
   }
 
-  /// Act on `key`.
+  /// This Picker, its rows deletable when `deletes` (the row file says its Picker source deletes them).
+  #[must_use]
+  pub fn deleting(self, deletes: bool) -> Self {
+    Self { deletes, ..self }
+  }
+
+  /// Act on `key`. A key other than [`Key::Delete`] takes the notice away, which draws again.
   pub fn apply(&mut self, key: Key) -> Outcome {
-    match key {
+    let notice = self.notice.take();
+    let outcome = match key {
       Key::Char(character) => {
         self.query.push(character);
         self.refilter();
@@ -107,6 +144,49 @@ impl State {
       Key::Click(slot) => run(self.visible().get(slot)),
       Key::Enter => run(self.matches.get(self.selected)),
       Key::Esc | Key::FocusLost => Outcome::Close,
+      Key::Delete => return self.ask_to_delete(notice),
+    };
+    if notice.is_some() && outcome == Outcome::Nothing {
+      Outcome::Redraw
+    } else {
+      outcome
+    }
+  }
+
+  /// `ctrl+d`, the footer showing `before`: ask to delete the selected row, delete it when that was just asked, or
+  /// say there is nothing to delete when the Picker source deletes nothing.
+  fn ask_to_delete(&mut self, before: Option<Notice>) -> Outcome {
+    if !self.deletes {
+      self.notice = Some(Notice::NothingToDelete);
+    } else if let Some(&row) = self.matches.get(self.selected) {
+      if before == Some(Notice::ConfirmDelete(row)) {
+        return self.delete(row);
+      }
+      self.notice = Some(Notice::ConfirmDelete(row));
+    }
+    if self.notice == before {
+      Outcome::Nothing
+    } else {
+      Outcome::Redraw
+    }
+  }
+
+  /// Delete row `row` of the row file, the selected match: the selection goes to the match that takes its place,
+  /// or the one before when it was the last.
+  fn delete(&mut self, row: usize) -> Outcome {
+    if self.deleted.is_empty() {
+      self.deleted = vec![false; self.rows.len()];
+    }
+    self.deleted[row] = true;
+    self.remaining -= 1;
+    self.matches.remove(self.selected);
+    self.selected = self.selected.min(self.matches.len().saturating_sub(1));
+    self.offset = self.offset.min(self.last_offset());
+    self.scroll_to_selection();
+    self.rehighlight();
+    Outcome::Delete {
+      row,
+      close: self.remaining == 0,
     }
   }
 
@@ -158,8 +238,24 @@ impl State {
     &self.highlights
   }
 
+  /// What the footer shows instead of the selected row's footer; None when it shows that.
+  #[must_use]
+  pub fn notice(&self) -> Option<Notice> {
+    self.notice
+  }
+
+  /// How many rows are left: those of the row file not deleted.
+  #[must_use]
+  pub fn remaining(&self) -> usize {
+    self.remaining
+  }
+
   fn refilter(&mut self) {
     self.matcher.filter(&self.query, &self.rows, &mut self.matches);
+    if !self.deleted.is_empty() {
+      let deleted = &self.deleted;
+      self.matches.retain(|&row| !deleted[row]);
+    }
     self.selected = 0;
     self.offset = 0;
     self.rehighlight();
@@ -203,13 +299,12 @@ impl State {
   /// Show the matches from `offset` on, as far as there are matches to fill the window, the selection pulled into
   /// view.
   fn scroll(&mut self, offset: usize) -> Outcome {
-    let page = self.page();
-    let offset = offset.min(self.matches.len().saturating_sub(page));
+    let offset = offset.min(self.last_offset());
     if offset == self.offset {
       return Outcome::Nothing;
     }
     self.offset = offset;
-    self.selected = self.selected.clamp(offset, offset + page - 1);
+    self.selected = self.selected.clamp(offset, offset + self.page() - 1);
     self.rehighlight();
     Outcome::Redraw
   }
@@ -217,6 +312,11 @@ impl State {
   /// Rows in view, at least one: how far a page moves.
   fn page(&self) -> usize {
     self.height.max(1)
+  }
+
+  /// The furthest the window scrolls: as far as there are matches to fill it.
+  fn last_offset(&self) -> usize {
+    self.matches.len().saturating_sub(self.page())
   }
 
   fn scroll_to_selection(&mut self) {
@@ -367,5 +467,99 @@ mod tests {
     assert_eq!(picker.apply(Key::Click(2)), Outcome::Nothing);
     picker.apply(Key::Char('z'));
     assert_eq!(picker.apply(Key::Click(0)), Outcome::Nothing);
+  }
+
+  /// A Picker over rows titled `titles` whose Picker source deletes them.
+  fn deleting(titles: &[&str], height: usize) -> State {
+    state(titles, height).deleting(true)
+  }
+
+  #[test]
+  fn ctrl_d_asks_then_deletes_the_selected_row_by_its_index_in_the_row_file() {
+    let mut picker = deleting(&["alpha", "beta", "gamma"], 3);
+    picker.apply(Key::Down);
+    assert_eq!(picker.apply(Key::Delete), Outcome::Redraw);
+    assert_eq!(picker.notice(), Some(Notice::ConfirmDelete(1)));
+    assert_eq!(picker.apply(Key::Delete), Outcome::Delete { row: 1, close: false });
+    assert_eq!(picker.notice(), None);
+    assert_eq!(
+      (picker.matches(), picker.selected()),
+      (&[0, 2][..], 1),
+      "the row that took its place"
+    );
+    assert_eq!(picker.remaining(), 2);
+    assert_eq!(picker.rows().len(), 3, "rows keep their index in the row file");
+  }
+
+  #[test]
+  fn deleting_the_last_match_selects_the_one_before_and_keeps_the_window_full() {
+    let mut picker = deleting(&["a", "b", "c", "d"], 2);
+    picker.apply(Key::Up);
+    picker.apply(Key::Delete);
+    assert_eq!(picker.apply(Key::Delete), Outcome::Delete { row: 3, close: false });
+    assert_eq!((picker.selected(), picker.visible()), (2, &[1, 2][..]));
+  }
+
+  #[test]
+  fn deleting_the_only_row_closes() {
+    let mut picker = deleting(&["alpha"], 3);
+    picker.apply(Key::Delete);
+    assert_eq!(picker.apply(Key::Delete), Outcome::Delete { row: 0, close: true });
+    assert_eq!((picker.matches(), picker.remaining()), (&[][..], 0));
+  }
+
+  #[test]
+  fn deleting_the_only_match_leaves_the_picker_open_while_other_rows_remain() {
+    let mut picker = deleting(&["alpha", "beta"], 3);
+    picker.apply(Key::Char('b'));
+    picker.apply(Key::Delete);
+    assert_eq!(picker.apply(Key::Delete), Outcome::Delete { row: 1, close: false });
+    assert_eq!(picker.apply(Key::Delete), Outcome::Nothing, "no match to delete");
+  }
+
+  #[test]
+  fn another_key_takes_the_request_away_and_still_acts() {
+    let mut picker = deleting(&["alpha", "beta", "gamma"], 3);
+    picker.apply(Key::Delete);
+    assert_eq!(picker.apply(Key::Down), Outcome::Redraw);
+    assert_eq!((picker.notice(), picker.selected()), (None, 1));
+    assert_eq!(
+      picker.apply(Key::Delete),
+      Outcome::Redraw,
+      "asks again, for the row now selected"
+    );
+    assert_eq!(picker.notice(), Some(Notice::ConfirmDelete(1)));
+    assert_eq!(
+      picker.apply(Key::Backspace),
+      Outcome::Redraw,
+      "the notice goes, though the query did not change"
+    );
+    assert_eq!(picker.apply(Key::Backspace), Outcome::Nothing);
+    picker.apply(Key::Delete);
+    assert_eq!(picker.apply(Key::Enter), Outcome::Run(1));
+    picker.apply(Key::Delete);
+    assert_eq!(picker.apply(Key::Esc), Outcome::Close);
+    assert_eq!(picker.remaining(), 3);
+  }
+
+  #[test]
+  fn a_picker_whose_source_deletes_nothing_says_so_and_deletes_nothing() {
+    let mut picker = state(&["alpha", "beta"], 3);
+    assert_eq!(picker.apply(Key::Delete), Outcome::Redraw);
+    assert_eq!(picker.notice(), Some(Notice::NothingToDelete));
+    assert_eq!(picker.apply(Key::Delete), Outcome::Nothing, "already said");
+    assert_eq!((picker.matches(), picker.remaining()), (&[0, 1][..], 2));
+  }
+
+  #[test]
+  fn a_deleted_row_never_matches_again() {
+    let mut picker = deleting(&["alpha", "beta", "gamma"], 3);
+    picker.apply(Key::Down);
+    picker.apply(Key::Delete);
+    picker.apply(Key::Delete);
+    picker.apply(Key::Char('a'));
+    assert_eq!(picker.matches(), [0, 2]);
+    picker.apply(Key::ClearQuery);
+    assert_eq!(picker.matches(), [0, 2]);
   }
 }

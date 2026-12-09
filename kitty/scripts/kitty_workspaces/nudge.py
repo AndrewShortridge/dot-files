@@ -5,6 +5,11 @@ the kitty process, so each kitty reaches only its own Sidebar. The datagram
 is one row message (row_codec): the whole list of rows, so the Sidebar only
 needs the latest one it has. Sending never blocks, and costs one refused
 datagram when no Sidebar listens.
+
+The watcher does not resend rows it already pushed, so a push sent while a
+new Sidebar was still starting would be lost for good. Once a Sidebar
+listens, it sets the user var LISTENING_VAR on its own window, and the
+watcher's `on_set_user_var` pushes it the rows again.
 """
 
 from __future__ import annotations
@@ -21,6 +26,8 @@ from kitty_workspaces.row_codec import MAX_MESSAGE_BYTES
 _UNHEARD = (*NOBODY_LISTENING, BlockingIOError)
 # One socket for every push this process sends: a push then costs one syscall.
 _SENDER: Final = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK)
+LISTENING_VAR: Final = "kitty_sidebar_listening"
+"""The user var a Sidebar sets on its own window once it listens for pushes."""
 
 
 def nudge_address(uid: int, kitty_pid: int) -> str:
