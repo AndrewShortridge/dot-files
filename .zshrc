@@ -176,6 +176,26 @@ export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/var/lib/fla
 
 alias j="just"
 
+# superfile: quit with `Q` and the shell cd's to superfile's last folder.
+# spf writes `cd '<dir>'` to its lastdir file on that quit; this sources it.
+# Upstream's function (superfile cd_on_quit/cd_on_quit.sh), zsh form. The
+# path comes from the binary, so it follows XDG_STATE_HOME.
+spf() {
+  local last_dir
+  if last_dir="$(command spf path-list --lastdir-file)"; then
+    export SPF_LAST_DIR="$last_dir"
+  else
+    SPF_LAST_DIR=''
+  fi
+
+  command spf "$@"
+
+  if [[ -f "$SPF_LAST_DIR" ]]; then
+    source "$SPF_LAST_DIR"
+    rm -f -- "$SPF_LAST_DIR"
+  fi
+}
+
 # Starship prompt (powerline, config in ~/.config/starship.toml).
 # MUST be last: promptinit's `prompt <theme>` would remove starship's hook.
 eval "$(starship init zsh)"

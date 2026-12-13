@@ -1,0 +1,86 @@
+##############################################
+#                                            #
+#     OneDarkPro, matched to kitty + nvim    #
+#                                            #
+##############################################
+
+# The palette of onedarkpro.nvim's `onedark` theme, laid out the way the nvim
+# and kitty configs use it:
+#   - panel background #1E222A: nvim's `Normal` override
+#     (nvim/lua/andrew/plugins/colorscheme.lua), not onedark's #282c34, so a
+#     superfile pane reads like an nvim buffer.
+#   - modal background #17191d and border #E06C75: nvim's `NormalFloat` and
+#     `FloatBorder` overrides, so a superfile prompt reads like an nvim float.
+#   - border #393e48, active border #61afef: kitty's `inactive_border_color`
+#     and `active_border_color` (kitty/kitty.conf). Every focused panel is
+#     blue, as every focused kitty window is.
+#   - cursor #61afef: kitty's `cursor`.
+#   - selected-item background #414858: onedarkpro's `selection` (Visual).
+# Format reference: https://superfile.dev/configure/custom-theme/
+
+###############################################################################
+#                           Code Syntax Highlighting                          #
+###############################################################################
+
+# Chroma's onedark style, the closest to onedarkpro's syntax colours.
+# https://github.com/alecthomas/chroma/blob/master/styles/onedark.xml
+code_syntax_highlight = "onedark"
+
+###############################################################################
+#                                 Base Colors                                 #
+###############################################################################
+
+#-- Full Screen
+full_screen_fg = "#abb2bf" # onedarkpro fg
+full_screen_bg = "#1E222A" # nvim Normal bg
+
+#-- Gradient
+# Note: This currently only supports two colors.
+gradient_color = ["#61afef", "#c678dd"] # blue -> purple
+directory_icon_color = "#61afef"        # blue, as onedarkpro's file-tree folders
+
+#-- File Panel
+file_panel_fg = "#abb2bf"
+file_panel_bg = "#1E222A"
+file_panel_border = "#393e48"
+file_panel_border_active = "#61afef"
+file_panel_top_directory_icon = "#e5c07b"
+file_panel_top_path = "#e5c07b"
+file_panel_item_selected_fg = "#56b6c2"
+file_panel_item_selected_bg = "#414858"
+
+#-- Footer
+footer_fg = "#abb2bf"
+footer_bg = "#1E222A"
+footer_border = "#393e48"
+footer_border_active = "#61afef"
+
+#-- Sidebar
+sidebar_fg = "#abb2bf"
+sidebar_bg = "#1E222A"
+sidebar_title = "#61afef"
+sidebar_border = "#393e48"
+sidebar_border_active = "#61afef"
+sidebar_item_selected_fg = "#56b6c2"
+sidebar_item_selected_bg = "#414858"
+sidebar_divider = "#5c6370" # onedarkpro gray
+
+#-- Modals
+modal_fg = "#abb2bf"
+modal_bg = "#17191d"            # nvim NormalFloat bg
+modal_border_active = "#E06C75" # nvim FloatBorder fg
+modal_cancel_fg = "#17191d"
+modal_cancel_bg = "#e06c75"
+modal_confirm_fg = "#17191d"
+modal_confirm_bg = "#98c379"
+
+#-- Help Menu
+help_menu_hotkey = "#56b6c2"
+help_menu_title = "#c678dd"
+
+#-- Special
+cursor = "#61afef"  # kitty cursor
+correct = "#98c379" # green
+error = "#e06c75"   # red
+hint = "#56b6c2"    # cyan
+cancel = "#d19a66"  # orange
