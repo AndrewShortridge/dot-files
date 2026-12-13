@@ -6,15 +6,23 @@ shape with the last pass's tells which Workspaces changed; only their tabs
 are then captured in full (`TabRead.capture`: layout state, each window's
 directory and command line), which costs more. Both kitty readers (the kitty
 object reader and its `ls` fallback) give this one model.
+
+The Sidebar's row step reads each tab's shape the same way, then where its
+active window is (`TabRead.active_window`) to find the Workspace repo; that
+too is read only when asked.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+import os
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import TypeVar
 
 from kitty_workspaces.resumable_programs import command_argv
 from kitty_workspaces.snapshot_writer import TabCapture
+
+_Window = TypeVar("_Window")
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +52,57 @@ Capture = Callable[[WindowReports], TabCapture]
 
 
 @dataclass(frozen=True, slots=True)
+class WindowPlace:
+    """Where a window is, as the row step finds a Workspace repo: read only when asked."""
+
+    window_id: int
+    last_focused_at: float
+    """When the window, or any window of its group, last had focus (kitty's monotonic clock); 0 for never."""
+    system_directory: Callable[[], str]
+    """The directory read from the system: its foreground process's, else its first process's; '' when unknown."""
+    is_remote: Callable[[], bool]
+    """Whether it runs ssh to another host: kitty's rule (`Window.child_is_remote`, see `runs_ssh`) over its foreground
+    process group, as far as the reader can find that group's processes (kitty_objects: those below the shell that
+    started the job)."""
+    foreground_group: Callable[[], int | None]
+    """Its foreground process group, which `is_remote` reads; None when unknown, and when `is_remote` costs nothing."""
+
+
+def runs_ssh(argv: Sequence[str]) -> bool:
+    """Whether a process with command line `argv` is ssh: kitty's remote rule, plus kitty's own `kitten ssh`."""
+    if not argv:
+        return False
+    program = os.path.basename(argv[0]).lower()
+    return program == "ssh" or (program == "kitten" and list(argv[1:2]) == ["ssh"])
+
+
+def active_first(groups: Sequence[Sequence[_Window]], active_group: int) -> list[Sequence[_Window]]:
+    """A tab's window groups with its active group (`active_group`, -1 for none) visited first, then all in order."""
+    return [*groups[active_group : active_group + 1], *groups] if active_group >= 0 else list(groups)
+
+
+def focused_last(
+    groups: Sequence[Sequence[_Window]], active_group: int, focused_at: Callable[[_Window], float]
+) -> tuple[_Window, float] | None:
+    """The base window of the group focused last, the active group on a tie, with when; None when every group is empty.
+
+    Both kitty readers find a tab's active window by this rule, so an overlay never stands for its group.
+    """
+    found: tuple[_Window, float] | None = None
+    for group in active_first(groups, active_group):
+        if not group:
+            continue
+        at = max(map(focused_at, group))
+        if found is None or at > found[1]:
+            found = (group[0], at)
+    return found
+
+
+def _no_place() -> WindowPlace | None:
+    return None
+
+
+@dataclass(frozen=True, slots=True)
 class TabRead:
     """A tab's shape: when it is unchanged, so is the tab's snapshot, but for split sizes and windows' directories."""
 
@@ -62,6 +121,8 @@ class TabRead:
     capture: Capture = field(compare=False, repr=False)
     window_tab_ids: tuple[str, ...] = ()
     """The Lasting tab id each window of `groups` carries, flattened in the same order; '' for none."""
+    active_window: Callable[[], WindowPlace | None] = field(default=_no_place, compare=False, repr=False)
+    """The window of its group focused last, the active group on a tie; None when it has none. Read only when called."""
 
     @property
     def lasting_tab_id(self) -> str | None:

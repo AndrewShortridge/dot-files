@@ -9,7 +9,8 @@ existing snapshot reader (kitty_snapshot), so both readers agree on it.
 
 `ls` reports a window's directory as that of its first process, the shell,
 which is where it comes back; a window's command line is that of its first
-foreground process.
+foreground process. Whether a window runs ssh is kitty's own rule on the
+foreground processes `ls` lists (kitty_read.runs_ssh).
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from typing import cast
 from kitty_remote.tree import OSWindow, Tab, Window, focused_os_window
 
 from kitty_workspaces.kitty_objects import SESSION_SKIP_VAR, internals_changed
-from kitty_workspaces.kitty_read import KittyRead, TabRead, WindowReports
+from kitty_workspaces.kitty_read import KittyRead, TabRead, WindowPlace, WindowReports, focused_last, runs_ssh
 from kitty_workspaces.kitty_snapshot import os_window_snapshot, sidebar_window_ids
 from kitty_workspaces.snapshot_writer import LASTING_TAB_ID_VAR, TabCapture, WindowCapture
 from kitty_workspaces.transports import Transport
@@ -77,6 +78,30 @@ def _read_tab(tab: Tab, workspace: str | None) -> TabRead:
         is_active=tab["is_active"],
         capture=lambda reports: _with_reports(capture, reports),
         window_tab_ids=_window_tab_ids(tab, groups),
+        active_window=lambda: _active_window(tab, groups),
+    )
+
+
+def _active_window(tab: Tab, groups: tuple[tuple[int, ...], ...]) -> WindowPlace | None:
+    """The tab's active window (kitty_read.focused_last), as kitty_objects finds it."""
+    try:
+        by_id = {window["id"]: window for window in tab["windows"]}
+        windows = [[by_id[window_id] for window_id in group] for group in groups]
+        found = focused_last(
+            windows, _active_group(tab, groups), lambda window: _number(_window_fields(window)["last_focused_at"])
+        )
+        return None if found is None else _place(*found)
+    except (KeyError, TypeError) as error:
+        raise internals_changed(f"`ls` no longer reports {error}") from error
+
+
+def _place(window: Window, focused_at: float) -> WindowPlace:
+    """Where `window` is; `ls` already applied kitty's own remote rule, so nothing is worth caching (no group)."""
+    cwd = _str(_window_fields(window)["cwd"])
+    processes = _list(_window_fields(window)["foreground_processes"])
+    remote = any(runs_ssh(_process_argv(process)) for process in processes)
+    return WindowPlace(
+        window["id"], focused_at, system_directory=lambda: cwd, is_remote=lambda: remote, foreground_group=lambda: None
     )
 
 
@@ -129,11 +154,19 @@ def _foreground_cmdline(window: Window) -> tuple[str, ...] | None:
     processes = _list(_window_fields(window)["foreground_processes"])
     if not processes:
         return None
-    first = processes[0]
-    if not isinstance(first, dict):
+    return _process_argv(processes[0]) or None
+
+
+def _process_argv(process: object) -> tuple[str, ...]:
+    """The command line of a foreground process, as `ls` reports it."""
+    return tuple(_str(arg) for arg in _list(_process(process)["cmdline"]))
+
+
+def _process(value: object) -> Mapping[str, object]:
+    """A foreground process as `ls` reports it."""
+    if not isinstance(value, dict):
         raise TypeError("a foreground process")
-    process = cast("Mapping[str, object]", first)
-    return tuple(_str(arg) for arg in _list(process["cmdline"])) or None
+    return cast("Mapping[str, object]", value)
 
 
 def _layout_groups(tab: Tab) -> tuple[tuple[int, ...], ...]:

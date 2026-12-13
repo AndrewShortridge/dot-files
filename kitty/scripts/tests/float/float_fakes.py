@@ -251,6 +251,27 @@ class ActionRunningBoss(FakeBoss):
         return self.consumed
 
 
+@dataclass
+class Ticks:
+    """kitty's main loop: what is asked to run on a later tick, run when the test says."""
+
+    pending: list[Callable[[], None]] = field(default_factory=list[Callable[[], None]])
+
+    def later(self, callback: Callable[[], None]) -> None:
+        self.pending.append(callback)
+
+    def tick(self) -> None:
+        """Run what is due on the next tick."""
+        due, self.pending = self.pending, []
+        for callback in due:
+            callback()
+
+    def drain(self) -> None:
+        """Run ticks until nothing is pending."""
+        while self.pending:
+            self.tick()
+
+
 class Kitty:
     """A kitty with one tab holding the pane, and internals that launch the overlay into the pane's group."""
 
@@ -262,11 +283,16 @@ class Kitty:
         self.tab.relayout()
         self.boss = FakeBoss({PANE_ID: self.pane, OTHER_PANE_ID: FakeWindow(OTHER_PANE_ID, self.tab)})
         self.launched: list[Sequence[str]] = []
-        self.pending: list[Callable[[], None]] = []
-        """Callbacks the float left for a later tick of kitty's main loop."""
+        self.ticks = Ticks()
+        """kitty's main loop, where the float leaves callbacks for a later tick."""
         self.cell = CELL
         self.internals = KittyInternals(
-            self._launch, _window_geometry, lambda _os_window_id: self.cell, self.borders_module, _render, self.later
+            self._launch,
+            _window_geometry,
+            lambda _os_window_id: self.cell,
+            self.borders_module,
+            _render,
+            self.ticks.later,
         )
 
     def _launch(self, boss: object, args: Sequence[str], tab: object) -> FakeWindow:
@@ -277,13 +303,9 @@ class Kitty:
         self.tab.relayout()
         return overlay
 
-    def later(self, callback: Callable[[], None]) -> None:
-        self.pending.append(callback)
-
     def tick(self) -> None:
-        """Run what the float left for later."""
-        while self.pending:
-            self.pending.pop(0)()
+        """Run what the float left for later, and what that leaves, until nothing is pending."""
+        self.ticks.drain()
 
     def open(
         self, argv: Sequence[str] = ("stub", "--flag"), over: int = PANE_ID, on_user_var: UserVarHandler | None = None

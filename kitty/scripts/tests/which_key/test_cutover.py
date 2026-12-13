@@ -165,13 +165,15 @@ CONF_CHORDS = [
     (["shift+slash"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py commands"),
     # added post-cutover (Drawer, workspaces-drawer issue 01)
     (["d"], f"launch --type=background --cwd=current {_HOME}/.config/kitty/scripts/drawer.py toggle"),
-    (["s"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/session-picker.sh"),
+    # the Session picker (issue 09 of the Command palette)
+    (["s"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py sessions"),
     (["shift+s"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/ksession-save-prompt.sh"),
     (["f"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py windows"),
     # the Tab picker (issue 07 of the Command palette)
     (["shift+f"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py tabs"),
     (["v"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/scrollback-viewer.sh"),
-    (["o"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/project-loader.sh"),
+    # the Session picker's load mode (issue 11 of the Command palette)
+    (["o"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py load-session"),
 ]
 
 

@@ -118,6 +118,8 @@ SendBorders = Callable[[int, int, Sequence[BorderRect]], None]
 
 AddTimer = Callable[[Callable[[int | None], None], float, bool], int]
 """kitty.fast_data_types.add_timer(callback(timer_id), interval_s, repeats) -> timer_id."""
+Later = Callable[[Callable[[], None]], None]
+"""Runs the callback on a later tick of kitty's main loop."""
 
 
 class Borders(Protocol):
@@ -212,7 +214,7 @@ class KittyInternals:
     borders_module: BordersModule
     render: Callable[[KittyWindow, bool], None]
     """Set whether kitty renders the window, leaving its layout visibility alone."""
-    later: Callable[[Callable[[], None]], None]
+    later: Later
     """Run the callback on a later tick of kitty's main loop, outside any layout."""
 
 
@@ -290,12 +292,18 @@ def load_internals() -> KittyInternals:
     def render(window: KittyWindow, visible: bool) -> None:
         update_window_visibility(window.os_window_id, window.tab_id, window.id, visible)
 
+    return KittyInternals(
+        launch_window, window_geometry, cell_size, cast("BordersModule", borders_module), render, later_by(add_timer)
+    )
+
+
+def later_by(add_timer: AddTimer) -> Later:
+    """Running a callback on kitty's next main-loop tick through kitty's `add_timer`."""
+
     def later(callback: Callable[[], None]) -> None:
         add_timer(lambda _timer_id: callback(), 0, False)
 
-    return KittyInternals(
-        launch_window, window_geometry, cell_size, cast("BordersModule", borders_module), render, later
-    )
+    return later
 
 
 def open_float(

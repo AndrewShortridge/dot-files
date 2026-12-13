@@ -1,14 +1,21 @@
 """Row codec: the Workspace rows kitty pushes to its Sidebar, as one small binary message. Pure, no I/O.
 
 A message is a version byte, a row count byte, then per row in Workspace
-order its flags byte (bit 0: active), its tab count (2 bytes, big-endian),
-the length of its name in bytes (1 byte) and the name in UTF-8. A row's index
-is its place in the message, as Workspace order numbers rows 1, 2, 3, ...
+order its flags byte (bit 0: active, bit 1: Ad-hoc, no Workspace recipe), its
+tab count (2 bytes, big-endian), the length of its name in bytes (1 byte),
+the name in UTF-8, then its Repo status: a status byte (bit 0: the Workspace
+has a Workspace repo, bit 1: linked worktree, bit 2: detached, bits 3-4:
+dirty, bits 5-7: operation, both as repo_status numbers them), the length of
+the branch label in bytes (1 byte) and the label in UTF-8. A row with no
+Workspace repo has a status byte and a label length of 0. A row's index is
+its place in the message, as Workspace order numbers rows 1, 2, 3, ...
 
 At most MAX_ROWS rows of at most MAX_NAME_BYTES each go in a message, so a
 message is never longer than MAX_MESSAGE_BYTES. Rows that do not fit (more
 Workspaces, a longer name or more tabs) are never cut short: the message then
 says only that they did not fit, and the Sidebar reads them from kitty itself.
+A branch label longer than MAX_LABEL_BYTES is the one thing cut instead, at a
+character boundary: it is only shown, and the Sidebar view cuts it anyway.
 """
 
 from __future__ import annotations
@@ -17,19 +24,37 @@ from collections.abc import Sequence
 from typing import Final
 
 from kitty_workspaces.domain import WorkspaceRow
+from kitty_workspaces.repo_status import Dirty, Operation, RepoStatus
 
-VERSION: Final = 1
+VERSION: Final = 3
+"""2 added the Ad-hoc flag, 3 the Repo status; a Sidebar refusing another version reads kitty itself."""
 MAX_ROWS: Final = 64
 MAX_NAME_BYTES: Final = 255
+MAX_LABEL_BYTES: Final = 255
 MAX_TAB_COUNT: Final = 0xFFFF
 _HEADER_BYTES: Final = 2
 """Version, row count."""
-_ROW_BYTES: Final = 4
-"""Flags, tab count (2 bytes), name length; the name follows."""
+_ROW_HEAD_BYTES: Final = 4
+"""Flags, tab count (2 bytes), name length."""
+_REPO_HEAD_BYTES: Final = 2
+"""After the name: the status byte and the label length."""
 _ACTIVE: Final = 0x01
+_AD_HOC: Final = 0x02
+_HAS_REPO: Final = 0x01
+_LINKED_WORKTREE: Final = 0x02
+_DETACHED: Final = 0x04
+_DIRTY_SHIFT: Final = 3
+_DIRTY_MASK: Final = 0x03
+_OPERATION_SHIFT: Final = 5
+_CONTINUATION: Final = 0x80
+"""The top two bits of a UTF-8 byte that continues a character (0b10)."""
 _DID_NOT_FIT: Final = 0xFF
 """The row count of a message whose rows did not fit."""
-MAX_MESSAGE_BYTES: Final = _HEADER_BYTES + MAX_ROWS * (_ROW_BYTES + MAX_NAME_BYTES)
+MAX_MESSAGE_BYTES: Final = _HEADER_BYTES + MAX_ROWS * (
+    _ROW_HEAD_BYTES + MAX_NAME_BYTES + _REPO_HEAD_BYTES + MAX_LABEL_BYTES
+)
+ROWS_DID_NOT_FIT: Final = bytes((VERSION, _DID_NOT_FIT))
+"""The message saying the rows did not fit: the same bytes whatever the rows, so a Sidebar reads kitty on each one."""
 
 
 class RowMessageError(ValueError):
@@ -44,14 +69,41 @@ def encode_rows(rows: Sequence[WorkspaceRow]) -> bytes:
         or any(len(name) > MAX_NAME_BYTES for name in names)
         or any(row.tab_count > MAX_TAB_COUNT for row in rows)
     ):
-        return bytes((VERSION, _DID_NOT_FIT))
+        return ROWS_DID_NOT_FIT
     message = bytearray((VERSION, len(rows)))
     for row, name in zip(rows, names, strict=True):
-        message.append(_ACTIVE if row.is_active else 0)
+        message.append((_ACTIVE if row.is_active else 0) | (_AD_HOC if row.is_ad_hoc else 0))
         message += row.tab_count.to_bytes(2)
         message.append(len(name))
         message += name
+        message.append(_status_byte(row.repo))
+        label = b"" if row.repo is None else _label_bytes(row.repo.branch_label)
+        message.append(len(label))
+        message += label
     return bytes(message)
+
+
+def _status_byte(repo: RepoStatus | None) -> int:
+    if repo is None:
+        return 0
+    return (
+        _HAS_REPO
+        | (_LINKED_WORKTREE if repo.linked_worktree else 0)
+        | (_DETACHED if repo.detached else 0)
+        | repo.dirty << _DIRTY_SHIFT
+        | repo.operation << _OPERATION_SHIFT
+    )
+
+
+def _label_bytes(label: str) -> bytes:
+    """`label` in UTF-8, cut to at most MAX_LABEL_BYTES before a character that would not fit whole."""
+    encoded = label.encode()
+    if len(encoded) <= MAX_LABEL_BYTES:
+        return encoded
+    end = MAX_LABEL_BYTES
+    while encoded[end] & 0xC0 == _CONTINUATION:
+        end -= 1
+    return encoded[:end]
 
 
 def decode_rows(message: bytes) -> tuple[WorkspaceRow, ...]:
@@ -77,15 +129,44 @@ def decode_rows(message: bytes) -> tuple[WorkspaceRow, ...]:
 
 def _decode_row(message: bytes, offset: int, index: int) -> tuple[WorkspaceRow, int]:
     """Row `index` starting at `offset`, and the offset after it."""
-    start = offset + _ROW_BYTES
-    if start > len(message):
+    if offset + _ROW_HEAD_BYTES > len(message):
         raise RowMessageError(f"row {index} is cut short")
     flags, tab_count = message[offset], int.from_bytes(message[offset + 1 : offset + 3])
-    end = start + message[offset + 3]
+    name, offset = _text(message, offset + 3, f"the name of row {index}")
+    if offset + _REPO_HEAD_BYTES > len(message):
+        raise RowMessageError(f"the Repo status of row {index} is cut short")
+    status = message[offset]
+    label, offset = _text(message, offset + 1, f"the branch label of row {index}")
+    row = WorkspaceRow(
+        name, index, bool(flags & _ACTIVE), tab_count, bool(flags & _AD_HOC), _repo(status, label, index)
+    )
+    return row, offset
+
+
+def _text(message: bytes, offset: int, what: str) -> tuple[str, int]:
+    """The UTF-8 text whose length byte is at `offset`, and the offset after it."""
+    end = offset + 1 + message[offset]
     if end > len(message):
-        raise RowMessageError(f"the name of row {index} is cut short")
+        raise RowMessageError(f"{what} is cut short")
     try:
-        name = message[start:end].decode()
+        return message[offset + 1 : end].decode(), end
     except UnicodeDecodeError as error:
-        raise RowMessageError(f"the name of row {index} is not UTF-8") from error
-    return WorkspaceRow(name=name, index=index, is_active=bool(flags & _ACTIVE), tab_count=tab_count), end
+        raise RowMessageError(f"{what} is not UTF-8") from error
+
+
+def _repo(status: int, label: str, index: int) -> RepoStatus | None:
+    if not status & _HAS_REPO:
+        if status or label:
+            raise RowMessageError(f"row {index} has no Workspace repo but a Repo status")
+        return None
+    try:
+        operation = Operation(status >> _OPERATION_SHIFT)
+    except ValueError as error:
+        raise RowMessageError(f"row {index} has an unknown operation {status >> _OPERATION_SHIFT}") from error
+    return RepoStatus(
+        label,
+        detached=bool(status & _DETACHED),
+        linked_worktree=bool(status & _LINKED_WORKTREE),
+        operation=operation,
+        dirty=Dirty(status >> _DIRTY_SHIFT & _DIRTY_MASK),
+    )

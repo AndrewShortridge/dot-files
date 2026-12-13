@@ -1,1 +1,1 @@
-Run: `bash scripts/tests/ssh_hosts/run.sh` from the repo root (or just execute the script directly); each subdirectory is a fixture whose `config` is parsed by `scripts/lib/ssh_hosts.sh` and diffed against `expected.txt`.
+Fixtures for the Session picker's ssh host enumeration (`scripts/pickers/ssh_hosts.py`): each subdirectory's `config` (none in `09-missing-config`) names the hosts in its `expected.txt`, sorted and unique. `scripts/tests/picker/test_ssh_hosts.py` reads them; run it with `bash scripts/tests/picker/run.sh`.

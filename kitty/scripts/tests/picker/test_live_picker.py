@@ -155,6 +155,15 @@ class LiveCommandPaletteTest(_PaletteCase):
         self.assertEqual(self.new_row_files(), set())
         self.assertLogClean(self.kitty)
 
+    def test_ctrl_d_deletes_nothing_and_says_so(self) -> None:
+        palette = open_picker(self, self.kitty, "commands")
+        self.kitty.press("ctrl+d", palette)
+        self.assertIsNotNone(poll(lambda: shows(self.kitty, palette, "nothing to delete here")))
+        self.kitty.press("escape", palette)
+
+        self.closes(palette)
+        self.assertLogClean(self.kitty)
+
     def test_ctrl_j_and_ctrl_k_move_the_selection_and_wrap(self) -> None:
         palette = open_picker(self, self.kitty, "commands")
         type_text(self.kitty.address, "close window")
@@ -188,7 +197,7 @@ class LiveCommandPaletteTest(_PaletteCase):
         line = self.selected_line(palette, "session picker")
         self.assertRegex(line, r"session picker\s+␣ s\s+Sessions")
         self.assertTrue(
-            poll(lambda: shows(self.kitty, palette, "session-picker.sh")), "the footer shows the raw action"
+            poll(lambda: shows(self.kitty, palette, "picker_kitten.py sessions")), "the footer shows the raw action"
         )
         self.kitty.press("escape", palette)
 

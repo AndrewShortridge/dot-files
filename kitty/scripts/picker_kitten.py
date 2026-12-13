@@ -2,7 +2,8 @@
 
 A no-UI kitten, loaded as kitten_loading says, with `args` = [kitten path,
 Picker source name]: `commands` for the Command palette, `workspaces` for the
-Workspace picker, `windows` for the Window picker, `tabs` for the Tab picker.
+Workspace picker, `windows` for the Window picker, `tabs` for the Tab picker,
+`sessions` for the Session picker, `load-session` for its load mode.
 The launcher shows its own failures in kitty's error window; this shows the
 rest there too: a missing kitty internal as its message, anything else as its
 traceback.

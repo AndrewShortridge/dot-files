@@ -2,7 +2,10 @@
 
 The fake Boss answers an in-process `ls` from the same objects, as kitty
 does, so the kitty object reader and its `ls` fallback can be compared on one
-kitty. Lives in the package next to fakes.py for the same reason.
+kitty. Lives in the package next to fakes.py for the same reason. `no_repos`
+gives the row step Workspace repos that find no repository, so a row step
+run from inside this repo's checkout shows no Repo status. FakeRepoFiles and
+FakeSpawner stand in for the Repo status store's files and dirty checks.
 """
 
 from __future__ import annotations
@@ -10,12 +13,90 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from kitty_workspaces_reports import WindowReportStore
 
 from kitty_workspaces.fakes import FakeClock
 from kitty_workspaces.kitty_objects import SESSION_SKIP_VAR
 from kitty_workspaces.kitty_snapshot import SIDEBAR_VAR
+from kitty_workspaces.repo_files import PathKind
+from kitty_workspaces.repo_status import Dirty
+from kitty_workspaces.workspace_repos import WorkspaceRepos
+
+
+@dataclass
+class FakeRepoFiles:
+    """git directories holding nothing but a `HEAD`, read from `heads` (git directory to its bytes) when asked."""
+
+    heads: dict[str, bytes] = field(default_factory=dict[str, bytes])
+
+    def kind(self, path: str) -> PathKind:
+        raise FileNotFoundError(path)
+
+    def read_bytes(self, path: str, limit: int) -> bytes:
+        head = self.heads.get(os.path.dirname(path)) if os.path.basename(path) == "HEAD" else None
+        if head is None:
+            raise FileNotFoundError(path)
+        return head[:limit]
+
+    def real_path(self, path: str) -> str:
+        return path
+
+
+@dataclass(eq=False)
+class FakeCheck:
+    """A dirty check that runs until the test `finish`es it."""
+
+    work_tree: str
+    outcome: Dirty | None = None
+    closed: bool = False
+
+    def poll(self) -> Dirty | None:
+        return self.outcome
+
+    def close(self) -> None:
+        self.closed = True
+
+    def finish(self, dirty: Dirty) -> None:
+        self.outcome = dirty
+
+
+@dataclass
+class FakeSpawner:
+    """Starts FakeChecks, every one it started kept in `started`; with `fails`, each start fails as without git."""
+
+    started: list[FakeCheck] = field(default_factory=list[FakeCheck])
+    fails: bool = False
+
+    def start(self, work_tree: str) -> FakeCheck:
+        if self.fails:
+            raise FileNotFoundError(work_tree)
+        check = FakeCheck(work_tree)
+        self.started.append(check)
+        return check
+
+    def running(self) -> list[FakeCheck]:
+        """The checks started and not closed, in the order they started."""
+        return [check for check in self.started if not check.closed]
+
+    def work_trees(self) -> list[str]:
+        """The work tree of each check started, in the order they started."""
+        return [check.work_tree for check in self.started]
+
+
+def no_repos() -> WorkspaceRepos:
+    """Workspace repos in which no window is in a repository."""
+    return WorkspaceRepos(WindowReportStore(), FakeRepoFiles(), None)
+
+
+@dataclass(frozen=True)
+class WindowRef:
+    """A kitty Window as old watcher tests hand it over: an id and nothing else to read."""
+
+    id: int
 
 
 @dataclass
@@ -189,9 +270,9 @@ def _ls_tab(tab: FakeKittyTab, is_active: bool, os_window_docks: list[FakeGroup]
                 "is_active": group is active,
                 "session_name": window.created_in_session_name,
                 "user_vars": window.user_vars,
-                "cwd": os.getcwd(),
+                "cwd": _proc_cwd(window.child.pid),
                 "last_focused_at": window.last_focused_at,
-                "foreground_processes": _foreground_processes(window.child.pid),
+                "foreground_processes": _foreground_processes(window.child),
             }
             for group in [*tab.windows.groups, *docks]
             for window in group.windows
@@ -204,11 +285,61 @@ def _ls_tab(tab: FakeKittyTab, is_active: bool, os_window_docks: list[FakeGroup]
     }
 
 
-def _foreground_processes(pid: int | None) -> list[dict[str, object]]:
-    """The window's foreground process as kitty's `ls` reports it: its child process, read from /proc like kitty."""
+def _foreground_processes(child: FakeChild) -> list[dict[str, object]]:
+    """The window's foreground processes as kitty's `ls` reports them, read from /proc like kitty.
+
+    A child with a terminal (`child_fd`) lists, as kitty does, every process
+    of the terminal's foreground process group (`tcgetpgrp`), found by
+    asking every process of the system; none when the terminal is gone.
+    Without one, the child process stands for that group: the child first,
+    then every other process of its group. The test process, every window's
+    default child, stands for a shell at its prompt and is listed alone: its
+    group is the test runner's.
+    """
+    processes: list[dict[str, object]] = []
+    for process in _listed_processes(child):
+        try:
+            raw = Path(f"/proc/{process}/cmdline").read_bytes()
+        except OSError:
+            continue
+        if cmdline := [os.fsdecode(arg) for arg in raw.split(b"\0")[:-1]]:
+            processes.append({"pid": process, "cmdline": cmdline, "cwd": _proc_cwd(process)})
+    return processes
+
+
+def _listed_processes(child: FakeChild) -> list[int]:
+    """The processes `_foreground_processes` lists for `child`, in kitty's order."""
+    if child.child_fd is not None:
+        try:
+            return _group_members(os.tcgetpgrp(child.child_fd))
+        except OSError:
+            return []
+    pid = child.pid
+    if pid is None:
+        return []
+    if pid == os.getpid():
+        return [pid]
     try:
-        raw = b"" if pid is None else Path(f"/proc/{pid}/cmdline").read_bytes()
+        group = os.getpgid(pid)
     except OSError:
-        raw = b""
-    cmdline = [os.fsdecode(arg) for arg in raw.split(b"\0")[:-1]]
-    return [{"pid": pid, "cmdline": cmdline, "cwd": os.getcwd()}] if cmdline else []
+        return [pid]
+    return [pid, *(other for other in _group_members(group) if other != pid)]
+
+
+def _group_members(group: int) -> list[int]:
+    """Every process in process group `group`."""
+    members: list[int] = []
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            with suppress(OSError):  # a process that just ended
+                if os.getpgid(int(entry)) == group:
+                    members.append(int(entry))
+    return members
+
+
+def _proc_cwd(pid: int | None) -> str:
+    """The directory of the window's child process, as kitty's `ls` reports it; the test's when it has none."""
+    try:
+        return os.getcwd() if pid is None else os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        return os.getcwd()

@@ -3,21 +3,17 @@
 # sessions are currently live.
 #
 # A "project session" is any OS window whose wm_class matches
-# `kitty-project-<name>` (the convention used by session-picker.sh's spawn
-# path and by `ksession restore` output). This helper enumerates every
+# `kitty-project-<name>` (the class the Session picker opens projects under
+# and `ksession restore` uses). This helper enumerates every
 # kitty process by walking /tmp/kitty-* sockets, queries each via
-# `kitty @ ls`, and emits the deduped set of project names.
+# `kitty @ ls`, and emits one line per project OS window.
 #
 # Sourceable. Requires `jq` on PATH.
 #
 # Exposed functions:
 #
-#   running_session_names
-#       Prints one project name per line to stdout (sorted, deduped).
-#       Excludes the `ssh-*` ephemeral namespace (those windows count as
-#       running for session-picker.sh's dedup, but ksession / .conf
-#       files never reference them; surfacing them here would just add
-#       noise).
+#   running_session_details
+#       Prints one TSV line per running project OS window (see below).
 #
 #   current_session_name [kitty_window_id]
 #       Prints the project name of the OS window that contains the given
@@ -28,17 +24,12 @@
 # Both functions are read-only; failures are silent (stale sockets,
 # missing jq, no matches → empty output, exit 0).
 
-running_session_names() {
-  running_session_details | awk -F'\t' 'NF { print $1 }' | LC_ALL=C sort -u
-}
-
 # Emits one TSV line per running `kitty-project-<name>` OS window:
 #   <name>\t<pid>\t<osw_id>\t<active_tab_title>\t<num_tabs>\t<active_cwd>
 #
-# Fields match the metadata that session-picker.sh's Pass 1 renders in the
-# running-row display column, so the other pickers can mirror the format
-# verbatim. `ssh-*` ephemeral sessions are excluded (same rationale as
-# running_session_names).
+# Fields are the running-row metadata the save prompt (ksession-save-prompt.sh)
+# renders in its display column. `ssh-*` ephemeral sessions are excluded: ksession and its .conf
+# files never reference them, so listing them would only add noise.
 running_session_details() {
   command -v jq >/dev/null 2>&1 || return 0
   local sock ls_json pid

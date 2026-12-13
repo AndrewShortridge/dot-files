@@ -1,14 +1,16 @@
-//! Selection movement, scrolling and query editing against a naive model, over random key sequences.
+//! Selection movement, scrolling, query editing and deleting rows against a naive model, over random key sequences.
 //!
 //! The rows and queries use only `a`, `b`, `c` and spaces, so every query is plain fuzzy words: a row matches when
-//! each word is a subsequence of its title or of one of its fields marked `search`. The viewport is 1 to 3 rows,
-//! so wrapping, paging and scrolling reach both ends within a few keys. The model checks which rows match, not
-//! their order; it takes the order from the Picker to check what Enter and a click run. The seed is printed; rerun
+//! each word is a subsequence of its title or of one of its fields marked `search`, and was not deleted. The
+//! viewport is 1 to 3 rows, so wrapping, paging and scrolling reach both ends within a few keys. Half the runs are
+//! of a Picker source that deletes rows. The model checks which rows match, not their order; it takes the order from
+//! the Picker to check what Enter, a click and a delete act on, and after a delete it looks up in the Picker's new
+//! order the row that should now be selected, the window judged by its invariants alone. The seed is printed; rerun
 //! one with `PICKER_SEED=<seed>`.
 
 use picker::matching::part_text;
 use picker::protocol::{Field, Row};
-use picker::state::{Key, Outcome, State};
+use picker::state::{Key, Notice, Outcome, State};
 
 const DEFAULT_SEED: u64 = 0x5eed_0001;
 const RUNS: usize = 200;
@@ -22,9 +24,29 @@ struct Model {
   selected: usize,
   offset: usize,
   height: usize,
+  deletes: bool,
+  /// Per row, whether it was deleted.
+  deleted: Vec<bool>,
+  /// The row the last key, a Delete, asked to delete: the next Delete on it deletes it.
+  pending: Option<usize>,
+  /// Whether the last key was a Delete in a Picker that deletes nothing.
+  told_nothing: bool,
 }
 
 impl Model {
+  fn new(rows: usize, height: usize, deletes: bool) -> Self {
+    Self {
+      query: String::new(),
+      selected: 0,
+      offset: 0,
+      height,
+      deletes,
+      deleted: vec![false; rows],
+      pending: None,
+      told_nothing: false,
+    }
+  }
+
   fn matches(&self, rows: &[Row]) -> Vec<usize> {
     let words: Vec<&str> = self.query.split_whitespace().collect();
     (0..rows.len())
@@ -34,15 +56,81 @@ impl Model {
         let fields: Vec<&str> = std::iter::once(row.title.as_str())
           .chain(searched.map(|field| field.text.as_str()))
           .collect();
-        words
-          .iter()
-          .all(|word| fields.iter().any(|field| is_subsequence(word, field)))
+        !self.deleted[index]
+          && words
+            .iter()
+            .all(|word| fields.iter().any(|field| is_subsequence(word, field)))
       })
       .collect()
   }
 
-  /// Act on `key` over the matches `ordered`, best first; what the Picker should answer.
+  fn remaining(&self) -> usize {
+    self.deleted.iter().filter(|&&deleted| !deleted).count()
+  }
+
+  /// What the footer shows instead of the selected row's footer.
+  fn notice(&self) -> Option<Notice> {
+    if self.told_nothing {
+      Some(Notice::NothingToDelete)
+    } else {
+      self.pending.map(Notice::ConfirmDelete)
+    }
+  }
+
+  /// Act on `key` over the matches `ordered`, best first; what the Picker should answer. Every key forgets the row
+  /// asked about; a changed footer is a change to draw.
   fn apply(&mut self, key: Key, ordered: &[usize]) -> Outcome {
+    let shown = self.notice();
+    let pending = self.pending.take();
+    self.told_nothing = false;
+    let outcome = if key == Key::Delete {
+      self.delete(pending, ordered)
+    } else {
+      self.act(key, ordered)
+    };
+    match outcome {
+      Outcome::Nothing if self.notice() != shown => Outcome::Redraw,
+      outcome => outcome,
+    }
+  }
+
+  /// A Delete: in a Picker that deletes nothing it says so; else it deletes the selected row when the key before
+  /// asked about that row, and asks about it otherwise.
+  fn delete(&mut self, pending: Option<usize>, ordered: &[usize]) -> Outcome {
+    if !self.deletes {
+      self.told_nothing = true;
+      return Outcome::Nothing;
+    }
+    let Some(&row) = ordered.get(self.selected) else {
+      return Outcome::Nothing;
+    };
+    if pending == Some(row) {
+      self.deleted[row] = true;
+      return Outcome::Delete {
+        row,
+        close: self.remaining() == 0,
+      };
+    }
+    self.pending = Some(row);
+    Outcome::Nothing
+  }
+
+  /// The selected match of `ordered` was deleted, leaving the Picker's matches `now` and window `offset`: select the
+  /// match after it, or the one before when it was the last, wherever `now` has it; take the window as it is.
+  fn follow_delete(&mut self, ordered: &[usize], now: &[usize], offset: usize, context: &str) {
+    let next = ordered
+      .get(self.selected + 1)
+      .or_else(|| self.selected.checked_sub(1).and_then(|before| ordered.get(before)));
+    self.selected = next.map_or(0, |row| {
+      now
+        .iter()
+        .position(|match_row| match_row == row)
+        .unwrap_or_else(|| panic!("row {row} is no longer a match: {context}"))
+    });
+    self.offset = offset;
+  }
+
+  fn act(&mut self, key: Key, ordered: &[usize]) -> Outcome {
     let before = self.clone();
     match key {
       Key::Enter => {
@@ -108,11 +196,16 @@ impl Model {
       }
       _ => return,
     }
+    self.follow_selection();
+  }
+
+  /// Scroll the window as little as it takes to show the selection.
+  fn follow_selection(&mut self) {
     if self.selected < self.offset {
       self.offset = self.selected;
     }
-    if self.selected >= self.offset + height {
-      self.offset = self.selected + 1 - height;
+    if self.selected >= self.offset + self.height {
+      self.offset = self.selected + 1 - self.height;
     }
   }
 }
@@ -148,7 +241,7 @@ fn random_rows(rng: &mut fastrand::Rng) -> Vec<Row> {
 }
 
 fn random_key(rng: &mut fastrand::Rng, height: usize) -> Key {
-  match rng.usize(0..20) {
+  match rng.usize(0..24) {
     0..=5 => Key::Char(ALPHABET[rng.usize(..ALPHABET.len())]),
     6 | 7 => Key::Backspace,
     8 => Key::DeleteWord,
@@ -160,20 +253,17 @@ fn random_key(rng: &mut fastrand::Rng, height: usize) -> Key {
     16 => Key::ScrollUp,
     17 => Key::ScrollDown,
     18 => Key::Click(rng.usize(0..=height)),
-    _ => Key::Enter,
+    19 => Key::Enter,
+    _ => Key::Delete,
   }
 }
 
 fn check_run(rng: &mut fastrand::Rng, run: usize) {
   let rows = random_rows(rng);
   let height = rng.usize(1..=3);
-  let mut picker = State::new(rows.clone(), height);
-  let mut model = Model {
-    query: String::new(),
-    selected: 0,
-    offset: 0,
-    height,
-  };
+  let deletes = rng.bool();
+  let mut picker = State::new(rows.clone(), height).deleting(deletes);
+  let mut model = Model::new(rows.len(), height, deletes);
   for step in 0..KEYS_PER_RUN {
     let key = random_key(rng, height);
     let ordered = picker.matches().to_vec();
@@ -184,19 +274,38 @@ fn check_run(rng: &mut fastrand::Rng, run: usize) {
       model.query
     );
     assert_eq!(outcome, expected, "{context}");
-    let mut matched = picker.matches().to_vec();
-    matched.sort_unstable();
-    assert_eq!(matched, model.matches(&rows), "{context}");
-    assert_eq!(picker.query(), model.query, "{context}");
-    assert_eq!(picker.selected(), model.selected, "{context}");
-    assert_eq!(picker.offset(), model.offset, "{context}");
-    if !picker.matches().is_empty() {
-      let selected = picker.matches()[picker.selected()];
-      assert!(picker.visible().contains(&selected), "{context}");
+    if matches!(outcome, Outcome::Delete { .. }) {
+      model.follow_delete(&ordered, picker.matches(), picker.offset(), &context);
     }
-    assert!(picker.visible().len() <= height, "{context}");
-    check_highlights(&picker, &rows, &context);
+    check_state(&picker, &model, &rows, &context);
   }
+}
+
+/// The Picker matches what the model does, and its view is sound.
+fn check_state(picker: &State, model: &Model, rows: &[Row], context: &str) {
+  let mut matched = picker.matches().to_vec();
+  matched.sort_unstable();
+  assert_eq!(matched, model.matches(rows), "{context}");
+  assert_eq!(picker.query(), model.query, "{context}");
+  assert_eq!(picker.selected(), model.selected, "{context}");
+  assert_eq!(picker.offset(), model.offset, "{context}");
+  assert_eq!(picker.notice(), model.notice(), "{context}");
+  assert_eq!(picker.remaining(), model.remaining(), "{context}");
+  check_view(picker, model.height, context);
+  check_highlights(picker, rows, context);
+}
+
+/// The selection is in view, and the window of `height` rows is full while there are matches to fill it.
+fn check_view(picker: &State, height: usize, context: &str) {
+  if !picker.matches().is_empty() {
+    let selected = picker.matches()[picker.selected()];
+    assert!(picker.visible().contains(&selected), "{context}");
+  }
+  assert!(picker.visible().len() <= height, "{context}");
+  assert!(
+    picker.offset() <= picker.matches().len().saturating_sub(height),
+    "a blank slot while there are matches to fill it: {context}"
+  );
 }
 
 /// Highlights are only on the rows in view, and each names whole characters of its part's text.

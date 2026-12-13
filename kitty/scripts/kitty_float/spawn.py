@@ -26,11 +26,22 @@ fd, READY_FD, named in its environment (READY_ENV, as systemd's LISTEN_FDS
 names its fds): it reads that to end-of-file before it reads its size. Its
 write end closes as `launching` exits, once the float host has installed the
 float and kitty has sized the window as the box.
+
+While `NoFork.starting_session_windows` is entered, around one tab of a
+Session that pickers.session_load adds, every window's program starts the same
+way through a system Python running SESSION_WINDOW, which does the rest of what
+kitty's forked child does: it waits for kitty's own ready pipe (kitty closes it
+once the window is sized and its restored scrollback written), changes to the
+window's cwd (or stays put, or goes to `/`, as kitty does), resets SIGPIPE and
+SIGXFSZ, which Python ignores, and execs the program with kitty's argv and
+environment, or kitty's hold kitten when it cannot. A window kitty hands stdin
+data, extra fds or forwarded stdio starts through kitty's fork as before.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
@@ -50,6 +61,34 @@ READY_ENV: Final = "KITTY_FLOAT_READY_FD"
 SCOPE_DELAY_S: Final = 0.05
 """How long after the launch kitty moves the program into its systemd scope: well after the first frame (about
 5 ms), which the 1.5-4.5 ms call on kitty's main thread would otherwise hold up."""
+SESSION_WINDOW: Final = """\
+import os, signal, sys
+cwd, exe, kitten, *argv = sys.argv[1:]
+os.read(3, 1)
+os.close(3)
+try:
+    os.chdir(cwd)
+except OSError:
+    if not os.access(".", os.X_OK):
+        try:
+            os.chdir("/")
+        except OSError:
+            pass
+for number in (signal.SIGPIPE, signal.SIGXFSZ):
+    signal.signal(number, signal.SIG_DFL)
+try:
+    os.execvp(exe, argv)
+except OSError as error:
+    os.write(2, f"Failed to launch child: {exe}\\nWith error: {error.strerror}\\n".encode())
+try:
+    os.execlp(kitten, "kitten", "__hold_till_enter__")
+except OSError:
+    os._exit(1)
+"""
+"""What a Session window's Python runs (`-c`, then cwd, exe, kitten_exe and argv): kitty's forked child from its
+wait for "ready" on fd 3 (child.c:225-250 at kitty 0.51.1)."""
+SESSION_PYTHON_PATH: Final = os.defpath
+"""Where the Python that starts Session windows is looked up: the system's, never a user's or kitty's own."""
 _RELIED_ON_BY: Final = "kitty_float's no-fork launch (scripts/kitty_float/spawn.py)"
 _SPAWN_PARAMETERS: Final = (
     "exe",
@@ -100,7 +139,8 @@ class PosixSpawn(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class NoFork:
-    """kitty's spawn and systemd scope call, and what replaces them while `launching` is entered (load_no_fork)."""
+    """kitty's spawn and systemd scope call, and what replaces them while `launching` or `starting_session_windows`
+    is entered (load_no_fork)."""
 
     kitty: SpawnModule
     posix_spawn: PosixSpawn
@@ -112,29 +152,76 @@ class NoFork:
         """While entered, kitty starts a window's program with posix_spawn and moves it into its systemd scope
         SCOPE_DELAY_S later; on exit, both are kitty's own again and the program's READY_FD is at end-of-file.
         Enter it around exactly one launch, on kitty's main thread."""
-        kitty = self.kitty
-        spawn, move_into_scope = kitty.spawn, kitty.systemd_move_pid_into_new_scope
         ready_read, ready_write = os.pipe()
-        kitty.spawn = partial(self._spawn, ready_read)
+        try:
+            with self._swapped(partial(self._spawn, ready_read)):
+                yield
+        finally:
+            os.close(ready_read)
+            os.close(ready_write)
+
+    @contextmanager
+    def starting_session_windows(self, python: str) -> Generator[None]:
+        """While entered, kitty starts each window's program through `python` running SESSION_WINDOW, with
+        posix_spawn, and moves it into its systemd scope SCOPE_DELAY_S later; a window kitty hands stdin data, extra
+        fds or forwarded stdio forks kitty as before. On exit, both are kitty's own again. Enter it around one tab's
+        launches, on kitty's main thread."""
+        with self._swapped(partial(self._spawn_session_window, self.kitty.spawn, python)):
+            yield
+
+    @contextmanager
+    def _swapped(self, spawn: Callable[..., int]) -> Generator[None]:
+        """While entered, kitty's spawn is `spawn` and its scope call runs SCOPE_DELAY_S later."""
+        kitty = self.kitty
+        kitty_spawn, move_into_scope = kitty.spawn, kitty.systemd_move_pid_into_new_scope
+        kitty.spawn = spawn
         kitty.systemd_move_pid_into_new_scope = partial(self._move_later, move_into_scope)
         try:
             yield
         finally:
-            kitty.spawn, kitty.systemd_move_pid_into_new_scope = spawn, move_into_scope
-            os.close(ready_read)
-            os.close(ready_write)
+            kitty.spawn, kitty.systemd_move_pid_into_new_scope = kitty_spawn, move_into_scope
 
     def _spawn(self, ready: int, *args: object) -> int:
         """kitty.fast_data_types.spawn as posix_spawn: the program on the pty `slave`, `ready` as its READY_FD."""
-        if len(args) != len(_SPAWN_PARAMETERS):
-            raise KittyInternalsMissing(f"kitty.fast_data_types.spawn({', '.join(_SPAWN_PARAMETERS)})", _RELIED_ON_BY)
-        named: dict[str, object] = dict(zip(_SPAWN_PARAMETERS, args, strict=True))
-        env = {key: value for key, _, value in (entry.partition("=") for entry in _items(named, "env", str))}
+        named = _named(args)
+        env = _environment(named)
         env[READY_ENV] = str(READY_FD)
+        argv = list(_items(named, "argv", str))
+        return self._start(_one(named, "exe", str), argv, env, named, ready)
+
+    def _spawn_session_window(self, kitty_spawn: Callable[..., int], python: str, *args: object) -> int:
+        """kitty.fast_data_types.spawn as posix_spawn of `python` running SESSION_WINDOW on the pty `slave`, kitty's
+        ready pipe as its fd 3; kitty's own `kitty_spawn` when the window takes stdin data, fds or forwarded stdio."""
+        named = _named(args)
+        if (
+            _one(named, "stdin_read_fd", int) > -1
+            or _items(named, "pass_fds", int)
+            or _one(named, "forward_stdio", int)
+        ):
+            return kitty_spawn(*args)
+        argv = [
+            python,
+            "-I",
+            "-S",
+            "-c",
+            SESSION_WINDOW,
+            _one(named, "cwd", str),
+            _one(named, "exe", str),
+            _one(named, "kitten_exe", str),
+            *_items(named, "argv", str),
+        ]
+        return self._start(python, argv, _environment(named), named, _one(named, "ready_read_fd", int))
+
+    def _start(
+        self, path: str, argv: list[str], env: Mapping[str, str], named: Mapping[str, object], ready: int
+    ) -> int:
+        """posix_spawn `path` as kitty's forked child starts: a session leader on the pty `slave` of kitty's spawn
+        call `named`, kitty's handled signals and SIGPIPE and SIGXFSZ at their defaults, none blocked, `ready` as its
+        READY_FD and every later fd closed."""
         tty = os.ttyname(_one(named, "slave", int))
         return self.posix_spawn(
-            _one(named, "exe", str),
-            list(_items(named, "argv", str)),
+            path,
+            argv,
             env,
             file_actions=[
                 (os.POSIX_SPAWN_OPEN, 0, tty, os.O_RDWR, 0),
@@ -159,6 +246,11 @@ class NoFork:
         self.kitty.add_timer(move, SCOPE_DELAY_S, False)
 
 
+def session_python() -> str | None:
+    """The system Python that starts Session windows (SESSION_PYTHON_PATH); None when there is none."""
+    return shutil.which("python3", path=SESSION_PYTHON_PATH)
+
+
 def load_no_fork() -> NoFork:
     """The no-fork launch over the running kitty; raises KittyInternalsMissing naming the first internal missing."""
     fast_data_types = kitty_module("kitty.fast_data_types", _RELIED_ON_BY)
@@ -168,6 +260,18 @@ def load_no_fork() -> NoFork:
     if not isinstance(closefrom, int):
         raise KittyInternalsMissing("os.POSIX_SPAWN_CLOSEFROM", _RELIED_ON_BY)
     return NoFork(cast("SpawnModule", fast_data_types), os.posix_spawn, closefrom)
+
+
+def _named(args: Sequence[object]) -> dict[str, object]:
+    """kitty's spawn call `args` by parameter name; raises KittyInternalsMissing when kitty passes other parameters."""
+    if len(args) != len(_SPAWN_PARAMETERS):
+        raise KittyInternalsMissing(f"kitty.fast_data_types.spawn({', '.join(_SPAWN_PARAMETERS)})", _RELIED_ON_BY)
+    return dict(zip(_SPAWN_PARAMETERS, args, strict=True))
+
+
+def _environment(named: Mapping[str, object]) -> dict[str, str]:
+    """The program's environment in kitty's spawn call `named`, from its `NAME=value` entries."""
+    return {key: value for key, _, value in (entry.partition("=") for entry in _items(named, "env", str))}
 
 
 def _one(named: Mapping[str, object], name: str, kind: type[_T]) -> _T:

@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from kitty_workspaces_recency import WorkspaceRecency
+from kitty_workspaces_reports import WindowReportStore
 
 from kitty_workspaces.kitty_read import KittyRead, TabRead, WindowReports
 
@@ -68,6 +69,7 @@ class ChangeTracker:
         run_pass: Callable[[], None],
         burst_s: float = BURST_S,
         recency: WorkspaceRecency | None = None,
+        report_store: WindowReportStore | None = None,
     ) -> None:
         self._arm_timer = arm_timer
         self._run_pass = run_pass
@@ -75,8 +77,8 @@ class ChangeTracker:
         self._armed = False
         self._ended = False
         self._marked_windows: set[int] = set()
-        self._reported_cwds: dict[int, str] = {}
-        self._commands: dict[int, str] = {}
+        self._reports = WindowReportStore() if report_store is None else report_store
+        """The shell-integration reports; the watcher hands in this kitty's own (kitty_workspaces_reports)."""
         self._last_shapes: dict[str, tuple[TabRead, ...]] = {}
         self._last_tab_groups: dict[str, tuple[int, ...]] = {}
         self.recency = WorkspaceRecency() if recency is None else recency
@@ -85,17 +87,17 @@ class ChangeTracker:
     @property
     def reported_cwds(self) -> Mapping[int, str]:
         """The directory each window last reported through shell integration."""
-        return self._reported_cwds
+        return self._reports.cwds
 
     @property
     def commands(self) -> Mapping[int, str]:
         """The command line each window's shell is running, as shell integration reported it."""
-        return self._commands
+        return self._reports.commands
 
     @property
     def reports(self) -> WindowReports:
         """Both of the above, as a pass hands them to the tabs it captures."""
-        return WindowReports(cwds=self._reported_cwds, commands=self._commands)
+        return WindowReports(cwds=self._reports.cwds, commands=self._reports.commands)
 
     def tab_bar_changed(self) -> None:
         self._request_pass()
@@ -108,19 +110,19 @@ class ChangeTracker:
     def cwd_reported(self, window_id: int, cwd: str) -> None:
         if self._ended:
             return
-        self._reported_cwds[window_id] = cwd
+        self._reports.cwd_reported(window_id, cwd)
         self._mark_window(window_id)
 
     def command_started(self, window_id: int, cmdline: str) -> None:
         if self._ended:
             return
-        self._commands[window_id] = cmdline
+        self._reports.command_started(window_id, cmdline)
         self._mark_window(window_id)
 
     def command_stopped(self, window_id: int) -> None:
         if self._ended:
             return
-        self._commands.pop(window_id, None)
+        self._reports.command_stopped(window_id)
         self._mark_window(window_id)
 
     def quit_confirmed(self) -> None:
@@ -157,9 +159,7 @@ class ChangeTracker:
         self._last_shapes = dict(plan.shapes)
         self._last_tab_groups = dict(plan.tab_groups)
         self._marked_windows.clear()
-        for store in (self._reported_cwds, self._commands):
-            for window_id in store.keys() - plan.window_ids:
-                del store[window_id]
+        self._reports.keep_only(plan.window_ids)
 
     def failed(self) -> None:
         """The pass failed part-way: the next pass builds every Workspace again."""

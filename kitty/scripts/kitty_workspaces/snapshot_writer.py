@@ -11,6 +11,11 @@ user var written is the tab's Lasting tab id, as
 `--var` on each of its windows' `launch` lines, so a restored tab carries the
 id it had; no other window user var, the ksession skip var among them, is.
 
+A Workspace recipe saved with `g s` is the same text in recipe mode
+(`recipe_text`): no Lasting tab id and no OS window mark, because a recipe
+starts its Workspace fresh, in one OS window, and two opens of one recipe
+must not share ids.
+
 kitty reads a session line by line, splits `launch` lines shell-style and
 expands `$VAR` in titles and launch options, with `$$` a literal `$`
 (kitty 0.51.1 session.py `parse_session`); the writer quotes for exactly that.
@@ -38,6 +43,9 @@ from kitty_workspaces.resumable_programs import NO_RESUMABLE_PROGRAMS, Resumable
 
 HEADER: Final = (
     "# Workspace snapshot kept by the Main kitty (kitty_workspaces.snapshot_writer); rewritten on every change."
+)
+RECIPE_HEADER: Final = (
+    "# Workspace recipe saved with `g s` (kitty_workspaces.snapshot_writer); opening the Workspace starts it from this."
 )
 _UNSERIALIZE_FLAG: Final = "kitty-unserialize-data="
 LASTING_TAB_ID_VAR: Final = "lasting_tab_id"
@@ -87,17 +95,26 @@ def snapshot_text(tabs: Sequence[TabCapture], rules: ResumableRules = NO_RESUMAB
 
     Each window runs the command `rules` start again for its command line, or a shell.
     """
+    return _session_text(HEADER, tabs, rules, recipe=False)
+
+
+def recipe_text(tabs: Sequence[TabCapture], rules: ResumableRules) -> str:
+    """The Workspace recipe text of a Workspace with `tabs`: as `snapshot_text`, without Lasting tab ids or OS window marks."""
+    return _session_text(RECIPE_HEADER, tabs, rules, recipe=True)
+
+
+def _session_text(header: str, tabs: Sequence[TabCapture], rules: ResumableRules, *, recipe: bool) -> str:
     kept = [tab for tab in tabs if tab.windows]
-    lines = [HEADER]
+    lines = [header]
     for tab in kept:
-        lines.extend(_tab_lines(tab, rules))
+        lines.extend(_tab_lines(tab, rules, recipe=recipe))
     if kept:
         active = max(range(len(kept)), key=lambda index: kept[index].last_focused_at)
         lines.extend(("", f"focus_tab {active}"))
     return "\n".join(lines) + "\n"
 
 
-def _tab_lines(tab: TabCapture, rules: ResumableRules) -> list[str]:
+def _tab_lines(tab: TabCapture, rules: ResumableRules, *, recipe: bool) -> list[str]:
     title = None if tab.title is None else _LINE_BREAK.sub(" ", tab.title).strip()
     enabled = list(tab.enabled_layouts)
     if tab.layout not in enabled:
@@ -110,10 +127,11 @@ def _tab_lines(tab: TabCapture, rules: ResumableRules) -> list[str]:
         f"enabled_layouts {','.join(enabled)}",
         f"set_layout_state {tab.layout_state}",
     ]
-    if tab.os_window:
+    if tab.os_window and not recipe:
         lines.insert(2, f"{_OS_WINDOW_MARK}{tab.os_window}")
+    lasting_tab_id = None if recipe else tab.lasting_tab_id
     for index, window in enumerate(tab.windows):
-        lines.append(_launch_line(window, tab.lasting_tab_id, rules))
+        lines.append(_launch_line(window, lasting_tab_id, rules))
         if index == tab.active_window:
             lines.append("focus")
     return lines

@@ -3,10 +3,18 @@
 Runs as the program of the Sidebar dock (sidebar_dock) and talks to its own
 kitty over remote control ($KITTY_LISTEN_ON). It never polls: the Sidebar
 reads the Workspaces at start-up, then kitty's watcher pushes it their rows
-after each burst of changes (nudge, row_codec), which it only redraws. A
-message it cannot read (another version, rows that did not fit) makes it
-read kitty instead. When kitty cannot be asked, it reads again every
-READ_RETRY_S until kitty answers or pushes. Input and resizes only redraw it.
+after each burst of changes (nudge, row_codec), which it only redraws. Once
+it listens for pushes it says so through a user var on its window
+(nudge.LISTENING_VAR), and kitty pushes it the rows, Repo statuses included,
+which its own read cannot give. It says so again after each retry read
+that got through, since that read's rows replaced the pushed ones, and
+kitty pushes nothing it pushed last unless told. A message it cannot read
+(another version, rows that did not fit) makes it read kitty instead, and
+says nothing: kitty would push the same message again. When kitty cannot be
+asked, it reads again every READ_RETRY_S until kitty answers or pushes.
+Input and resizes only redraw it.
+Each of its reads lists kitty's Workspace recipes directory, found from the
+environment kitty gave it (recipe_files), to mark the Ad-hoc Workspaces.
 
 The dock closes with the Sidebar, taking its stderr along, so a Sidebar that
 cannot run says why in <cache>/kitty-workspaces/sidebar.log and exits 1.
@@ -29,7 +37,8 @@ from typing import Final, Protocol
 from kitty_remote.client import KittyRemoteControl, RemoteControlError
 
 from kitty_workspaces.adapter import KittyWorkspaces
-from kitty_workspaces.nudge import RowReceiver
+from kitty_workspaces.nudge import LISTENING_VAR, RowReceiver
+from kitty_workspaces.recipe_files import recipe_names, sidebar_recipes_dir
 from kitty_workspaces.row_codec import RowMessageError, decode_rows
 from kitty_workspaces.sidebar import Sidebar
 from kitty_workspaces.sidebar_view import SidebarView
@@ -58,6 +67,7 @@ class Screen(Protocol):
     def drain_resizes(self) -> None: ...
     def size(self) -> os.terminal_size: ...
     def show(self, view: SidebarView) -> None: ...
+    def set_user_var(self, name: str, value: str) -> None: ...
 
 
 @dataclass(slots=True)
@@ -90,6 +100,7 @@ class ReadRetry:
 def run(sidebar: Sidebar, screen: Screen, pushes: RowReceiver, retry: ReadRetry) -> None:
     """Show the Sidebar until its tty closes, redrawing after every event."""
     decoder = InputDecoder()
+    screen.set_user_var(LISTENING_VAR, "1")  # kitty pushes the rows again: any push before now was lost
     sidebar.start()
     _show(sidebar, screen)
     while True:
@@ -107,6 +118,8 @@ def run(sidebar: Sidebar, screen: Screen, pushes: RowReceiver, retry: ReadRetry)
             _take_push(sidebar, pushes.drain())
         if retry.due():
             sidebar.refresh()
+            if not sidebar.failed:  # its rows replaced the pushed ones, Repo statuses and all: have kitty push again
+                screen.set_user_var(LISTENING_VAR, "1")
         _show(sidebar, screen)
 
 
@@ -160,7 +173,10 @@ def main() -> int:
         _report(f"kitty {kitty_pid} already has a Sidebar ({error})")
         return 1
     workspaces = KittyWorkspaces(SocketTransport(address, KittyRemoteControl()))
-    sidebar = Sidebar(workspaces, window_id, transient_errors=_KITTY_UNREACHED)
+    recipes_dir = sidebar_recipes_dir(os.environ)
+    sidebar = Sidebar(
+        workspaces, window_id, transient_errors=_KITTY_UNREACHED, recipe_names=lambda: recipe_names(recipes_dir)
+    )
     try:
         with closing(pushes), open_terminal(os.ctermid()) as terminal:
             run(sidebar, terminal, pushes, ReadRetry(READ_RETRY_S, time.monotonic))

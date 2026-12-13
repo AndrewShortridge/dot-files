@@ -37,7 +37,7 @@ from pickers.protocol import Field, Row
 
 KITTY_MOD: Final = 5
 """ctrl+shift, as kitty holds it (shift=1, alt=2, ctrl=4, super=8)."""
-SESSION_PICKER: Final = "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/session-picker.sh"
+SAVE_SESSION: Final = "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/ksession-save-prompt.sh"
 PICKER_KITTEN: Final = "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py"
 """How a Chord spec leaf opens a Picker: this, then the Picker source's name."""
 SCROLLBACK: Final = "kitten /home/andrew/.local/share/nvim/lazy/kitty-scrollback.nvim/python/kitty_scrollback_nvim.py"
@@ -58,7 +58,7 @@ BINDINGS: Final = (
 LEAVES: Final = (
     ChordLeaf(("c",), "close_window", "close window", "Windows"),
     ChordLeaf(("t",), "new_tab_with_cwd", "new tab", "Tabs"),
-    ChordLeaf(("s",), SESSION_PICKER, "session picker", "Sessions"),
+    ChordLeaf(("shift+s",), SAVE_SESSION, "save session", "Sessions"),
     ChordLeaf(("slash",), SCROLLBACK, "scrollback in nvim", "Tools"),
     ChordLeaf(("g", "o"), WORKSPACE_PICKER, "go to workspace", "Workspaces"),
 )
@@ -88,8 +88,8 @@ class BuildTest(unittest.TestCase):
 
     def test_a_chord_spec_leaf_launching_a_script_is_titled_by_its_description(self) -> None:
         self.assertEqual(
-            command("session picker", self.commands),
-            Command("session picker", "Sessions", ("␣ s",), LAUNCH_HELP, SESSION_PICKER),
+            command("save session", self.commands),
+            Command("save session", "Sessions", ("␣ S",), LAUNCH_HELP, SAVE_SESSION),
         )
 
     def test_a_command_bound_directly_and_by_the_leader_chord_is_one_row_with_both_keys(self) -> None:
@@ -169,8 +169,8 @@ class RowsTest(unittest.TestCase):
         commands = Commands(build(kitty_keys(), LEAVES), {})
         target = FakeWindow(1, FakeTab(FakeBordersModule()))
         boss = ActionRunningBoss({1: target})
-        commands.run(boss, target, [c.title for c in build(kitty_keys(), LEAVES)].index("session picker"))
-        self.assertEqual(boss.ran, [(SESSION_PICKER, target)])
+        commands.run(boss, target, [c.title for c in build(kitty_keys(), LEAVES)].index("save session"))
+        self.assertEqual(boss.ran, [(SAVE_SESSION, target)])
 
     def test_a_run_is_recorded_under_the_raw_action(self) -> None:
         commands = Commands(build(kitty_keys(), LEAVES), {})

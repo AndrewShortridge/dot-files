@@ -48,8 +48,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/running-sessions.sh"
 # is the file path used by the preview command; column 4 is what fzf shows
 # (--with-nth=4, --ansi).
 #
-# Display layout mirrors session-picker.sh verbatim so the same session
-# reads identically across pickers:
+# Display layout (kept from the old fzf session picker; this prompt is now the
+# only fzf list in kitty that uses it):
 #   running: "<mark> ● [pid.osw]  <name>  ·  <title>  ·  <N tabs>  ·  <cwd>"
 #   saved  : "<mark> ○ <name>  ·  <desc>"
 # Where <mark> is bold-magenta "*" when the row IS the current session,
@@ -57,7 +57,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/running-sessions.sh"
 # lib/running-sessions.sh.
 # Only bullets, the "[pid.osw]" tag, the "*" marker, and the " · "
 # separators are colored — names and metadata are plain default terminal
-# text, matching session-picker.sh's colorize_rows pass.
+# text.
 _ANSI_RESET=$'\033[0m'
 _ANSI_DIM=$'\033[2m'
 _ANSI_BOLD=$'\033[1m'
