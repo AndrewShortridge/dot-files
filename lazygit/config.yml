@@ -1,0 +1,45 @@
+# Lazygit, matched to kitty + nvim (onedarkpro `onedark`).
+#
+# Inside nvim (<leader>gg), snacks.nvim writes its own theme from the
+# colourscheme (~/.cache/nvim/lazygit-theme.yml) and loads it after this
+# file, so its colours win there. The theme below is that generated theme,
+# resolved to hex, so lazygit started from a kitty shell looks the same as
+# lazygit in nvim. Where each colour comes from:
+#   - active border #c678dd bold: SnacksPickerPrompt (the picker prompt icon),
+#     set in nvim/lua/andrew/plugins/snacks.lua `lazygit.theme`
+#   - inactive border #5c6370: SnacksPickerBorder (TelescopeBorder)
+#   - selected line #2d313b: SnacksPickerListCursorLine (onedarkpro cursorline)
+#   - text #abb2bf: SnacksPicker (onedarkpro fg)
+#   - options/cherry-pick fg #61afef: Function; cherry-pick bg and unstaged
+#     #e06c75: Identifier / DiagnosticError (snacks' defaults for those keys)
+# Change the nvim side and this together. Snacks also recolours terminal
+# colour 241 to #61afef, for older lazygit; 0.62.2 never draws in 241 (its
+# greys are truecolour icon colours), so nothing here or in kitty mirrors it.
+gui:
+  theme:
+    activeBorderColor:
+      - "#c678dd"
+      - bold
+    searchingActiveBorderColor:
+      - "#c678dd"
+      - bold
+    inactiveBorderColor:
+      - "#5c6370"
+    selectedLineBgColor:
+      - "#2d313b"
+    defaultFgColor:
+      - "#abb2bf"
+    optionsTextColor:
+      - "#61afef"
+    cherryPickedCommitFgColor:
+      - "#61afef"
+    cherryPickedCommitBgColor:
+      - "#e06c75"
+    unstagedChangesColor:
+      - "#e06c75"
+  # JetBrainsMono Nerd Font (kitty.conf) is a Nerd Fonts v3 font: file and
+  # branch icons, as superfile and the nvim file pickers show.
+  nerdFontsVersion: "3"
+  # Rounded, like kitty's window_border_radius and the nvim floats. Also
+  # lazygit's default; stated so the look does not hinge on it.
+  border: rounded
