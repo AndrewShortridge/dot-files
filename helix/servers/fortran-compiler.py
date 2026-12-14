@@ -23,12 +23,24 @@ project is compiled first (recursively) into a per-project cache under
 ~/.cache/helix/fortran-compiler/, unless the cached .mod is newer than its
 source. No .mod file is ever written into the project.
 
+Source form: the compiler is told it explicitly (gfortran `-x` with
+-ffixed-form / -ffree-form, Intel -fixed / -free with -Tf), since both pass a
+suffix they do not know (.f77, .f18) to the linker, compile nothing and
+report no error. Fixed form for FIXED_SUFFIXES or the languageId
+`fortran_fixed`, free otherwise; an uppercase suffix, or .fpp, is
+preprocessed. A driver message that the file was not compiled is an error.
+
 Only diagnostics located in the compiled file are published; the hundreds of
 warnings an INCLUDEd mpif.h or common.h produces stay out of the buffer. Each
-publish carries the version of the document the client last sent (didOpen /
-didChange): the text compiled is the saved one, which is the client's text at
-the didSave that asked for it. The document sync is incremental only so that
-clients send those versions; the changes themselves are not read.
+publish carries the version of the text compiled, and is published only when
+that version is known: the file read the same before and after the compile,
+and that text is the one the client last sent whole, at didOpen (its version)
+or at didSave (includeText; the client's latest didChange version). A restored
+unsaved buffer (Zed reopens them) or a file saved again during the compile is
+not published: the next didSave compiles and stamps the text it saved. Line
+endings, a byte order mark and one final newline are not compared; they move
+no position. The document sync is incremental only so that clients send their
+versions; the changes themselves are not read.
 
 Run: python3 fortran-compiler.py   (stdio; Helix starts it from languages.toml)
 """
@@ -59,7 +71,23 @@ CACHE_ROOT = (
   Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "helix" / NAME
 )
 
-FORTRAN_SUFFIXES = {".f", ".for", ".f90", ".f95", ".f03", ".f08", ".f18", ".fpp"}
+# Compared lowercase: the files scanned for module definitions.
+FORTRAN_SUFFIXES = {
+  ".f",
+  ".for",
+  ".ftn",
+  ".f77",
+  ".fpp",
+  ".f90",
+  ".f95",
+  ".f03",
+  ".f08",
+  ".f18",
+}
+# gfortran's fixed-form suffixes (Intel's too, which lack .f77), compared
+# lowercase; every other suffix is free form.
+FIXED_SUFFIXES = {".f", ".for", ".ftn", ".f77", ".fpp"}
+FIXED_LANGUAGE_ID = "fortran_fixed"
 # languages.toml `roots` for Fortran, Helix's implicit .git, and fpm's manifest.
 ROOT_MARKERS = (".fortls", "code", "fpm.toml", ".git")
 TEXT_DOCUMENT_SYNC_INCREMENTAL = 2
@@ -100,8 +128,11 @@ SUBMODULE_PARENT = re.compile(
 )
 
 GNU_DIAG = re.compile(r"^(.*?):(\d+):(\d+): (Fatal Error|Error|Warning|Note): (.*)$")
+# A message about the whole run (`f951: Fatal Error: Cannot open file`,
+# `gfortran: warning: x: linker input file unused`).
 GNU_GLOBAL = re.compile(
-  r"^(?:\S*gfortran|f951|mpifort|mpif90)\S*: (?:fatal )?error: (.*)$"
+  r"^(?:\S*gfortran|f951|mpifort|mpif90)\S*: (fatal error|error|warning): (.*)$",
+  re.IGNORECASE,
 )
 GNU_CODE = re.compile(r"\s*\[-W(?:error=)?([^\]]+)\]$")
 INTEL_DIAG = re.compile(
@@ -109,7 +140,13 @@ INTEL_DIAG = re.compile(
 )
 INTEL_CARET = re.compile(r"^(-*)\^$")
 INTEL_GLOBAL = re.compile(
-  r"^\S*(?:ifx|ifort|mpiifx|mpiifort)\S*: (?:command line )?(?:error|catastrophic error)[^:]*: (.*)$"
+  r"^\S*(?:ifx|ifort|mpiifx|mpiifort)\S*: (?:command line )?(catastrophic error|error|warning)[^:]*: (.*)$"
+)
+# The driver handed the file on instead of compiling it: gfortran's "linker
+# input file unused", clang-style "input unused", ifort's "no action
+# performed". The run's silence would be a false clean.
+NOT_COMPILED = re.compile(
+  r"linker input|input unused|no action performed", re.IGNORECASE
 )
 LOCATION_MARKER = re.compile(r"^\(\d+\)$")
 IDENT = re.compile(r"[A-Za-z0-9_]+")
@@ -175,6 +212,22 @@ class Connection:
 
 
 @dataclass(frozen=True)
+class SourceForm:
+  fixed: bool
+  preprocessed: bool
+
+
+def source_form(path: Path, language_id: str | None) -> SourceForm:
+  """The form the client's language (`fortran_fixed`) or the suffix names."""
+  suffix = path.suffix
+  lower = suffix.lower()
+  return SourceForm(
+    fixed=language_id == FIXED_LANGUAGE_ID or lower in FIXED_SUFFIXES,
+    preprocessed=suffix != lower or lower == ".fpp",
+  )
+
+
+@dataclass(frozen=True)
 class Compiler:
   path: str
   family: str  # "gnu" | "intel"
@@ -192,6 +245,21 @@ class Compiler:
         f"-I{cache}",
       ]
     return ["-syntax-only", "-module", str(cache), f"-I{cache}"]
+
+  def source(self, path: Path, form: SourceForm) -> list[str]:
+    """`path` as a Fortran source of `form`, whatever its suffix."""
+    if self.family == "gnu":
+      language = "f77" if form.fixed else "f95"
+      return [
+        "-x",
+        f"{language}-cpp-input" if form.preprocessed else language,
+        "-ffixed-form" if form.fixed else "-ffree-form",
+        str(path),
+      ]
+    # Not verified here (no Intel compiler): -Tf compiles a file of any suffix
+    # as Fortran, -fixed / -free and -fpp as documented for ifx 2026.
+    fpp = ["-fpp"] if form.preprocessed else []
+    return ["-fixed" if form.fixed else "-free", *fpp, "-Tf", str(path)]
 
 
 def probe(name: str) -> Compiler | None:
@@ -305,6 +373,29 @@ def used_modules(text: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Checked:
+  """A compile's diagnostics and the file's text, read before the compile."""
+
+  text: str
+  diagnostics: list[Json]
+
+
+@dataclass(frozen=True)
+class Sent:
+  """A document version and its whole text, as the client sent them."""
+
+  version: int
+  text: str
+
+
+def comparable(text: str) -> str:
+  """`text` without what moves no position: CRLF line ends, a byte order mark
+  and one final newline. Zed sends LF text for a CRLF file; nvim sends a buffer
+  without 'eol' unterminated, though 'fixeol' writes the newline."""
+  return text.removeprefix("\ufeff").replace("\r\n", "\n").removesuffix("\n")
+
+
 @dataclass
 class Finding:
   line: int  # 0-based
@@ -314,16 +405,23 @@ class Finding:
   code: str | None
 
 
+def run_finding(severity: str, message: str) -> Finding:
+  """A message about the whole run, on the first line: an error unless it is a
+  warning that does not say the file went uncompiled."""
+  error = severity.lower() != "warning" or NOT_COMPILED.search(message) is not None
+  return Finding(
+    0, -1, SEVERITY_ERROR if error else SEVERITY_WARNING, f"compiler: {message}", None
+  )
+
+
 def parse_gnu(output: str, target: Path) -> list[Finding]:
-  findings = []
+  findings: list[Finding] = []
   for raw in output.splitlines():
     match = GNU_DIAG.match(raw)
     if match is None:
       glob = GNU_GLOBAL.match(raw)
       if glob:
-        findings.append(
-          Finding(0, -1, SEVERITY_ERROR, f"compiler: {glob.group(1)}", None)
-        )
+        findings.append(run_finding(glob.group(1), glob.group(2)))
       continue
     file, line, column, severity, message = match.groups()
     if not same_file(file, target) or LOCATION_MARKER.match(message):
@@ -348,16 +446,14 @@ def parse_gnu(output: str, target: Path) -> list[Finding]:
 
 
 def parse_intel(output: str, target: Path) -> list[Finding]:
-  findings = []
+  findings: list[Finding] = []
   lines = output.splitlines()
   for i, raw in enumerate(lines):
     match = INTEL_DIAG.match(raw)
     if match is None:
       glob = INTEL_GLOBAL.match(raw)
       if glob:
-        findings.append(
-          Finding(0, -1, SEVERITY_ERROR, f"compiler: {glob.group(1)}", None)
-        )
+        findings.append(run_finding(glob.group(1), glob.group(2)))
       continue
     file, line, severity, number, message = match.groups()
     if not same_file(file, target):
@@ -499,12 +595,13 @@ class Project:
       self._index = ModuleIndex(self.root)
     return self._index
 
-  def check(self, target: Path) -> list[Json] | None:
-    """The compiler's diagnostics for `target`, or None when it did not finish."""
+  def check(self, target: Path, language_id: str | None) -> Checked | None:
+    """The compiler's diagnostics for `target`, opened as `language_id`, or
+    None when it did not finish."""
     text = read_text(target)
     self.index.update(target, text)
     self.build_dependencies(text, {target})
-    output = self.compile(target)
+    output = self.compile(target, source_form(target, language_id))
     if output is None:
       return None
     parse = parse_gnu if self.compiler.family == "gnu" else parse_intel
@@ -513,7 +610,7 @@ class Project:
       findings = [f for f in findings if not is_mpif_implicit_call(f)]
     lines = text.splitlines()
     source = Path(self.compiler.path).name
-    return [to_lsp(f, lines, self.positions, source) for f in findings]
+    return Checked(text, [to_lsp(f, lines, self.positions, source) for f in findings])
 
   def build_dependencies(self, text: str, visiting: set[Path]) -> None:
     """Compile the project modules `text` uses whose cached .mod is missing or stale."""
@@ -526,16 +623,16 @@ class Project:
         continue
       visiting.add(source)
       self.build_dependencies(read_text(source), visiting)
-      _ = self.compile(source)
+      _ = self.compile(source, source_form(source, None))
 
-  def compile(self, path: Path) -> str | None:
+  def compile(self, path: Path, form: SourceForm) -> str | None:
     command = [
       self.compiler.path,
       *self.compiler.mechanics(self.cache),
       *self.flags,
       f"-I{path.parent}",
       f"-I{self.root}",
-      str(path),
+      *self.compiler.source(path, form),
     ]
     try:
       result = subprocess.run(
@@ -569,8 +666,12 @@ class Server:
     # By project root; created and used by the worker thread alone.
     self.projects: dict[Path, Project] = {}
     self.open_uris: set[str] = set()
-    # The version of each open document as the client last sent it.
+    # The version of each open document as the client last sent it, and the
+    # last version whose whole text it sent (didOpen, didSave), comparable().
     self.versions: dict[str, int] = {}
+    self.sent: dict[str, Sent] = {}
+    # Each open document's languageId (`fortran_fixed` names fixed form).
+    self.language_ids: dict[str, str] = {}
     self.pending: queue.Queue[str | None] = queue.Queue()
     self.queued: set[str] = set()
     self.queued_lock: threading.Lock = threading.Lock()
@@ -607,7 +708,7 @@ class Server:
         "textDocumentSync": {
           "openClose": True,
           "change": TEXT_DOCUMENT_SYNC_INCREMENTAL,
-          "save": {"includeText": False},
+          "save": {"includeText": True},
         },
       },
       "serverInfo": {"name": NAME},
@@ -651,30 +752,52 @@ class Server:
     while (uri := self.pending.get()) is not None:
       with self.queued_lock:
         self.queued.discard(uri)
-      if uri not in self.open_uris:
-        continue
-      # Taken before the file is read: the saved text is at least this
-      # version, so a compile that raced a newer save is never stamped newer
-      # than what it read. That save is queued and stamps its own.
-      version = self.versions.get(uri)
-      target = uri_to_path(uri)
-      try:
-        diagnostics = self.project_for(target).check(target)
-      except Exception as error:  # noqa: BLE001 -- one bad file must not stop the server
-        log(f"checking {uri} failed: {error!r}")
-        continue
-      if diagnostics is not None and uri in self.open_uris:
-        params: JsonObject = {"uri": uri, "diagnostics": diagnostics}
-        if version is not None:
-          params["version"] = version
-        self.conn.notify("textDocument/publishDiagnostics", params)
+      if uri in self.open_uris:
+        self.check(uri)
+
+  def check(self, uri: str) -> None:
+    """Compile `uri`'s file; publish its diagnostics, stamped, when the text
+    compiled is the text of the version the client last sent whole."""
+    target = uri_to_path(uri)
+    try:
+      checked = self.project_for(target).check(target, self.language_ids.get(uri))
+    except Exception as error:  # noqa: BLE001 -- one bad file must not stop the server
+      log(f"checking {uri} failed: {error!r}")
+      return
+    if checked is None or uri not in self.open_uris:
+      return
+    if read_text(target) != checked.text:
+      log(f"{target} changed while it compiled; its next save is checked")
+      return
+    sent = self.sent.get(uri)
+    if sent is None or sent.text != comparable(checked.text):
+      log(f"{target} on disk is not the text the client last sent; not published")
+      return
+    self.conn.notify(
+      "textDocument/publishDiagnostics",
+      {"uri": uri, "diagnostics": checked.diagnostics, "version": sent.version},
+    )
 
   # -- dispatch ---------------------------------------------------------
 
-  def track_version(self, uri: str, params: JsonObject) -> None:
-    version = as_object(params.get("textDocument")).get("version")
+  def track_document(self, uri: str, params: JsonObject) -> None:
+    document = as_object(params.get("textDocument"))
+    version = document.get("version")
     if isinstance(version, int):
       self.versions[uri] = version
+    language_id = as_str(document.get("languageId"))
+    if language_id is not None:
+      self.language_ids[uri] = language_id
+
+  def track_text(self, uri: str, params: JsonObject) -> None:
+    """Note the whole text a didOpen (textDocument.text) or didSave (text)
+    carries as the text of the document's latest version."""
+    text = as_str(params.get("text"))
+    if text is None:
+      text = as_str(as_object(params.get("textDocument")).get("text"))
+    version = self.versions.get(uri)
+    if text is not None and version is not None:
+      self.sent[uri] = Sent(version, comparable(text))
 
   def serve(self) -> None:
     while (message := self.conn.read()) is not None:
@@ -692,14 +815,17 @@ class Server:
       elif method == "exit":
         break
       elif method == "textDocument/didChange" and uri:
-        self.track_version(uri, params)
+        self.track_document(uri, params)
       elif method in ("textDocument/didOpen", "textDocument/didSave") and uri:
-        self.track_version(uri, params)
+        self.track_document(uri, params)
+        self.track_text(uri, params)
         self.open_uris.add(uri)
         self.schedule(uri)
       elif method == "textDocument/didClose" and uri:
         self.open_uris.discard(uri)
         _ = self.versions.pop(uri, None)
+        _ = self.sent.pop(uri, None)
+        _ = self.language_ids.pop(uri, None)
         self.conn.notify(
           "textDocument/publishDiagnostics", {"uri": uri, "diagnostics": []}
         )

@@ -27,12 +27,13 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import queue
 import subprocess
 import sys
 import threading
 from dataclasses import dataclass, field
-from typing import IO, cast
+from typing import IO, NoReturn, cast
 
 type Json = bool | int | float | str | list[Json] | dict[str, Json] | None
 type JsonObject = dict[str, Json]
@@ -261,7 +262,7 @@ class Proxy:
     return True
 
 
-def main() -> int:
+def main() -> NoReturn:
   argv = sys.argv[1:]
   if not argv or argv[0] != "--" or len(argv) < 2:
     sys.exit(USAGE)
@@ -274,8 +275,11 @@ def main() -> int:
   finally:
     if server.poll() is None:
       server.terminate()
-  return server.wait()
+  # Not sys.exit: from_client may still be blocked reading stdin (a client that
+  # keeps it open after `exit`), and interpreter shutdown aborts while a daemon
+  # thread holds stdin's buffer lock. write_frame and log have flushed.
+  os._exit(server.wait())
 
 
 if __name__ == "__main__":
-  sys.exit(main())
+  main()

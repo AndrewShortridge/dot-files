@@ -31,6 +31,20 @@ command = "/home/andrew/miniconda3/bin/python3"
 args = [
     "/home/andrew/.config/helix/servers/lsp-diagnostic-filter.py",
     "--keep", "masks variable in parent scope",
+    # Completion guard, for Zed, whose Enter accepts the selected item: fortls
+    # answers nothing where the text up to the cursor matches one of these, a
+    # slot that takes a new name (`end program p`, `subroutine s`, `type t`) or
+    # a keyword fortls does not know (`end select` became `end
+    # selected_char_kind`, `do` `dot_product`); nothing after a number (`x = 2`
+    # became `x = norm2`); elsewhere only the items that start with the word
+    # typed (`end if` became `end ishft`), none when one IS that word. Rules:
+    # the filter's docstring. Over CHARMM + L64-100 (1.36 M lines) the slots
+    # hold only names and keywords in code; the bare `do` one withholds
+    # fortls for one keystroke at the `do` of ~600 names (`done`, `dot`).
+    "--no-complete-after", '(?i)(^|[;\s])(end\s*)?(program|subroutine|function|module|submodule|interface|block\s*data)\s+\w*$',
+    "--no-complete-after", '(?i)\btype\s+\w*$',
+    "--no-complete-after", '(?i)(^|[;\s])end\s+\w*$',
+    "--no-complete-after", '(?i)^\s*(\d+\s+)?(\w+\s*:\s*)?do$',
     "--",
     "/home/andrew/miniconda3/bin/fortls",
     # Must stay: without it `initialize` blocks on a pypi.org request when offline.
@@ -43,6 +57,9 @@ args = [
     "--incremental_sync",
     "--notify_init",
     "--lowercase_intrinsics",
+    # Tag hover code blocks `fortran`, not fortls's default `fortran90`: nvim's
+    # markdown injection and Zed's code-block lookup only know `fortran`.
+    "--hover_language", "fortran",
     "--max_line_length", "132",
     "--max_comment_line_length", "132",
     "--pp_suffixes", ".h",
@@ -867,6 +884,10 @@ args = [
 # `vim` is a global in every Lua file (most Lua here is Neovim's), so its types
 # come from Neovim's runtime ($VIMRUNTIME/lua, 186 files; lazydev adds the same
 # directory in nvim; tests/lsp_server_config_spec.lua fails when it moves).
+# Named through ~/.local/opt/nvim, the link to the nvim install in use, which
+# ~/.local/bin/nvim also runs through: switching installs repoints that one
+# link (`ln -sfn nvim-VERSION ~/.local/opt/nvim`) and this path follows. Zed's
+# settings.json mirrors it (~/.config/zed/scripts/check-lsp-mirror.py).
 # Measured on ~/.config/nvim/lua: 346 -> 144 findings; 120 redundant-parameter,
 # 38 undefined-field and 39 undefined-doc-name false positives on vim.* gone,
 # 3 deprecated and 2 param-type-mismatch on vim.* calls new.
@@ -875,7 +896,7 @@ runtime = { version = "LuaJIT" }
 # Assignment counts are luacheck's (W221 "never set", W531/W532): its W221 also
 # finds a `local x` read but never assigned, which lua-language-server lacks.
 diagnostics = { globals = ["vim"], disable = ["unbalanced-assignments", "redundant-value"] }
-workspace = { library = ["/home/andrew/.local/opt/nvim-0.13-dev/share/nvim/runtime/lua"], checkThirdParty = false }
+workspace = { library = ["/home/andrew/.local/opt/nvim/share/nvim/runtime/lua"], checkThirdParty = false }
 
 # luacheck has no language server: servers/cli-lint-server.py feeds it the
 # buffer on stdin on open, change and save (the published version is the text's
