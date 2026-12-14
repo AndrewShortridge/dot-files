@@ -605,6 +605,23 @@ end
 -- textDocument/prepareCallHierarchy
 -- ---------------------------------------------------------------------------
 
+--- The call site under (lnum, col): a `call` statement's callee, else a
+--- `NAME(` reference -- `from_ref` -- which only a project definition makes a
+--- call.
+---@param res FortranScan
+---@param lnum integer
+---@param col integer
+---@return table|nil site
+---@return boolean from_ref
+local function site_at(res, lnum, col)
+  local site = token_at(res.calls, lnum, col)
+  if site then
+    return site, false
+  end
+  site = token_at(res.refs, lnum, col)
+  return site, site ~= nil
+end
+
 --- Identify the procedure under the cursor.
 ---
 --- Three shapes count: the cursor on a procedure's own header, on the callee
@@ -612,22 +629,19 @@ end
 --- as a procedure. Everything else -- an array subscript, a variable, a
 --- keyword, a module name -- answers nil, which is what makes `gai` on an
 --- array quietly do nothing instead of listing its subscripts.
+---
+--- A document the client has not opened answers nothing; its file is never
+--- read.
 ---@param params table textDocument/prepareCallHierarchy params
 ---@param cb fun(err: table|nil, result: table[]|nil)
 function M.prepare(params, cb)
-  local uri = params and params.textDocument and params.textDocument.uri
-  if type(uri) ~= "string" or not params.position then
+  local bufnr = flsp.request_buffer(params)
+  local lnum, col = flsp.from_pos(params and params.position)
+  if not (bufnr and lnum and col) then
     return cb(nil, nil)
   end
-
-  local bufnr = nvim_compat.uri_to_buffer(uri)
-  if not vim.api.nvim_buf_is_loaded(bufnr) then
-    vim.fn.bufload(bufnr)
-  end
-  local lnum, col = flsp.from_pos(params.position)
-  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local spans = build_spans(lines)
-  local root, path = root_for_uri(uri)
+  local spans = build_spans(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+  local root, path = root_for_uri(params.textDocument.uri)
 
   -- On a definition: the buffer already proves what this is, so answer now
   -- and keep the common case off the ripgrep round trip entirely.
@@ -642,12 +656,7 @@ function M.prepare(params, cb)
     end
   end
 
-  local site = token_at(spans.scan.calls, lnum, col)
-  local from_ref = false
-  if not site then
-    site = token_at(spans.scan.refs, lnum, col)
-    from_ref = site ~= nil
-  end
+  local site, from_ref = site_at(spans.scan, lnum, col)
   if not site then
     return cb(nil, nil)
   end

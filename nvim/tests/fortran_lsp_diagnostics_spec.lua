@@ -87,6 +87,8 @@
 --     read one line at a time (the clause on a `!$omp&` continuation would be
 --     missed and a correct region reported), if `end parallel` or a plain
 --     `!$omp do` is taken for a region, or if `!$acc parallel` is.
+--   * "a long `!$omp&` chain costs time linear in its length" fails if each
+--     continuation line copies or rescans the directive's text so far.
 --   * "an unnamed critical warns" fails if `critical(name)` without a space is
 --     not recognised as named.
 --   * "a module or the program must own the file name" fails if the match is
@@ -100,10 +102,19 @@
 --   * "your own MPI_ and PMPI_ names are reported" fails if an interface body
 --     restating MPI_Barrier is reported, or a dummy is reported twice.
 --
+-- Slicing (the analysis yields to the event loop):
+--   * "a sliced analysis publishes exactly the whole analysis" fails if the
+--     analysis runs whole inside compute (no loop turn while it runs), or if
+--     a pass loses state across a yield (the lists differ).
+--   * "a newer didSave supersedes the run in flight" fails if on_change does
+--     not cancel the run it replaces (the older version publishes first), or
+--     if didClose does not (a list reappears after the withdrawal).
+--
 -- Run with: nvim --headless -u NONE -l tests/fortran_lsp_diagnostics_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
 local test, assert_eq, assert_true = _H.test, _H.assert_eq, _H.assert_true
 local assert_nil, assert_deep_eq = _H.assert_nil, _H.assert_deep_eq
 
@@ -201,9 +212,15 @@ end)
 test("the href anchors the rule's section in the reference", function()
   local ds = only(D.analyse(OMP, { openmp = false }), "ompDirectiveWithoutFlag")
   local href = assert(ds[1].codeDescription).href
-  assert_true(href:sub(-#"#ompdirectivewithoutflag") == "#ompdirectivewithoutflag", "lowercased anchor: " .. href)
+  assert_true(
+    href:sub(-#"#ompdirectivewithoutflag") == "#ompdirectivewithoutflag",
+    "lowercased anchor: " .. href
+  )
   assert_true(href:match("^file://") ~= nil, "a file URL vim.ui.open can open: " .. href)
-  assert_true(href:find("/doc/fortran%-extras%.md#") ~= nil, "points at the rule reference: " .. href)
+  assert_true(
+    href:find("/doc/fortran%-extras%.md#") ~= nil,
+    "points at the rule reference: " .. href
+  )
 end)
 
 test("the doc file the href points at exists, with a section per rule", function()
@@ -215,7 +232,11 @@ test("the doc file the href points at exists, with a section per rule", function
 end)
 
 test("the flag silences it", function()
-  assert_eq(#only(D.analyse(OMP, { openmp = true }), "ompDirectiveWithoutFlag"), 0, "built with -fopenmp: ")
+  assert_eq(
+    #only(D.analyse(OMP, { openmp = true }), "ompDirectiveWithoutFlag"),
+    0,
+    "built with -fopenmp: "
+  )
 end)
 
 test("a fixed-form sentinel in column 1 counts", function()
@@ -227,7 +248,11 @@ end)
 
 test("an ordinary comment is not a sentinel", function()
   local lines = { "program p", "  ! $OMP PARALLEL DO", "  !! not a directive", "end program p" }
-  assert_eq(#only(D.analyse(lines, { openmp = false }), "ompDirectiveWithoutFlag"), 0, "no sentinel: ")
+  assert_eq(
+    #only(D.analyse(lines, { openmp = false }), "ompDirectiveWithoutFlag"),
+    0,
+    "no sentinel: "
+  )
 end)
 
 test("what follows the `$` decides: OpenMP sentinels only, never OpenACC's", function()
@@ -251,9 +276,9 @@ test("what follows the `$` decides: OpenMP sentinels only, never OpenACC's", fun
     { "! $omp parallel", nil },
     { "  ! not a directive", nil },
   }
+  local omp = require("andrew.fortran.openmp")
   for _, case in ipairs(cases) do
-    local s = D.sentinel(case[1], false)
-    assert_eq(s and s.kind or nil, case[2], ("free form %q: "):format(case[1]))
+    assert_eq(omp.sentinel(case[1], false), case[2], ("free form %q: "):format(case[1]))
   end
 
   local fixed_cases = {
@@ -265,8 +290,7 @@ test("what follows the `$` decides: OpenMP sentinels only, never OpenACC's", fun
     { "C$ACCEL", nil },
   }
   for _, case in ipairs(fixed_cases) do
-    local s = D.sentinel(case[1], true)
-    assert_eq(s and s.kind or nil, case[2], ("fixed form %q: "):format(case[1]))
+    assert_eq(omp.sentinel(case[1], true), case[2], ("fixed form %q: "):format(case[1]))
   end
 end)
 
@@ -280,7 +304,11 @@ test("an OpenACC directive is not an OpenMP diagnostic", function()
     "  end do",
     "end program p",
   }
-  assert_eq(#only(D.analyse(lines, { openmp = false }), "ompDirectiveWithoutFlag"), 0, "OpenACC is not ours: ")
+  assert_eq(
+    #only(D.analyse(lines, { openmp = false }), "ompDirectiveWithoutFlag"),
+    0,
+    "OpenACC is not ours: "
+  )
 end)
 
 test("`!$ use omp_lib` is exempt -- it is the idiom, not the mistake", function()
@@ -292,7 +320,11 @@ test("`!$ use omp_lib` is exempt -- it is the idiom, not the mistake", function(
     "  implicit none",
     "end program p",
   }
-  assert_eq(#only(D.analyse(lines, { openmp = false }), "ompDirectiveWithoutFlag"), 0, "the guard line is fine: ")
+  assert_eq(
+    #only(D.analyse(lines, { openmp = false }), "ompDirectiveWithoutFlag"),
+    0,
+    "the guard line is fine: "
+  )
 
   for _, stmt in ipairs({
     "!$ USE OMP_LIB",
@@ -307,7 +339,11 @@ test("`!$ use omp_lib` is exempt -- it is the idiom, not the mistake", function(
 
   -- But only that statement: any other conditional line still reports.
   local other = { "program p", "  !$ nthreads = omp_get_max_threads()", "end program p" }
-  assert_eq(#only(D.analyse(other, { openmp = false }), "ompDirectiveWithoutFlag"), 1, "a real conditional line: ")
+  assert_eq(
+    #only(D.analyse(other, { openmp = false }), "ompDirectiveWithoutFlag"),
+    1,
+    "a real conditional line: "
+  )
 end)
 
 test("the omp_lib quickfix's own edit does not reintroduce the warning", function()
@@ -335,9 +371,12 @@ test("the omp_lib quickfix's own edit does not reintroduce the warning", functio
   }, function(_, res)
     got = res or {}
   end)
-  assert_true(vim.wait(30000, function()
-    return got ~= nil
-  end, 20), "the provider answered: ")
+  assert_true(
+    vim.wait(30000, function()
+      return got ~= nil
+    end, 20),
+    "the provider answered: "
+  )
   ---@cast got -nil
 
   local action ---@type lsp.CodeAction|nil
@@ -376,7 +415,11 @@ test("vim.g.fortran_openmp overrides the build-file probe", function()
   assert_eq(D.openmp_enabled(root), false, "and can force the warning on: ")
   vim.g.fortran_openmp = saved
   D.invalidate_openmp()
-  assert_eq(D.openmp_enabled(root), false, "a project with no build file is assumed NOT to set it: ")
+  assert_eq(
+    D.openmp_enabled(root),
+    false,
+    "a project with no build file is assumed NOT to set it: "
+  )
 end)
 
 test("a Makefile carrying -fopenmp turns the rule off", function()
@@ -411,7 +454,11 @@ test("a short MPI call is an error naming the missing dummy", function()
     "MPI_Comm_rank expects 3 arguments in the `mpi` binding, 2 given — `ierror` is mandatory",
     "the message: "
   )
-  assert_deep_eq(d.data, { rule = "mpiArgumentCount", callee = "mpi_comm_rank", missing = { "ierror" } }, "data: ")
+  assert_deep_eq(
+    d.data,
+    { rule = "mpiArgumentCount", callee = "mpi_comm_rank", missing = { "ierror" } },
+    "data: "
+  )
   assert_nil(d.tags, "nothing is unnecessary here: ")
 end)
 
@@ -423,7 +470,11 @@ end)
 
 test("the href is the routine's own man page", function()
   local d = only(D.analyse(SHORT, { openmp = true }), "mpiArgumentCount")[1]
-  assert_eq(assert(d.codeDescription).href, "https://www.open-mpi.org/doc/current/man3/MPI_Comm_rank.3.php", "man page: ")
+  assert_eq(
+    assert(d.codeDescription).href,
+    "https://www.open-mpi.org/doc/current/man3/MPI_Comm_rank.3.php",
+    "man page: "
+  )
 end)
 
 test("a complete call is clean", function()
@@ -444,24 +495,66 @@ test("a continued call is counted whole", function()
     "                     rank, ierr)",
     "end program p",
   }
-  assert_eq(#only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"), 0, "the `&` is followed: ")
+  assert_eq(
+    #only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"),
+    0,
+    "the `&` is followed: "
+  )
+end)
+
+test("a string literal continued across lines is one argument", function()
+  -- gfortran reads six arguments here: `'abc` runs on through `d,e)f'`.
+  -- Masked a line at a time, the continuation's `d,e)` was code: two
+  -- arguments, the list closed early, and a false Error on a correct call.
+  local fixed = {
+    "      PROGRAM P",
+    "      INCLUDE 'mpif.h'",
+    "      CALL MPI_BCAST('abc",
+    "     1d,e)f', 1, MPI_CHARACTER, 0, COMM, IERR)",
+    "      END",
+  }
+  local free = {
+    "program p",
+    "  include 'mpif.h'",
+    "  call MPI_Bcast('abc&",
+    "    &d,e)f', 1, MPI_CHARACTER, 0, comm, ierr)",
+    "end program p",
+  }
+  local opts = { openmp = true, fixed = true }
+  assert_eq(#only(D.analyse(fixed, opts), "mpiArgumentCount"), 0, "fixed form: ")
+  assert_eq(#only(D.analyse(free, { openmp = true }), "mpiArgumentCount"), 0, "free form: ")
+  -- And a literal that really leaves the call short is still counted short.
+  fixed[4] = "     1d,e)f', 1, MPI_CHARACTER, 0, COMM)"
+  assert_eq(#only(D.analyse(fixed, opts), "mpiArgumentCount"), 1, "fixed form, short: ")
 end)
 
 test("an unclosed call is not reported", function()
   local lines = { "program p", "  call MPI_Comm_rank(MPI_COMM_WORLD, rank", "end program p" }
-  assert_eq(#only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"), 0, "half-typed is not wrong: ")
+  assert_eq(
+    #only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"),
+    0,
+    "half-typed is not wrong: "
+  )
 end)
 
 test("a function reference is not counted", function()
   local lines = { "program p", "  double precision :: t", "  t = MPI_Wtime()", "end program p" }
-  assert_eq(#only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"), 0, "MPI_Wtime is a function: ")
+  assert_eq(
+    #only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"),
+    0,
+    "MPI_Wtime is a function: "
+  )
 end)
 
 test("too many arguments reports the count without a missing list", function()
   local lines = { "program p", "  call MPI_Init(ierr, extra)", "end program p" }
   local ds = only(D.analyse(lines, { openmp = true }), "mpiArgumentCount")
   assert_eq(#ds, 1, "one bad call: ")
-  assert_eq(ds[1].message, "MPI_Init expects 1 argument in the `mpi` binding, 2 given", "singular, no missing list: ")
+  assert_eq(
+    ds[1].message,
+    "MPI_Init expects 1 argument in the `mpi` binding, 2 given",
+    "singular, no missing list: "
+  )
   assert_deep_eq(ds[1].data.missing, {}, "nothing is missing: ")
 end)
 
@@ -489,14 +582,29 @@ test("under mpif.h a missing ierror is still an Error", function()
   local ds = only(D.analyse(lines, { openmp = true }), "mpiArgumentCount")
   assert_eq(#ds, 1, "the F77 binding has no optional dummies: ")
   assert_eq(ds[1].severity, 1, "Error: ")
-  assert_true(ds[1].message:find("`mpi` binding", 1, true) ~= nil, "named as the mpi binding: " .. ds[1].message)
+  assert_true(
+    ds[1].message:find("`mpi` binding", 1, true) ~= nil,
+    "named as the mpi binding: " .. ds[1].message
+  )
 end)
 
 test("under mpi_f08 a missing ierror is correct code, not a diagnostic", function()
-  assert_eq(#only(D.analyse(F08_SHORT, { openmp = true }), "mpiArgumentCount"), 0, "ierror is OPTIONAL there: ")
+  assert_eq(
+    #only(D.analyse(F08_SHORT, { openmp = true }), "mpiArgumentCount"),
+    0,
+    "ierror is OPTIONAL there: "
+  )
   local r = scan.scan_lines(F08_SHORT)
-  assert_eq(D.mpi_scopes(r.masked, r.defs)[5], "mpi_f08", "the binding is read off the call's scope: ")
-  for _, spelling in ipairs({ "  use mpi_f08", "  use :: mpi_f08", "  use mpi_f08, only: MPI_Comm_rank" }) do
+  assert_eq(
+    D.mpi_scopes(r.masked, r.defs)[5],
+    "mpi_f08",
+    "the binding is read off the call's scope: "
+  )
+  for _, spelling in ipairs({
+    "  use mpi_f08",
+    "  use :: mpi_f08",
+    "  use mpi_f08, only: MPI_Comm_rank",
+  }) do
     local lines = vim.deepcopy(F08_SHORT)
     lines[2] = spelling
     assert_eq(#only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"), 0, spelling .. ": ")
@@ -505,14 +613,22 @@ test("under mpi_f08 a missing ierror is correct code, not a diagnostic", functio
   -- than a missed report.
   local mixed = vim.deepcopy(F08_SHORT)
   table.insert(mixed, 2, "  use mpi")
-  assert_eq(#only(D.analyse(mixed, { openmp = true }), "mpiArgumentCount"), 0, "both modules in scope: ")
+  assert_eq(
+    #only(D.analyse(mixed, { openmp = true }), "mpiArgumentCount"),
+    0,
+    "both modules in scope: "
+  )
 end)
 
 test("under mpi_f08 a full argument list is clean too", function()
   local lines = vim.deepcopy(F08_SHORT)
   lines[4] = "  integer :: rank, ierr"
   lines[5] = "  call MPI_Comm_rank(MPI_COMM_WORLD, rank, ierr)"
-  assert_eq(#only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"), 0, "passing ierror is legal as well: ")
+  assert_eq(
+    #only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"),
+    0,
+    "passing ierror is legal as well: "
+  )
 end)
 
 test("under mpi_f08 a genuinely short call names the binding it was judged by", function()
@@ -531,7 +647,11 @@ test("under `use mpi` the compiler owns a short call", function()
   -- The module's explicit interface makes gfortran report the missing
   -- `ierror` itself ("Missing actual argument for argument 'ierror'"); a
   -- second report from here would be the duplicate this rule exists to avoid.
-  for _, spelling in ipairs({ "  use mpi", "  use :: mpi", "  use mpi, only: MPI_COMM_WORLD, MPI_Comm_rank" }) do
+  for _, spelling in ipairs({
+    "  use mpi",
+    "  use :: mpi",
+    "  use mpi, only: MPI_COMM_WORLD, MPI_Comm_rank",
+  }) do
     local lines = vim.deepcopy(F08_SHORT)
     lines[2] = spelling
     assert_eq(#only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"), 0, spelling .. ": ")
@@ -539,7 +659,11 @@ test("under `use mpi` the compiler owns a short call", function()
   -- A module that merely starts with `mpi` is not the binding.
   local other = vim.deepcopy(F08_SHORT)
   other[2] = "  use mpi_utils"
-  assert_eq(#only(D.analyse(other, { openmp = true }), "mpiArgumentCount"), 1, "`use mpi_utils` binds nothing: ")
+  assert_eq(
+    #only(D.analyse(other, { openmp = true }), "mpiArgumentCount"),
+    1,
+    "`use mpi_utils` binds nothing: "
+  )
 end)
 
 test("the binding is read per scope, not per file", function()
@@ -574,10 +698,46 @@ test("the binding is read per scope, not per file", function()
   assert_eq(ds[1].range.start.line, 12, "on the include 'mpif.h' subroutine's call: ")
 end)
 
+test("the binding is read from any spelling of the USE, continued or not", function()
+  -- mpi_scopes hands only lines holding `use` to the binder, relying on the
+  -- masked text being lowercase: an UPPERCASE or Mixed-case USE, and one
+  -- whose `only:` list runs onto a continuation, must bind all the same.
+  local lines = {
+    "subroutine upper()", -- 1
+    "  USE MPI", -- 2
+    "  call MPI_Barrier(MPI_COMM_WORLD)", -- 3
+    "end subroutine upper", -- 4
+    "subroutine mixed()", -- 5
+    "  Use mpi_f08", -- 6
+    "  call MPI_Barrier(MPI_COMM_WORLD)", -- 7
+    "end subroutine mixed", -- 8
+    "subroutine continued()", -- 9
+    "  use mpi, only: MPI_Barrier, &", -- 10
+    "                 MPI_COMM_WORLD", -- 11
+    "  call MPI_Barrier(MPI_COMM_WORLD)", -- 12
+    "end subroutine continued", -- 13
+    "subroutine user()", -- 14
+    "  integer :: userid", -- 15: `use` inside a name binds nothing
+    "  call MPI_Barrier(MPI_COMM_WORLD)", -- 16
+    "end subroutine user", -- 17
+  }
+  local r = scan.scan_lines(lines)
+  local scopes = D.mpi_scopes(r.masked, r.defs)
+  assert_eq(scopes[3], "mpi", "USE MPI: ")
+  assert_eq(scopes[7], "mpi_f08", "Use mpi_f08: ")
+  assert_eq(scopes[12], "mpi", "a USE continued onto the next line: ")
+  assert_eq(scopes[16], "mpif.h", "a name containing `use`: ")
+end)
+
 test("a project-defined wrapper wins over the standard binding", function()
   local lines = { "program p", "  call MPI_Send(buf, n)", "end program p" }
-  assert_eq(#only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"), 1, "without the project index it fires: ")
-  local ds = only(D.analyse(lines, { openmp = true, project = { mpi_send = true } }), "mpiArgumentCount")
+  assert_eq(
+    #only(D.analyse(lines, { openmp = true }), "mpiArgumentCount"),
+    1,
+    "without the project index it fires: "
+  )
+  local ds =
+    only(D.analyse(lines, { openmp = true, project = { mpi_send = true } }), "mpiArgumentCount")
   assert_eq(#ds, 0, "the project's own MPI_Send owns the name: ")
 end)
 
@@ -612,7 +772,10 @@ test("a parallel region without default(none) warns; its clause anywhere silence
   assert_eq(covered(lines, ds[1]), "!$omp parallel", "the underline is the directive: ")
   assert_eq(ds[2].range.start.line, 11, "the bare PARALLEL: ")
   assert_eq(ds[1].severity, 2, "a warning: ")
-  assert_true(ds[1].message:find("`!$omp parallel do`", 1, true) ~= nil, "naming the construct: " .. ds[1].message)
+  assert_true(
+    ds[1].message:find("`!$omp parallel do`", 1, true) ~= nil,
+    "naming the construct: " .. ds[1].message
+  )
 
   local fixed = {
     "      subroutine s(n)",
@@ -620,7 +783,43 @@ test("a parallel region without default(none) warns; its clause anywhere silence
     "c$omp+default(none) shared(n)",
     "      end",
   }
-  assert_eq(#only(D.analyse(fixed, { openmp = true, fixed = true }), "ompDefaultNone"), 0, "fixed-form continuation: ")
+  assert_eq(
+    #only(D.analyse(fixed, { openmp = true, fixed = true }), "ompDefaultNone"),
+    0,
+    "fixed-form continuation: "
+  )
+end)
+
+test("a long `!$omp&` chain costs time linear in its length", function()
+  --- The time D.directives takes over a parallel do continued on `n` lines
+  --- (best of `runs`), after checking it read the chain as one directive.
+  ---@param n integer
+  ---@param runs integer
+  ---@return number ms
+  local function chain_ms(n, runs)
+    local lines = { "!$omp parallel do &" }
+    for k = 1, n do
+      lines[k + 1] = ("!$omp& private(a%d) &"):format(k)
+    end
+    lines[#lines + 1] = "!$omp& default(none)"
+    local best = math.huge
+    for _ = 1, runs do
+      local start = vim.uv.hrtime()
+      local ds = D.directives(lines, false)
+      best = math.min(best, (vim.uv.hrtime() - start) / 1e6)
+      assert_eq(#ds, 1, n .. " lines, one directive: ")
+      local tail = ("private%%(a%d%%)%%s+default%%(none%%)$"):format(n)
+      assert_true(ds[1].text:find(tail) ~= nil, "the last two lines end its text: ")
+    end
+    return best
+  end
+  local short, long = chain_ms(1000, 3), chain_ms(10000, 1)
+  -- Ten times the lines: about ten times the time when linear, a hundred
+  -- when quadratic.
+  assert_true(
+    long < 30 * short + 5,
+    ("10000 lines took %.1f ms, 1000 lines %.1f ms: "):format(long, short)
+  )
 end)
 
 test("an unnamed critical warns, a named one does not", function()
@@ -649,13 +848,25 @@ test("a module or the program must own the file name", function()
   local ds = only(D.analyse(mod, { openmp = true, path = "/src/phys.f90" }), "moduleFileName")
   assert_eq(#ds, 1, "a mismatch: ")
   assert_eq(covered(mod, ds[1]), "physics", "on the module name: ")
-  assert_eq(ds[1].message, "module `physics` is in file `phys.f90`; name the file `physics.f90`", "the message: ")
+  assert_eq(
+    ds[1].message,
+    "module `physics` is in file `phys.f90`; name the file `physics.f90`",
+    "the message: "
+  )
 
   local two = { "module a", "end module a", "module b", "end module b" }
   assert_eq(count(two, "/src/b.f90"), 0, "one of several is enough (S211 owns the rest): ")
   assert_eq(count({ "program main", "end program main" }, "/src/run.f90"), 1, "a program counts: ")
-  assert_eq(count({ "submodule (a) a_impl", "end submodule a_impl" }, "/src/x.f90"), 0, "submodules do not: ")
-  assert_eq(count({ "subroutine helper()", "end subroutine helper" }, "/src/x.f90"), 0, "nor bare procedures: ")
+  assert_eq(
+    count({ "submodule (a) a_impl", "end submodule a_impl" }, "/src/x.f90"),
+    0,
+    "submodules do not: "
+  )
+  assert_eq(
+    count({ "subroutine helper()", "end subroutine helper" }, "/src/x.f90"),
+    0,
+    "nor bare procedures: "
+  )
 end)
 
 test("naming conventions apply only when configured", function()
@@ -682,9 +893,17 @@ test("naming conventions apply only when configured", function()
     { "moduleNaming:1:physics", "kindNaming:2:wp", "kindNaming:4:double", "typeNaming:5:particle" },
     "exactly the names that miss: "
   )
-  assert_eq(#only(D.analyse(lines, { openmp = true }), "moduleNaming"), 0, "no convention, no rule: ")
+  assert_eq(
+    #only(D.analyse(lines, { openmp = true }), "moduleNaming"),
+    0,
+    "no convention, no rule: "
+  )
   local broken = D.analyse(lines, { openmp = true, naming = { module = { "[" } } })
-  assert_eq(#only(broken, "moduleNaming"), 1, "a malformed pattern matches nothing, without an error: ")
+  assert_eq(
+    #only(broken, "moduleNaming"),
+    1,
+    "a malformed pattern matches nothing, without an error: "
+  )
 end)
 
 test("the editor's convention wins over vim.g.fortran_naming", function()
@@ -718,7 +937,11 @@ test("your own MPI_ and PMPI_ names are reported; MPI's own interfaces are not",
   for _, d in ipairs(only(D.analyse(lines, { openmp = true }), "mpiReservedName")) do
     got[#got + 1] = ("%d:%s"):format(d.range.start.line + 1, covered(lines, d))
   end
-  assert_deep_eq(got, { "3:mpi_rank_local", "10:pmpi_trace", "11:mpi_tag" }, "the file's own names, once each: ")
+  assert_deep_eq(
+    got,
+    { "3:mpi_rank_local", "10:pmpi_trace", "11:mpi_tag" },
+    "the file's own names, once each: "
+  )
 end)
 
 -- ---------------------------------------------------------------------------
@@ -754,9 +977,12 @@ test("didOpen publishes through the dispatcher", function()
     end,
   })
   srv.notify("textDocument/didOpen", { textDocument = { uri = uri } })
-  assert_true(vim.wait(30000, function()
-    return seen ~= nil
-  end, 20), "a publishDiagnostics notification arrived: ")
+  assert_true(
+    vim.wait(30000, function()
+      return seen ~= nil
+    end, 20),
+    "a publishDiagnostics notification arrived: "
+  )
   ---@cast seen -nil
 
   assert_eq(seen.uri, uri, "for this document: ")
@@ -767,7 +993,10 @@ test("didOpen publishes through the dispatcher", function()
   table.sort(codes)
   assert_deep_eq(codes, { "mpiArgumentCount", "ompDirectiveWithoutFlag" }, "both rules fired: ")
   for _, d in ipairs(seen.diagnostics) do
-    assert_true(d.codeDescription ~= nil and d.codeDescription.href ~= nil, d.code .. " carries an href: ")
+    assert_true(
+      d.codeDescription ~= nil and d.codeDescription.href ~= nil,
+      d.code .. " carries an href: "
+    )
   end
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
@@ -794,19 +1023,31 @@ test("didSave recomputes and republishes", function()
     end,
   })
   srv.notify("textDocument/didOpen", { textDocument = { uri = uri } })
-  assert_true(vim.wait(30000, function()
-    return seen ~= nil
-  end, 20), "the first publish arrived: ")
+  assert_true(
+    vim.wait(30000, function()
+      return seen ~= nil
+    end, 20),
+    "the first publish arrived: "
+  )
   ---@cast seen -nil
   assert_eq(#seen.diagnostics, 2, "two rules on the way in: ")
 
   -- Repair the call in the buffer and save: the count rule must stand down.
-  vim.api.nvim_buf_set_lines(buf, 4, 5, false, { "  call MPI_Comm_rank(MPI_COMM_WORLD, rank, ierr)" })
+  vim.api.nvim_buf_set_lines(
+    buf,
+    4,
+    5,
+    false,
+    { "  call MPI_Comm_rank(MPI_COMM_WORLD, rank, ierr)" }
+  )
   seen = nil
   srv.notify("textDocument/didSave", { textDocument = { uri = uri } })
-  assert_true(vim.wait(30000, function()
-    return seen ~= nil
-  end, 20), "a second publish arrived: ")
+  assert_true(
+    vim.wait(30000, function()
+      return seen ~= nil
+    end, 20),
+    "a second publish arrived: "
+  )
   -- `seen` was reset to nil above; the wait just asserted the new publish.
   ---@cast seen lsp.PublishDiagnosticsParams
   local codes = {} ---@type (string|integer)[]
@@ -829,9 +1070,12 @@ test("didClose withdraws them", function()
     end,
   })
   srv.notify("textDocument/didClose", { textDocument = { uri = "file:///nowhere/x.f90" } })
-  assert_true(vim.wait(5000, function()
-    return seen ~= nil
-  end, 10), "a notification arrived: ")
+  assert_true(
+    vim.wait(5000, function()
+      return seen ~= nil
+    end, 10),
+    "a notification arrived: "
+  )
   ---@cast seen -nil
   assert_eq(seen.uri, "file:///nowhere/x.f90", "for the closed document: ")
   assert_eq(#seen.diagnostics, 0, "an EMPTY list, not nil: ")
@@ -859,9 +1103,224 @@ test("a real client sees code and codeDescription.href", function()
 
   -- The point of pushing rather than pulling: nvim parks the raw LSP
   -- diagnostic under user_data.lsp, which is the only place the href lives.
-  local href = vim.tbl_get(by_code.ompDirectiveWithoutFlag, "user_data", "lsp", "codeDescription", "href")
+  local href =
+    vim.tbl_get(by_code.ompDirectiveWithoutFlag, "user_data", "lsp", "codeDescription", "href")
   assert_true(href ~= nil, "codeDescription.href survived into user_data.lsp: ")
-  assert_true(href:sub(-#"#ompdirectivewithoutflag") == "#ompdirectivewithoutflag", "and still anchors: " .. href)
+  assert_true(
+    href:sub(-#"#ompdirectivewithoutflag") == "#ompdirectivewithoutflag",
+    "and still anchors: " .. href
+  )
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+-- ---------------------------------------------------------------------------
+-- Slicing: the analysis yields to the event loop and publishes when complete
+-- ---------------------------------------------------------------------------
+
+--- Blocks of free-form source that between them fire every rule: modules
+--- with kind parameters and derived types, F77 and mpi_f08 scopes with short
+--- MPI calls (one continued), regions with and without default(none) and a
+--- continued directive, an unnamed critical, the user's own MPI_ name, an
+--- interface restating an MPI routine, a continued string.
+local FREE_BLOCKS = {
+  {
+    "module solver_%d",
+    "  use iso_fortran_env, only: dp => real64",
+    "  integer, parameter :: wp = selected_real_kind(15)",
+    "  type :: grid_%d",
+    "    real :: x",
+    "  end type",
+    "  interface",
+    "    subroutine MPI_Barrier(comm, ierror)",
+    "      integer :: comm, ierror",
+    "    end subroutine",
+    "  end interface",
+    "contains",
+  },
+  {
+    "  subroutine work_%d(n)",
+    "    include 'mpif.h'",
+    "    integer :: n, ierr, rank, mpi_mine",
+    "    call MPI_Comm_rank(MPI_COMM_WORLD, rank)",
+    "    call MPI_Send(buf, n, MPI_REAL, 0, 1, &",
+    "      MPI_COMM_WORLD)",
+    "!$omp parallel do private(i) &",
+    "!$omp& shared(a)",
+    "    do i = 1, n",
+    "      a(i) = i  ! !$omp critical",
+    "    end do",
+    "!$omp end parallel do",
+    "!$omp parallel default(none)",
+    "!$omp critical",
+    "!$omp end critical",
+    "!$omp end parallel",
+    "!$ call omp_set_num_threads(4)",
+    "  end subroutine",
+  },
+  {
+    "  subroutine f08_%d()",
+    "    use mpi_f08",
+    "    call MPI_Barrier(MPI_COMM_WORLD)",
+    "    print *, 'abc &",
+    "    &call mpi_init'",
+    "  end subroutine",
+    "end module",
+    "",
+  },
+}
+
+--- The same rules in fixed form.
+local FIXED_BLOCKS = {
+  {
+    "      SUBROUTINE WORK%d(N)",
+    "      INCLUDE 'mpif.h'",
+    "      INTEGER N, IERR, RANK",
+    "C     A comment line between statements",
+    "      CALL MPI_COMM_RANK(MPI_COMM_WORLD, RANK)",
+    "      CALL MPI_SEND(BUF, N, MPI_REAL, 0, 1,",
+    "     &              MPI_COMM_WORLD)",
+    "C$OMP PARALLEL DO PRIVATE(I)",
+    "C$OMP+SHARED(A)",
+    "      DO I = 1, N",
+    "        A(I) = I",
+    "      END DO",
+    "C$OMP END PARALLEL DO",
+    "!$OMP CRITICAL",
+    "!$OMP END CRITICAL",
+    "      END",
+  },
+}
+
+--- `n` lines repeating `blocks`, each `%d` numbered per repeat.
+---@param blocks string[][]
+---@param n integer
+---@return string[]
+local function realish(blocks, n)
+  local out, k = {}, 0 ---@type string[], integer
+  while #out < n do
+    k = k + 1
+    for _, block in ipairs(blocks) do
+      for _, line in ipairs(block) do
+        if #out < n then
+          out[#out + 1] = line:format(k)
+        end
+      end
+    end
+  end
+  return out
+end
+
+--- The project's signature index for `root`, built and cached.
+---@return table<string, table>
+local function signatures()
+  local sigs = nil ---@type table<string, table>|nil
+  require("andrew.fortran.lsp_inlayhint").ensure_signatures(root, function(s)
+    sigs = s
+  end)
+  assert_true(
+    vim.wait(30000, function()
+      return sigs ~= nil
+    end, 10),
+    "the signature index was built: "
+  )
+  ---@cast sigs -nil
+  return sigs
+end
+
+test("a sliced analysis publishes exactly the whole analysis, and lets the loop run", function()
+  local IH = require("andrew.fortran.lsp_inlayhint")
+  D.configure({ naming = { module = { "^m_" }, type = { "_t$" }, kind = { "^dp$" } } })
+  local cases = {
+    { name = "realish.f90", ft = "fortran_free", lines = realish(FREE_BLOCKS, 20000), rules = 9 },
+    { name = "realish.f", ft = "fortran_fixed", lines = realish(FIXED_BLOCKS, 6000), rules = 4 },
+  }
+  for _, case in ipairs(cases) do
+    local path = root .. "/code/" .. case.name
+    local buf = fortran_buf(path, case.lines)
+    vim.bo[buf].filetype = case.ft
+    local sigs = signatures()
+    -- Turns of the event loop taken while the analysis runs: none when it
+    -- runs whole inside compute.
+    local got, turns = nil, 0 ---@type table[]|nil, integer
+    local timer = assert(vim.uv.new_timer())
+    timer:start(1, 1, function()
+      if got == nil then
+        turns = turns + 1
+      end
+    end)
+    D.compute(buf, function(diagnostics)
+      got = diagnostics
+    end)
+    assert_true(
+      vim.wait(30000, function()
+        return got ~= nil
+      end, 1),
+      case.name .. ": the analysis completed: "
+    )
+    timer:stop()
+    timer:close()
+
+    local project = {} ---@type table<string, boolean>
+    for lname, sig in pairs(sigs) do
+      if sig.builtin ~= true then
+        project[lname] = true
+      end
+    end
+    local whole = D.analyse(case.lines, {
+      openmp = false,
+      fixed = IH.is_fixed(buf, path),
+      project = project,
+      sigs = sigs,
+      path = path,
+      naming = D.naming(),
+    })
+    local codes = {} ---@type table<string, boolean>
+    for _, d in ipairs(whole) do
+      codes[d.code] = true
+    end
+    assert_eq(#vim.tbl_keys(codes), case.rules, case.name .. ": rules fired: ")
+    assert_deep_eq(got, whole, case.name .. ": sliced == whole: ")
+    assert_true(turns > 0, case.name .. ": the event loop ran during the analysis: ")
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end
+  D.configure(nil)
+end)
+
+test("a newer didSave supersedes the run in flight, and didClose stops it", function()
+  local buf = fortran_buf(root .. "/code/supersede.f90", realish(FREE_BLOCKS, 20000))
+  local uri = nvim_compat.uri_from_buffer(buf)
+  signatures()
+  local published = {} ---@type { version: integer|nil, n: integer }[]
+  ---@param diagnostics table[]
+  ---@param version integer|nil
+  local function publish(_, diagnostics, version)
+    published[#published + 1] = { version = version, n = #diagnostics }
+  end
+
+  local start = vim.uv.hrtime()
+  D.on_change({ textDocument = { uri = uri, version = 1 } }, publish)
+  D.on_change({ textDocument = { uri = uri, version = 2 } }, publish)
+  assert_true(
+    vim.wait(30000, function()
+      return #published > 0
+    end, 1),
+    "a publish arrived: "
+  )
+  local run_ms = (vim.uv.hrtime() - start) / 1e6
+  -- Run 1 started first and would have finished first.
+  assert_eq(published[1].version, 2, "the first publish is the newer run's: ")
+  vim.wait(math.ceil(run_ms), function()
+    return false
+  end, 5)
+  assert_eq(#published, 1, "the superseded run never publishes: ")
+
+  D.on_change({ textDocument = { uri = uri, version = 3 } }, publish)
+  D.on_close({ textDocument = { uri = uri } }, publish)
+  vim.wait(math.ceil(2 * run_ms), function()
+    return #published > 2
+  end, 5)
+  assert_eq(#published, 2, "after the close, nothing but its empty list: ")
+  assert_eq(published[2].n, 0, "the close withdrew them: ")
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
 

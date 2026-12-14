@@ -96,21 +96,21 @@ end
 -- are reading. Each maps to an LSP SymbolKind only to borrow its glyph and
 -- highlight group.
 local KINDS = {
-  program      = { label = "Program",    lsp = "Module" },
-  module       = { label = "Module",     lsp = "Module" },
-  submodule    = { label = "Submodule",  lsp = "Namespace" },
-  subroutine   = { label = "Subroutine", lsp = "Function" },
-  ["function"] = { label = "Function",   lsp = "Function" },
-  interface    = { label = "Interface",  lsp = "Interface" },
-  type         = { label = "Type",       lsp = "Struct" },
-  common       = { label = "Common",     lsp = "Object" },
-  var          = { label = "Variable",   lsp = "Variable" },
-  arg          = { label = "Argument",   lsp = "TypeParameter" },
+  program = { label = "Program", lsp = "Module" },
+  module = { label = "Module", lsp = "Module" },
+  submodule = { label = "Submodule", lsp = "Namespace" },
+  subroutine = { label = "Subroutine", lsp = "Function" },
+  ["function"] = { label = "Function", lsp = "Function" },
+  interface = { label = "Interface", lsp = "Interface" },
+  type = { label = "Type", lsp = "Struct" },
+  common = { label = "Common", lsp = "Object" },
+  var = { label = "Variable", lsp = "Variable" },
+  arg = { label = "Argument", lsp = "TypeParameter" },
   -- `call NAME` and `NAME(...)` are both invocations; the distinction between
   -- the two scans is an implementation detail, not something to read past.
-  call         = { label = "Call",       lsp = "Method" },
-  ref          = { label = "Call",       lsp = "Method" },
-  varref       = { label = "Ref",        lsp = "Variable" },
+  call = { label = "Call", lsp = "Method" },
+  ref = { label = "Call", lsp = "Method" },
+  varref = { label = "Ref", lsp = "Variable" },
 }
 
 -- fzf-lua derives a symbol's colour from `"@" .. kind:lower()`, and most
@@ -122,13 +122,13 @@ local KINDS = {
 -- so each kind carries fallbacks and the first group the colorscheme actually
 -- paints wins. A kind fzf-lua already colours never reaches this table.
 local HL_FALLBACKS = {
-  Method        = { "@function.method", "@function" },
-  Interface     = { "@type.definition", "@type", "Type" },
-  Struct        = { "@type", "Type", "Structure" },
-  Namespace     = { "@module", "@namespace" },
-  Object        = { "@constant", "Constant" },
+  Method = { "@function.method", "@function" },
+  Interface = { "@type.definition", "@type", "Type" },
+  Struct = { "@type", "Type", "Structure" },
+  Namespace = { "@module", "@namespace" },
+  Object = { "@constant", "Constant" },
   TypeParameter = { "@variable.parameter", "@parameter", "Identifier" },
-  Field         = { "@variable.member", "Identifier" },
+  Field = { "@variable.member", "Identifier" },
 }
 
 -- Resolved highlight per LSP kind. "Does this group have a colour" is the only
@@ -305,9 +305,16 @@ end
 -- call, which outranks a bare reference. Without this the `NAME(` scan would
 -- report every definition line twice, once as [subroutine] and once as [ref].
 local PRECEDENCE = {
-  program = 1, module = 1, submodule = 1, subroutine = 1, ["function"] = 1,
-  type = 1, interface = 1,
-  common = 2, var = 2, arg = 2,
+  program = 1,
+  module = 1,
+  submodule = 1,
+  subroutine = 1,
+  ["function"] = 1,
+  type = 1,
+  interface = 1,
+  common = 2,
+  var = 2,
+  arg = 2,
   call = 3,
   ref = 4,
   -- A variable reference has no entry: the default rank is below every named
@@ -383,10 +390,17 @@ function M.build_entries(items, root, lines_for, opts)
     local symbol_cells = depth * indent_width + block.width + 1 + #rec.name
     sym_width = math.max(sym_width, symbol_cells)
 
-    local numbers = ansi.linenr .. rec.lnum .. ansi.clear
-      .. ":" .. ansi.colnr .. rec.col .. ansi.clear
+    local numbers = ansi.linenr
+      .. rec.lnum
+      .. ansi.clear
+      .. ":"
+      .. ansi.colnr
+      .. rec.col
+      .. ansi.clear
     local location = opts.show_path and (display_path .. ":" .. numbers) or numbers
-    local location_cells = #tostring(rec.lnum) + 1 + #tostring(rec.col)
+    local location_cells = #tostring(rec.lnum)
+      + 1
+      + #tostring(rec.col)
       + (opts.show_path and (#display_path + 1) or 0)
     loc_width = math.max(loc_width, location_cells)
 
@@ -456,15 +470,18 @@ local function pick(entries, title, root, opts)
     -- Match the symbol alone. Field 2 OF THE VIEW is field 3 of the entry.
     fzf_opts["--nth"] = "2"
   end
-  fzf.fzf_exec(entries, require("andrew.utils.fzf_look").titled(title, {
-    cwd = root,
-    previewer = "builtin",
-    -- A TABLE keyed by the fzf binding, never the bare function: fzf-lua
-    -- normalizes `actions` by indexing it, so passing a function leaves the
-    -- picker with no `enter` binding at all and <CR> silently does nothing.
-    actions = { ["enter"] = fzf.actions.file_edit_or_qf },
-    fzf_opts = fzf_opts,
-  }))
+  fzf.fzf_exec(
+    entries,
+    require("andrew.utils.fzf_look").titled(title, {
+      cwd = root,
+      previewer = "builtin",
+      -- A TABLE keyed by the fzf binding, never the bare function: fzf-lua
+      -- normalizes `actions` by indexing it, so passing a function leaves the
+      -- picker with no `enter` binding at all and <CR> silently does nothing.
+      actions = { ["enter"] = fzf.actions.file_edit_or_qf },
+      fzf_opts = fzf_opts,
+    })
+  )
 end
 
 --- True when `ft` is one of the Fortran filetypes this config uses.
@@ -498,8 +515,10 @@ function M.document()
     return
   end
   local root = scan.project_root(vim.fn.fnamemodify(path, ":h"))
-  local buf_scan = scan.scan_buffer(buf)
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  -- A private scan, not the buffer's shared document: the rows take fields
+  -- of their own, and the picker opens after the project scan returns.
+  local buf_scan = scan.scan_lines(lines, { fixed = scan.is_fixed(buf) })
 
   local function finish(project_defs, project_decls)
     local procedures = {}

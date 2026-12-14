@@ -5,7 +5,17 @@ return {
     source = "~/miniconda3/include/mpi.mod",
     source_constants = "~/miniconda3/include/mpif*.h",
     source_f08 = "~/miniconda3/include/mpi_f08_interfaces.mod",
+    source_types = "~/miniconda3/include/mpi_types.mod",
     source_version = "GFORTRAN module version '15' created from mpi-ignore-tkr.F90",
+  },
+  mpi = {
+    kind = "module",
+    module = "mpi",
+    name = "mpi",
+    section = "Bindings",
+    signature = "use mpi",
+    standard = "MPI-2.0",
+    summary = "The Fortran 90 MPI binding as a module: the routines with explicit interfaces and the constants of mpif.h, every handle an `integer`",
   },
   mpi_2complex = {
     binding_note = "value as installed here (Open MPI 5.0.10, mpif-handles.h)",
@@ -2421,6 +2431,17 @@ return {
     type = "integer",
     value = "3",
   },
+  mpi_comm = {
+    binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the `mpi` binding and mpif.h use `integer` handles and an `integer :: status(MPI_STATUS_SIZE)` array instead",
+    kind = "type",
+    module = "mpi_f08",
+    name = "MPI_Comm",
+    section = "mpi_types.mod",
+    signature = "type :: MPI_Comm\n" ..
+      "  integer :: MPI_VAL\n" ..
+      "end type MPI_Comm",
+    standard = "MPI-3.0",
+  },
   mpi_comm_accept = {
     binding_note = "mpi_f08 spells info as type(MPI_Info), comm as type(MPI_Comm) and newcomm as type(MPI_Comm); ierror is OPTIONAL",
     href = "https://www.open-mpi.org/doc/current/man3/MPI_Comm_accept.3.php",
@@ -4083,6 +4104,17 @@ return {
     type = "integer",
     value = "57",
   },
+  mpi_datatype = {
+    binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the `mpi` binding and mpif.h use `integer` handles and an `integer :: status(MPI_STATUS_SIZE)` array instead",
+    kind = "type",
+    module = "mpi_f08",
+    name = "MPI_Datatype",
+    section = "mpi_types.mod",
+    signature = "type :: MPI_Datatype\n" ..
+      "  integer :: MPI_VAL\n" ..
+      "end type MPI_Datatype",
+    standard = "MPI-3.0",
+  },
   mpi_datatype_null = {
     binding_note = "value as installed here (Open MPI 5.0.10, mpif-handles.h)",
     kind = "constant",
@@ -5488,6 +5520,17 @@ return {
     section = "mpif-sentinels.h",
     type = "integer",
   },
+  mpi_errhandler = {
+    binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the `mpi` binding and mpif.h use `integer` handles and an `integer :: status(MPI_STATUS_SIZE)` array instead",
+    kind = "type",
+    module = "mpi_f08",
+    name = "MPI_Errhandler",
+    section = "mpi_types.mod",
+    signature = "type :: MPI_Errhandler\n" ..
+      "  integer :: MPI_VAL\n" ..
+      "end type MPI_Errhandler",
+    standard = "MPI-3.0",
+  },
   mpi_errhandler_free = {
     binding_note = "mpi_f08 spells errhandler as type(MPI_Errhandler); ierror is OPTIONAL",
     href = "https://www.open-mpi.org/doc/current/man3/MPI_Errhandler_free.3.php",
@@ -5884,6 +5927,17 @@ return {
     module = "mpi",
     name = "MPI_Fetch_and_op",
     signature = "MPI_Fetch_and_op(origin_addr, result_addr, datatype, target_rank, target_disp, op, win, ierror)",
+    standard = "MPI-3.0",
+  },
+  mpi_file = {
+    binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the `mpi` binding and mpif.h use `integer` handles and an `integer :: status(MPI_STATUS_SIZE)` array instead",
+    kind = "type",
+    module = "mpi_f08",
+    name = "MPI_File",
+    section = "mpi_types.mod",
+    signature = "type :: MPI_File\n" ..
+      "  integer :: MPI_VAL\n" ..
+      "end type MPI_File",
     standard = "MPI-3.0",
   },
   mpi_file_call_errhandler = {
@@ -9122,6 +9176,17 @@ return {
     signature = "MPI_Grequest_start(query_fn, free_fn, cancel_fn, extra_state, request, ierror)",
     standard = "MPI-2.0",
   },
+  mpi_group = {
+    binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the `mpi` binding and mpif.h use `integer` handles and an `integer :: status(MPI_STATUS_SIZE)` array instead",
+    kind = "type",
+    module = "mpi_f08",
+    name = "MPI_Group",
+    section = "mpi_types.mod",
+    signature = "type :: MPI_Group\n" ..
+      "  integer :: MPI_VAL\n" ..
+      "end type MPI_Group",
+    standard = "MPI-3.0",
+  },
   mpi_group_compare = {
     binding_note = "mpi_f08 spells group1 as type(MPI_Group) and group2 as type(MPI_Group); ierror is OPTIONAL",
     href = "https://www.open-mpi.org/doc/current/man3/MPI_Group_compare.3.php",
@@ -10714,6 +10779,17 @@ return {
     module = "mpi",
     name = "MPI_Ineighbor_alltoallw",
     signature = "MPI_Ineighbor_alltoallw(sendbuf, sendcounts, sdispls, sendtypes, recvbuf, recvcounts, rdispls, recvtypes, comm, request, ierror)",
+    standard = "MPI-3.0",
+  },
+  mpi_info = {
+    binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the `mpi` binding and mpif.h use `integer` handles and an `integer :: status(MPI_STATUS_SIZE)` array instead",
+    kind = "type",
+    module = "mpi_f08",
+    name = "MPI_Info",
+    section = "mpi_types.mod",
+    signature = "type :: MPI_Info\n" ..
+      "  integer :: MPI_VAL\n" ..
+      "end type MPI_Info",
     standard = "MPI-3.0",
   },
   mpi_info_create = {
@@ -12642,6 +12718,17 @@ return {
     type = "integer",
     value = "11",
   },
+  mpi_message = {
+    binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the `mpi` binding and mpif.h use `integer` handles and an `integer :: status(MPI_STATUS_SIZE)` array instead",
+    kind = "type",
+    module = "mpi_f08",
+    name = "MPI_Message",
+    section = "mpi_types.mod",
+    signature = "type :: MPI_Message\n" ..
+      "  integer :: MPI_VAL\n" ..
+      "end type MPI_Message",
+    standard = "MPI-3.0",
+  },
   mpi_message_no_proc = {
     binding_note = "value as installed here (Open MPI 5.0.10, mpif-handles.h)",
     kind = "constant",
@@ -13655,6 +13742,17 @@ return {
     section = "mpif-config.h",
     type = "integer",
     value = "8",
+  },
+  mpi_op = {
+    binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the `mpi` binding and mpif.h use `integer` handles and an `integer :: status(MPI_STATUS_SIZE)` array instead",
+    kind = "type",
+    module = "mpi_f08",
+    name = "MPI_Op",
+    section = "mpi_types.mod",
+    signature = "type :: MPI_Op\n" ..
+      "  integer :: MPI_VAL\n" ..
+      "end type MPI_Op",
+    standard = "MPI-3.0",
   },
   mpi_op_commutative = {
     binding_note = "mpi_f08 spells op as type(MPI_Op); ierror is OPTIONAL",
@@ -15296,6 +15394,17 @@ return {
     type = "integer",
     value = "13",
   },
+  mpi_request = {
+    binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the `mpi` binding and mpif.h use `integer` handles and an `integer :: status(MPI_STATUS_SIZE)` array instead",
+    kind = "type",
+    module = "mpi_f08",
+    name = "MPI_Request",
+    section = "mpi_types.mod",
+    signature = "type :: MPI_Request\n" ..
+      "  integer :: MPI_VAL\n" ..
+      "end type MPI_Request",
+    standard = "MPI-3.0",
+  },
   mpi_request_free = {
     binding_note = "mpi_f08 spells request as type(MPI_Request); ierror is OPTIONAL",
     href = "https://www.open-mpi.org/doc/current/man3/MPI_Request_free.3.php",
@@ -16519,6 +16628,17 @@ return {
     standard = "MPI-1.0",
     summary = "Send and receive using one buffer for both",
   },
+  mpi_session = {
+    binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the `mpi` binding and mpif.h use `integer` handles and an `integer :: status(MPI_STATUS_SIZE)` array instead",
+    kind = "type",
+    module = "mpi_f08",
+    name = "MPI_Session",
+    section = "mpi_types.mod",
+    signature = "type :: MPI_Session\n" ..
+      "  integer :: MPI_VAL\n" ..
+      "end type MPI_Session",
+    standard = "MPI-4.0",
+  },
   mpi_session_call_errhandler = {
     binding_note = "mpi_f08 spells session as type(MPI_Session); ierror is OPTIONAL",
     href = "https://www.open-mpi.org/doc/current/man3/MPI_Session_call_errhandler.3.php",
@@ -16904,6 +17024,19 @@ return {
     signature = "MPI_Startall(count, array_of_requests, ierror)",
     standard = "MPI-1.0",
     summary = "Fire a whole array of persistent requests",
+  },
+  mpi_status = {
+    binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the `mpi` binding and mpif.h use `integer` handles and an `integer :: status(MPI_STATUS_SIZE)` array instead",
+    kind = "type",
+    module = "mpi_f08",
+    name = "MPI_Status",
+    section = "mpi_types.mod",
+    signature = "type :: MPI_Status\n" ..
+      "  integer :: MPI_SOURCE\n" ..
+      "  integer :: MPI_TAG\n" ..
+      "  integer :: MPI_ERROR\n" ..
+      "end type MPI_Status",
+    standard = "MPI-3.0",
   },
   mpi_status_f082f = {
     binding_note = "mpi_f08 spells f08_status as type(MPI_Status); ierror is OPTIONAL",
@@ -19509,6 +19642,17 @@ return {
     name = "MPI_WEIGHTS_EMPTY",
     section = "mpif-sentinels.h",
     type = "integer",
+  },
+  mpi_win = {
+    binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the `mpi` binding and mpif.h use `integer` handles and an `integer :: status(MPI_STATUS_SIZE)` array instead",
+    kind = "type",
+    module = "mpi_f08",
+    name = "MPI_Win",
+    section = "mpi_types.mod",
+    signature = "type :: MPI_Win\n" ..
+      "  integer :: MPI_VAL\n" ..
+      "end type MPI_Win",
+    standard = "MPI-3.0",
   },
   mpi_win_allocate = {
     binding_note = "mpi_f08 spells info as type(MPI_Info), comm as type(MPI_Comm), baseptr as type(C_ptr) and win as type(MPI_Win); ierror is OPTIONAL",

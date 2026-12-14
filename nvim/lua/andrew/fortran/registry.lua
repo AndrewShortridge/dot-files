@@ -126,8 +126,27 @@ local function fold(name)
   return name:lower()
 end
 
+local PROCEDURE = { subroutine = true, ["function"] = true }
+
+--- The MPI routine entry a profiling-interface name stands for, or nil.
+---
+--- MPI 4.1 §15.2: every MPI routine is also callable as `PMPI_<name>` with the
+--- same interface (that is how a profiler wraps it); constants and types have
+--- no PMPI_ spelling. Derived from the MPI_ entry rather than listed, so the
+--- routine list stays the one in data/mpi.lua.
+---@param l string lowercase name
+---@return table|nil
+local function profiled(l)
+  local base = l:match("^p(mpi_.+)$")
+  ---@cast index -nil
+  ---@cast origin -nil
+  local e = base and origin[base] == "mpi" and index[base] or nil
+  return (e and PROCEDURE[e.kind]) and e or nil
+end
+
 --- Look up `name` anywhere, case-insensitively. Precedence mpi > openmp > keywords.
 --- Never answers a directive or clause -- those live behind M.directive().
+--- `PMPI_Send` answers MPI_Send's entry (see `profiled`).
 ---@param name string|nil
 ---@return table|nil
 function M.get(name)
@@ -137,7 +156,7 @@ function M.get(name)
   end
   M.load()
   ---@cast index -nil
-  return index[l]
+  return index[l] or profiled(l)
 end
 
 ---@param name string|nil
@@ -227,14 +246,21 @@ function M.entries(kind_filter)
   return out
 end
 
---- lname -> which file it came from. Feeds `highlight.words()`.
+--- lname -> which file it came from. Feeds `highlight.words()`. Each MPI
+--- routine's PMPI_ name counts as MPI too (see `profiled`).
 ---@return table<string, string>
 function M.names()
   M.load()
   local out = {}
-  -- M.load() sets `origin` together with `files`, so it is a table here.
-  for lname, src in pairs(origin --[[@as table<string, string>]]) do
+  -- M.load() sets `origin` and `index` together with `files`, so they are tables here.
+  ---@cast index -nil
+  for lname, src in
+    pairs(origin --[[@as table<string, string>]])
+  do
     out[lname] = src
+    if src == "mpi" and PROCEDURE[index[lname].kind] then
+      out["p" .. lname] = src
+    end
   end
   return out
 end

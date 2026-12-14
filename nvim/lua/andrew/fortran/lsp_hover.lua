@@ -27,11 +27,12 @@
 --
 -- THE ANSWER RULE (design section B2), in order
 --
---   1. No identifier under the byte position -> nil. The word is found in the
---      RAW line so a word inside `!$OMP ...` -- which masking blanks, because
---      it IS a comment to the compiler -- is still found; on an ordinary line
---      the masked line is consulted, so a word inside a `!` comment or a
---      string literal answers nil.
+--   1. No identifier under the byte position -> nil. The line is read as
+--      colouring reads it (andrew.fortran.highlight), so what is hoverable is
+--      what is coloured: a word inside a `!` comment or a string literal (one
+--      continued from the line above too) answers nil, as does a component
+--      (`a%mpi_init`) or a `$`-name (`mpi_init$`). A word inside `!$OMP ...`
+--      -- a comment to the compiler -- is read from the sentinel on.
 --   2. On an OpenMP directive line, ONLY the directive/clause index is
 --      consulted, and a miss answers nil rather than falling through. A bare
 --      word on a directive line is a clause argument or one of the user's
@@ -54,59 +55,75 @@
 local M = {}
 
 local lsp = require("andrew.fortran.lsp")
+local highlight = require("andrew.fortran.highlight")
+local inlay = require("andrew.fortran.lsp_inlayhint")
 local registry = require("andrew.fortran.registry")
 local render = require("andrew.fortran.render")
 local scan = require("andrew.fortran.scan")
-local nvim_compat = require("andrew.utils.nvim_compat")
 
 -- ---------------------------------------------------------------------------
 -- The word under the cursor
 -- ---------------------------------------------------------------------------
 
---- The identifier spanning 1-based byte column `col` of `line`.
----
---- Two different lines are searched on purpose. The RAW line locates the word,
---- because `scan.mask` blanks a whole `!$OMP` line (it is a comment) and the
---- directive documentation would be unreachable otherwise. The MASKED line
---- then vetoes the hit on any line that is NOT a directive: a word inside a
---- comment or a string literal masks to blanks, and hovering it must answer
---- nothing rather than documenting the word it happens to spell.
+--- The text of `line` whose words can be hovered, and the column offset of
+--- its byte 1 in `line`. The line is read as colouring reads it
+--- (highlight.read_line): a word inside a comment or a string literal -- one
+--- continued from the line above too -- is blanked and answers nothing. A
+--- directive line is read from its sentinel on (masked whole, as the comment
+--- it is to the compiler, it would leave no clause to document), its trailing
+--- comment and strings blanked as highlight.directive_tail blanks them.
+---@param line string
+---@param fixed boolean
+---@param carry string|nil the literal continued onto `line`
+---@return string|nil view
+---@return integer offset
+---@return boolean directive
+local function hover_view(line, fixed, carry)
+  local masked, _, kind, send = highlight.read_line(line, fixed, carry)
+  if kind == "directive" then
+    ---@cast send integer
+    return highlight.directive_tail(line, send, fixed), send, true
+  end
+  return masked, 0, false
+end
+
+--- The identifier spanning 1-based byte column `col` of `line`: a name as
+--- colouring sees it (scan.WORD), outside comments and string literals, and
+--- not a component (`a%mpi_init` is the user's own name, fortls's to answer).
 ---@param line string|nil
 ---@param col integer|nil 1-based byte column
 ---@param fixed boolean|nil fixed-form source
+---@param carry string|nil the literal continued onto `line` (highlight.carry_at)
 ---@return string|nil word source-cased spelling
 ---@return integer|nil scol 1-based start column
 ---@return integer|nil ecol 1-based end column (inclusive)
-function M.word_at(line, col, fixed)
+function M.word_at(line, col, fixed, carry)
   if type(line) ~= "string" or type(col) ~= "number" then
     return nil
   end
-  local openmp = require("andrew.fortran.openmp")
-  local directive = openmp.is_directive(line)
-  local masked = directive and line or scan.mask(line, fixed)
+  local view, offset, directive = hover_view(line, fixed == true, carry)
+  if not view then
+    return nil
+  end
   local init = 1
-  while init <= #line do
-    local s, e = line:find("[%a_][%w_]*", init)
-    if not s or s > col then
+  while true do
+    local s, e = view:find(scan.WORD, init)
+    if not s or s + offset > col then
       return nil
     end
-    if col <= e then
-      -- Survived masking? mask() lowercases what it keeps and blanks the rest.
-      if not directive and masked:sub(s, e) ~= line:sub(s, e):lower() then
+    if col <= e + offset then
+      if not directive and scan.is_component(view, s) then
         return nil
       end
-      return line:sub(s, e), s, e
+      return line:sub(s + offset, e + offset), s + offset, e + offset
     end
     init = e + 1
   end
-  return nil
 end
 
 -- ---------------------------------------------------------------------------
 -- The "fortls owns it" oracle
 -- ---------------------------------------------------------------------------
-
-local locals_cache = {}
 
 --- Names defined or declared in one buffer, lowercase.
 ---
@@ -117,100 +134,19 @@ local locals_cache = {}
 --- JSON's `dp`, `mat`, `count` and `pi` keys from documenting a variable of
 --- the same name -- the shadowing bug that motivated the whole rule.
 ---
---- Cached per buffer on `changedtick`: hover is a keypress, and rescanning a
---- 3000-line file on each one is exactly the cost this config avoids
---- elsewhere.
----@param bufnr integer
----@return table<string, true>
+--- Kept by the buffer's document scan, which rescans only the lines an edit
+--- touched: hover is a keypress, and a full rescan costs 0.7 s at 100k lines.
+--- The table is the document's own: read it, never write it.
+---@param bufnr integer a loaded buffer
+---@return table<string, integer> count of each name; truthy exactly when present
 function M.buffer_locals(bufnr)
-  if not (bufnr and vim.api.nvim_buf_is_loaded(bufnr)) then
-    return {}
-  end
-  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
-  local c = locals_cache[bufnr]
-  if c and c.tick == tick then
-    return c.names
-  end
-  local names = {}
-  local ok, res = pcall(scan.scan_buffer, bufnr)
-  if ok and type(res) == "table" then
-    for _, list in ipairs({ res.defs or {}, res.decls or {} }) do
-      for _, rec in ipairs(list) do
-        if rec.lname then
-          names[rec.lname] = true
-        end
-      end
-    end
-  end
-  locals_cache[bufnr] = { tick = tick, names = names }
-  return names
+  return scan.document(bufnr).names
 end
 
---- Drop the cached buffer scan (tests, and BufDelete).
----@param bufnr integer|nil
-function M.invalidate_locals(bufnr)
-  if bufnr then
-    locals_cache[bufnr] = nil
-  else
-    locals_cache = {}
-  end
-end
-
--- The project-wide half of the oracle is the signature index lsp_inlayhint
--- already builds and caches per root, invalidated on BufWritePost. Reusing it
--- means one ripgrep pass per project rather than one per feature, and means
--- hover and inlay hints can never disagree about what the project defines.
---
--- It is reached through the module's own export when that export exists, and
--- otherwise through a local cache over the same builder -- the fallback is
--- here so a checkout where lsp_inlayhint has not (yet) exported it degrades to
--- a second ripgrep rather than to no ownership check at all, which would be a
--- correctness bug (double floats) rather than a performance one.
-local sig_cache = {}
-
---- The project's procedure signatures for `root`, built at most once.
----@param root string
----@param cb fun(sigs: table<string, table>)
-function M.project_signatures(root, cb)
-  local ok, inlay = pcall(require, "andrew.fortran.lsp_inlayhint")
-  if not ok then
-    return cb({})
-  end
-  if type(inlay.ensure_signatures) == "function" then
-    return inlay.ensure_signatures(root, cb)
-  end
-  local e = sig_cache[root]
-  if e and e.sigs then
-    return cb(e.sigs)
-  end
-  if e and e.waiters then
-    e.waiters[#e.waiters + 1] = cb
-    return
-  end
-  sig_cache[root] = { waiters = { cb } }
-  inlay.build_signatures(root, function(sigs)
-    local entry = sig_cache[root]
-    if not entry then
-      return cb(sigs)
-    end
-    entry.sigs = sigs
-    local waiters = entry.waiters or {}
-    entry.waiters = nil
-    for _, w in ipairs(waiters) do
-      w(sigs)
-    end
-  end)
-end
-
---- Drop the fallback signature cache.
----@param root string|nil
-function M.invalidate(root)
-  if root then
-    sig_cache[root] = nil
-  else
-    sig_cache = {}
-  end
-end
+-- The project-wide half of the oracle is lsp_inlayhint's signature index
+-- (ensure_signatures), rebuilt after each write: one ripgrep pass per project
+-- rather than one per feature, and hover and inlay hints can never disagree
+-- about what the project defines.
 
 --- Would fortls answer for this name?
 ---
@@ -239,6 +175,48 @@ end
 -- The answer
 -- ---------------------------------------------------------------------------
 
+--- The legacy `snippets/fortran-docs.json` prose for `word`, the last resort,
+--- gated twice.
+---
+--- On fortls being ABSENT, because fortls knows the standard intrinsics: with
+--- it attached, `K` on `size(a)` returned prose here AND a fortls hover, and
+--- vim.lsp.buf.hover concatenated the two into a single ~320-line float under
+--- `# fortls` / `# fortran-extras` banners (buf.lua:141-145). Rule B2 says
+--- this server is silent wherever fortls would answer, and the 82 intrinsics
+--- the JSON covers are precisely such names. Nothing is lost on a machine
+--- that has no fortls, which is the case this branch now exists for.
+---
+--- And on the name being a real intrinsic, because without that gate the
+--- JSON's ~210 snippet abbreviations (`dp`, `mat`, `pi`, `vec`, ...) answer
+--- for ordinary variables -- the F4 defect.
+---@param word string
+---@param fortls boolean|nil
+---@return table|nil MarkupContent
+local function legacy_prose(word, fortls)
+  if fortls or not require("andrew.fortran.intrinsics").is(word) then
+    return nil
+  end
+  local ok, docs = pcall(require, "andrew.fortran.docs")
+  local prose = ok and docs.get(word) or nil
+  return type(prose) == "string" and prose ~= "" and { kind = "markdown", value = prose } or nil
+end
+
+--- Steps 3 and 4 for `word` on a line of code: nil for the project's own
+--- names, else the registry's documentation, else the legacy prose.
+---@param word string
+---@param opts { locals?: table, project?: table, fortls?: boolean }
+---@return table|nil MarkupContent
+local function code_contents(word, opts)
+  if M.is_project_symbol(word:lower(), opts.locals, opts.project) then
+    return nil
+  end
+  local entry = registry.get(word)
+  -- The canonical spelling, not the cursor's: `mpi_comm_rank` typed in lower
+  -- case still documents itself as `MPI_Comm_rank`, which is how the standard
+  -- spells it and how the rest of the float refers to it.
+  return entry and render.hover(entry) or legacy_prose(word, opts.fortls)
+end
+
 --- The hover for column `col` of `line`, with no buffer and no client.
 ---
 --- `opts.locals` and `opts.project` are the two halves of the ownership oracle
@@ -249,9 +227,12 @@ end
 --- name the other two cannot see: a standard intrinsic belongs to no project
 --- and to no buffer, yet fortls answers for it. `M.hover` sets it from the
 --- attached clients; a pure spec passes it explicitly.
+---
+--- `opts.carry` is the string literal continued onto `line` from the line
+--- above (highlight.carry_at); nil when none.
 ---@param line string|nil the RAW source line
 ---@param col integer|nil 1-based byte column
----@param opts { lnum?: integer, fixed?: boolean, filetype?: string, locals?: table, project?: table, fortls?: boolean }|nil
+---@param opts { lnum?: integer, fixed?: boolean, carry?: string, filetype?: string, locals?: table, project?: table, fortls?: boolean }|nil
 ---@return table|nil lsp.Hover
 function M.answer(line, col, opts)
   opts = opts or {}
@@ -263,94 +244,73 @@ function M.answer(line, col, opts)
   end
 
   -- Step 1b: a word, in code, under the cursor.
-  local word, scol, ecol = M.word_at(line, col, opts.fixed)
+  local word, scol, ecol = M.word_at(line, col, opts.fixed, opts.carry)
   if not word then
+    return nil
+  end
+
+  local contents ---@type table|nil
+  if
+    require("andrew.fortran.openmp").is_directive(line --[[@as string]], opts.fixed)
+  then
+    -- Step 2: a directive line is a closed world.
+    local entry = registry.directive(word)
+    contents = entry and render.hover(entry) or nil
+  else
+    contents = code_contents(word, opts)
+  end
+  if not contents then
     return nil
   end
   -- word_at answers a word only for a string line, and always with its columns.
   local range = lsp.name_range(opts.lnum or 1, scol --[[@as integer]], ecol - scol + 1)
-
-  -- Step 2: a directive line is a closed world.
-  if require("andrew.fortran.openmp").is_directive(line --[[@as string]]) then
-    local entry = registry.directive(word)
-    if not entry then
-      return nil
-    end
-    return { contents = render.hover(entry), range = range }
-  end
-
-  -- Step 3: fortls owns the project's own names.
-  if M.is_project_symbol(word:lower(), opts.locals, opts.project) then
-    return nil
-  end
-
-  -- Step 4: the registry, then the legacy prose.
-  local entry = registry.get(word)
-  if entry then
-    -- The canonical spelling, not the cursor's: `mpi_comm_rank` typed in lower
-    -- case still documents itself as `MPI_Comm_rank`, which is how the
-    -- standard spells it and how the rest of the float refers to it.
-    return { contents = render.hover(entry), range = range }
-  end
-
-  -- The legacy `snippets/fortran-docs.json` is the last resort and is gated
-  -- twice.
-  --
-  -- On fortls being ABSENT, because fortls knows the standard intrinsics: with
-  -- it attached, `K` on `size(a)` returned prose here AND a fortls hover, and
-  -- vim.lsp.buf.hover concatenated the two into a single ~320-line float under
-  -- `# fortls` / `# fortran-extras` banners (buf.lua:141-145). Rule B2 says
-  -- this server is silent wherever fortls would answer, and the 82 intrinsics
-  -- the JSON covers are precisely such names. Nothing is lost on a machine
-  -- that has no fortls, which is the case this branch now exists for.
-  --
-  -- And on the name being a real intrinsic, because without that gate the
-  -- JSON's ~210 snippet abbreviations (`dp`, `mat`, `pi`, `vec`, ...) answer
-  -- for ordinary variables -- the F4 defect.
-  local intrinsics = require("andrew.fortran.intrinsics")
-  if not opts.fortls and intrinsics.is(word) then
-    local ok, docs = pcall(require, "andrew.fortran.docs")
-    local prose = ok and docs.get(word) or nil
-    if type(prose) == "string" and prose ~= "" then
-      return { contents = { kind = "markdown", value = prose }, range = range }
-    end
-  end
-
-  return nil
+  return { contents = contents, range = range }
 end
 
 -- ---------------------------------------------------------------------------
 -- LSP entry point
 -- ---------------------------------------------------------------------------
 
+--- Line and 1-based byte column of `position` in `bufnr`; nil off the text.
+---@param bufnr integer
+---@param position table|nil
+---@return { bufnr: integer, line: string, lnum: integer, col: integer }|nil
+local function line_target(bufnr, position)
+  local lnum, col = lsp.from_pos(position)
+  if not (lnum and col) then
+    return nil
+  end
+  local line = vim.api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false)[1]
+  return line and { bufnr = bufnr, line = line, lnum = lnum, col = col } or nil
+end
+
+--- The open Fortran document a request is about, and the line and 1-based
+--- byte column of its position; nil when the document is not open (nothing
+--- is read from disk), not Fortran, or the position is not on a line.
+---@param params table
+---@return { bufnr: integer, line: string, lnum: integer, col: integer }|nil
+local function hover_target(params)
+  local bufnr = lsp.request_buffer(params)
+  if not bufnr then
+    return nil
+  end
+  return lsp.FILETYPES[vim.bo[bufnr].filetype] and line_target(bufnr, params.position) or nil
+end
+
 --- textDocument/hover.
 ---@param params table
 ---@param cb fun(err: table|nil, result: table|nil)
 function M.hover(params, cb)
-  local uri = params and params.textDocument and params.textDocument.uri
-  local pos = params and params.position
-  if not (uri and pos) then
+  local target = hover_target(params)
+  if not target then
     return cb(nil, nil)
   end
-  local bufnr = nvim_compat.uri_to_buffer(uri)
-  if not vim.api.nvim_buf_is_loaded(bufnr) then
-    return cb(nil, nil)
-  end
-  if not lsp.FILETYPES[vim.bo[bufnr].filetype] then
-    return cb(nil, nil)
-  end
-
-  local lnum, col = lsp.from_pos(pos)
-  if not (lnum and col) then
-    return cb(nil, nil)
-  end
-  local line = (vim.api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false) or {})[1]
-  if not line then
-    return cb(nil, nil)
-  end
+  local bufnr, line, col = target.bufnr, target.line, target.col
+  local fixed = scan.is_fixed(bufnr)
   local base = {
-    lnum = lnum,
-    fixed = scan.is_fixed(bufnr),
+    lnum = target.lnum,
+    fixed = fixed,
+    carry = highlight.carry_at(highlight.line_source(bufnr), target.lnum - 1, fixed),
     fortls = lsp.fortls_serves(bufnr),
   }
 
@@ -365,43 +325,22 @@ function M.hover(params, cb)
 
   -- Step 2 never consults the oracle: a clause is ours whatever the project
   -- happens to call its variables.
-  if require("andrew.fortran.openmp").is_directive(line) then
+  if require("andrew.fortran.openmp").is_directive(line, base.fixed) then
     return cb(nil, probe)
   end
 
   local opts = vim.tbl_extend("force", base, { locals = M.buffer_locals(bufnr) })
-  local word = M.word_at(line, col, base.fixed)
+  local word = M.word_at(line, col, fixed, base.carry)
   if word and opts.locals[word:lower()] then
     return cb(nil, nil)
   end
 
   local root = scan.project_root(vim.fn.fnamemodify(vim.api.nvim_buf_get_name(bufnr), ":h"))
-  M.project_signatures(root, function(sigs)
+  inlay.ensure_signatures(root, function(sigs)
     opts.project = sigs
     local ok, res = pcall(M.answer, line, col, opts)
     cb(nil, ok and res or nil)
   end)
 end
-
--- The buffer scan is keyed on changedtick, so a stale entry can only be held
--- for a buffer that no longer exists. Wiping it on BufDelete keeps the table
--- bounded by the number of OPEN buffers rather than by the number ever opened.
-local group = vim.api.nvim_create_augroup("FortranHoverCache", { clear = true })
-vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
-  group = group,
-  callback = function(ev)
-    M.invalidate_locals(ev.buf)
-  end,
-})
--- The fallback signature cache follows lsp_inlayhint's own invalidation rule:
--- a written header changes what the project defines, and a stale index would
--- keep answering hover for a procedure that no longer exists.
-vim.api.nvim_create_autocmd("BufWritePost", {
-  group = group,
-  pattern = { "*.f", "*.F", "*.for", "*.FOR", "*.ftn", "*.fpp", "*.f90", "*.F90", "*.f95", "*.f03", "*.f08" },
-  callback = function()
-    M.invalidate()
-  end,
-})
 
 return M

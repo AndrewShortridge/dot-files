@@ -40,10 +40,14 @@
 -- spellings and breaking the tie on body length. Nothing needs them now:
 -- `registry.directive(word)` is the one door onto directive and clause
 -- documentation, and hover (lsp_hover), completion (lsp_completion) and the
--- highlighter (highlight.paint_directive) all go through it. `is_directive`
--- stays, because deciding WHETHER a line is a directive line is still this
--- module's job -- and it is the one place that knows `!$acc` belongs to
--- OpenACC and not to us (see `M.sentinel`).
+-- highlighter (highlight.spans) all go through it. `sentinel` stays, because
+-- deciding WHETHER a line is a directive or conditional-compilation line is
+-- still this module's job: it is the ONE recogniser, shared by the
+-- highlighter, the semantic tokens, hover, completion, signature help and
+-- the ompDirectiveWithoutFlag diagnostic, and the one place that knows
+-- `!$acc` belongs to OpenACC and not to us (see `M.sentinel`).
+
+local scan = require("andrew.fortran.scan")
 
 local M = {}
 
@@ -128,17 +132,51 @@ function M.seed(sigs)
   return sigs
 end
 
+--- Byte index of the `$` of a sentinel-shaped `!$` opening `line`, by
+--- source form; nil when the line has none.
+---
+--- Free form: `!$` as the first non-blank text (`x = 1 !$OMP` is a comment).
+--- Fixed form: `!$`, `c$`, `C$` or `*$` in columns 1-2 and nowhere else; in
+--- column 7 a `!` opens an ordinary comment. This is only WHERE a sentinel can
+--- sit -- what follows the `$` decides whose it is (see M.sentinel), and the
+--- completion `$` trigger asks this alone for a half-typed `!$OM`.
+---@param line string
+---@param fixed boolean|nil
+---@return integer|nil
+function M.sentinel_end(line, fixed)
+  if fixed then
+    return (scan.FIXED_COMMENT[line:byte(1)] and line:byte(2) == 36) and 2 or nil
+  end
+  local _, send = line:find("^%s*!%$")
+  return send
+end
+
+--- Does the text after a `!$` make it the conditional-compilation sentinel?
+--- Free form: a blank or nothing. Fixed form: columns 3-5 blank or a label.
+---@param rest string the line after the `$`
+---@param fixed boolean|nil
+---@return boolean
+local function conditional_after(rest, fixed)
+  if fixed then
+    return rest:sub(1, 3):find("^[%d \t]*$") ~= nil
+  end
+  return rest == "" or rest:find("^[ \t]") ~= nil
+end
+
 --- Which OpenMP sentinel opens `line`, and where it ends.
 ---
 --- OpenMP 5.2 §3.2.2 spells both sentinels as TOKENS, not as prefixes:
 ---
----   * the directive sentinel is `!$omp` (fixed form also `C$OMP` / `*$OMP` in
----     columns 1-5) followed by a boundary -- a space in free form, a space or
----     the continuation character in column 6 in fixed form;
----   * the conditional-compilation sentinel is `!$` / `C$` / `*$` followed by
----     a space, a tab, or the end of the line. It turns the REST of the line
----     into live Fortran under -fopenmp and leaves it a comment without, so
----     the same source is two programs depending on a flag.
+---   * the directive sentinel is `!$omp` (fixed form also `c$omp` / `*$omp`,
+---     columns 1-5) followed by a boundary: free form a non-word byte, fixed
+---     form anything but a letter or `_` in column 6 (a blank or `0` opens a
+---     directive, any other byte continues one);
+---   * the conditional-compilation sentinel is `!$` (fixed form also `c$` /
+---     `*$`). Free form: followed by a blank or the end of the line. Fixed
+---     form: columns 3-5 blank or a label, column 6 the usual continuation
+---     column. It turns the REST of the line into live Fortran under -fopenmp
+---     and leaves it a comment without, so the same source is two programs
+---     depending on a flag.
 ---
 --- Requiring that boundary is the whole point of this function. `!$` is not a
 --- reserved prefix: `!$acc parallel loop` is OpenACC, `!$ACC DATA` likewise,
@@ -148,40 +186,62 @@ end
 --- on an OpenACC line hover answered from the OpenMP clause index, completion
 --- offered OpenMP clauses, and the sentinel was painted as ours.
 ---@param line string
+---@param fixed boolean|nil fixed-form source; nil or false is free form
 ---@return "directive"|"conditional"|nil kind
 ---@return integer|nil send 1-based byte index of the sentinel's `$`
-function M.sentinel(line)
+function M.sentinel(line, fixed)
   if type(line) ~= "string" then
     return nil
   end
-  -- The sentinel must be the first non-blank text: `x = 1 !$OMP` is a comment.
-  local _, send = line:find("^%s*[!cC%*]%$")
+  local send = M.sentinel_end(line, fixed)
   if not send then
     return nil
   end
   local rest = line:sub(send + 1)
-  -- `omp` as a whole token. `!$ompx` (the vendor-extension sentinel) and
-  -- `!$acc` are deliberately not ours.
-  if rest:match("^[oO][mM][pP]$") or rest:match("^[oO][mM][pP][^%w_]") then
+  -- `omp` as a whole token. `!$ompx` (the vendor-extension sentinel),
+  -- `!$omp_get_wtime()` and `!$acc` are deliberately not ours.
+  if rest:find(fixed and "^[oO][mM][pP]%f[^%a_]" or "^[oO][mM][pP]%f[^%w_]") then
     return "directive", send
   end
-  if rest == "" or rest:match("^[ \t]") then
+  if conditional_after(rest, fixed) then
     return "conditional", send
   end
   return nil
 end
 
---- True when `line` carries an OpenMP conditional-compilation sentinel or
---- directive.
+--- True when `line` is an OpenMP DIRECTIVE line (`!$omp ...`).
 ---
---- The one shared predicate: hover (`lsp_hover`), completion
---- (`lsp_completion.code_view` / `directive_context`), signature help and the
---- highlighter (`highlight.paint_directive`) all gate on this, so any line it
---- accepts is an OpenMP line for all four. See `M.sentinel` for the rule.
+--- A conditional-compilation line (`!$ call omp_set_num_threads(4)`) is not
+--- one: it is ordinary Fortran behind a two-byte prefix, so hover, signature
+--- help, completion and the highlighter read it as code (see M.code_view);
+--- only a directive line is the closed world of directive and clause names.
 ---@param line string
+---@param fixed boolean|nil fixed-form source
 ---@return boolean
-function M.is_directive(line)
-  return M.sentinel(line) ~= nil
+function M.is_directive(line, fixed)
+  return M.sentinel(line, fixed) == "directive"
+end
+
+--- `line` with a conditional-compilation sentinel blanked out, plus what
+--- M.sentinel answered for it.
+---
+--- `!$ use omp_lib` is ORDINARY Fortran that only compiles under -fopenmp, so
+--- the text after the sentinel must read like code -- but the masker (and
+--- every compiler without the flag) sees a comment and blanks the whole line.
+--- Blanking just the sentinel bytes is length-preserving, so every column
+--- still means what it meant. Any other line comes back unchanged: a
+--- directive line is not code, and `!$acc` is a comment to a Fortran compiler.
+---@param line string
+---@param fixed boolean|nil fixed-form source
+---@return string view
+---@return "directive"|"conditional"|nil kind
+---@return integer|nil send 1-based byte index of the sentinel's `$`
+function M.code_view(line, fixed)
+  local kind, send = M.sentinel(line, fixed)
+  if kind ~= "conditional" or not send then
+    return line, kind, send
+  end
+  return (" "):rep(send) .. line:sub(send + 1), kind, send
 end
 
 return M

@@ -593,6 +593,24 @@ err("mpi_err_win", "Invalid window handle")
 -- Modules
 -- ---------------------------------------------------------------------------
 
+O.mpi = {
+  name = "mpi",
+  kind = "module",
+  module = "mpi",
+  signature = "use mpi",
+  standard = S2,
+  section = "Bindings",
+  summary = "The Fortran 90 MPI binding as a module: the routines with explicit interfaces "
+    .. "and the constants of mpif.h, every handle an `integer`",
+}
+
+-- mpi_f08's handle types (gen-mpi.lua reads them from mpi_types.mod).
+std(S3, {
+  "mpi_comm", "mpi_datatype", "mpi_errhandler", "mpi_file", "mpi_group", "mpi_info",
+  "mpi_message", "mpi_op", "mpi_request", "mpi_status", "mpi_win",
+})
+std(S4, { "mpi_session" })
+
 O.mpi_f08 = {
   name = "mpi_f08",
   kind = "module",

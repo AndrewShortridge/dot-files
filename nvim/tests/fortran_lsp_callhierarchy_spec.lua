@@ -61,7 +61,8 @@
 -- Run with: nvim --headless -u NONE -l tests/fortran_lsp_callhierarchy_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
 local test, assert_eq, assert_true = _H.test, _H.assert_eq, _H.assert_true
 local assert_nil, assert_deep_eq = _H.assert_nil, _H.assert_deep_eq
 
@@ -192,9 +193,12 @@ local function await(run)
     result = res
     done = true
   end)
-  assert_true(vim.wait(10000, function()
-    return done
-  end), "provider request timed out")
+  assert_true(
+    vim.wait(10000, function()
+      return done
+    end),
+    "provider request timed out"
+  )
   return result
 end
 
@@ -204,9 +208,15 @@ end
 ---@param needle string
 ---@return FortranLspCallhierarchyItem[]|nil
 local function prepare(file, lines, lnum, needle)
+  -- The request is about a document the client has open: prepare reads no
+  -- file for any other.
+  vim.fn.bufload(vim.fn.bufadd(path_of(file)))
   ---@param cb FortranLspCallhierarchyCallback
   return await(function(cb)
-    ch.prepare({ textDocument = { uri = uri_of(file) }, position = pos_of(lines, lnum, needle) }, cb)
+    ch.prepare(
+      { textDocument = { uri = uri_of(file) }, position = pos_of(lines, lnum, needle) },
+      cb
+    )
   end)
 end
 
@@ -232,7 +242,9 @@ end
 ---@return FortranLspCallhierarchyCall|nil
 local function entry_named(result, field, name)
   for _, e in ipairs(result or {}) do
-    if (e[field] --[[@as lsp.CallHierarchyItem]]).name == name then
+    if
+      (e[field] --[[@as lsp.CallHierarchyItem]]).name == name
+    then
       return e
     end
   end
@@ -349,7 +361,11 @@ test("incoming groups call sites by the unit that contains them", function()
   assert_deep_eq(range_lines(step), { 3, 6 }, "Step's two call sites (0-based lines 3 and 6):")
 
   local drive = assert(entry_named(result, "from", "Drive"))
-  assert_deep_eq(range_lines(drive), { 11, 12 }, "`call Heating` and `call HEATING` are both calls:")
+  assert_deep_eq(
+    range_lines(drive),
+    { 11, 12 },
+    "`call Heating` and `call HEATING` are both calls:"
+  )
 
   -- Trap 2: `subroutine Heating(t)` is itself a `Heating(` hit. If the
   -- definition-position filter goes, Heating reports as its own caller.
@@ -583,7 +599,11 @@ test("invalidate rebuilds exactly the root it was given", function()
       ch.incoming({ item = item }, cb)
     end)
     assert_eq(n_defs, 2, "invalidating THIS root forces a rebuild:")
-    assert_deep_eq(endpoints(after, "from"), endpoints(before, "from"), "same answer after the rebuild:")
+    assert_deep_eq(
+      endpoints(after, "from"),
+      endpoints(before, "from"),
+      "same answer after the rebuild:"
+    )
   end)
 
   scan.project_definitions = real_defs

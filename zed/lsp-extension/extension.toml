@@ -1,0 +1,48 @@
+# Language servers from ~/.config/helix/languages.toml (and nvim-only extras)
+# that Zed has no adapter for. Every command, argument and option is read from
+# settings.json (`lsp.<id>`), as for Zed's built-in servers. Also the Fortran
+# languages, replacing the fortran registry extension, so that grammar and
+# queries match nvim's.
+id = "andrew-lsp"
+name = "Andrew LSP"
+version = "0.1.0"
+schema_version = 1
+description = "Language servers mirrored from the Helix/Neovim config; commands come from settings.json"
+authors = ["Andrew"]
+repository = "file:///home/andrew/.config/zed/lsp-extension"
+
+# nvim's Fortran grammar (nvim-treesitter's lockfile), for both Fortran
+# languages, so the highlight queries ported from nvim compile unchanged.
+# grammars/fortran.wasm is built from it as Zed's extension_builder.rs does.
+[grammars.fortran]
+repository = "https://github.com/stadelmanma/tree-sitter-fortran"
+rev = "d738334e4a21866a1ab81fb3f27f9b0b2ad2e515"
+
+[language_servers.fortls]
+languages = ["Fortran", "Fortran Fixed"]
+language_ids = { "Fortran" = "fortran", "Fortran Fixed" = "fortran_fixed" }
+
+[language_servers.fortitude]
+languages = ["Fortran"]
+
+[language_servers.fortran-compiler]
+languages = ["Fortran", "Fortran Fixed"]
+language_ids = { "Fortran" = "fortran", "Fortran Fixed" = "fortran_fixed" }
+
+[language_servers.fortran-extras]
+languages = ["Fortran", "Fortran Fixed"]
+language_ids = { "Fortran" = "fortran", "Fortran Fixed" = "fortran_fixed" }
+
+[language_servers.luacheck]
+languages = ["Lua"]
+
+[language_servers.ctags-lsp]
+languages = ["C", "C++"]
+language_ids = { "C" = "c", "C++" = "cpp" }
+
+# nvim attaches emmet_ls to html, css, scss, typescriptreact and
+# javascriptreact; Zed has one JavaScript language for .js and .jsx, so not it.
+# emmet-ls expands JSX `className` only for the typescriptreact language id.
+[language_servers.emmet-ls]
+languages = ["HTML", "CSS", "TSX"]
+language_ids = { "TSX" = "typescriptreact", "HTML" = "html", "CSS" = "css" }

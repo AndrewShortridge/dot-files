@@ -1,0 +1,21 @@
+# Fixed-form Fortran (Helix's fortran-fixed): its own language so fortitude and
+# fprettify, which read free form only, never attach. highlights.scm,
+# outline.scm, brackets.scm and overrides.scm are Fortran's (same grammar), and
+# autoclose_before and brackets repeat Fortran's config.toml, which a
+# config.toml cannot include. No indents.scm: its rules are free form, so Zed
+# keeps the previous line's indent, the only safe choice for column-sensitive
+# source.
+name = "Fortran Fixed"
+grammar = "fortran"
+path_suffixes = ["f", "for", "ftn", "f77", "F", "FOR", "FTN", "F77"]
+line_comments = ["! "]
+autoclose_before = ";:.,=}])>"
+brackets = [
+  { start = "[", end = "]", close = true, newline = true },
+  { start = "(", end = ")", close = true, newline = true },
+  { start = "\"", end = "\"", close = true, newline = false, not_in = ["string", "comment"] },
+  { start = "'", end = "'", close = true, newline = false, not_in = ["string", "comment"] },
+]
+# Paste re-indents blocks, shifting comments, labels and continuation marks out
+# of columns 1-6.
+auto_indent_on_paste = false

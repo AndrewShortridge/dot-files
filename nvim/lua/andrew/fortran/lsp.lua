@@ -51,6 +51,15 @@
 -- accented name in a header -- would shift every column after it. Rather than
 -- convert on every token, the server declares `positionEncoding = "utf-8"`,
 -- which makes byte offsets the wire format and the conversion a subtraction.
+--
+-- SEMANTIC TOKENS
+--
+-- Off unless the client's initializationOptions carry `"semanticTokens":
+-- true`, which only Zed sends: Neovim paints the same spans with extmarks
+-- (andrew.fortran.highlight) and Helix themes by tree-sitter alone. See
+-- andrew.fortran.lsp_semantic_tokens.
+local nvim_compat = require("andrew.utils.nvim_compat")
+
 local M = {}
 
 local NAME = "fortran-extras"
@@ -114,6 +123,57 @@ local declared_fortls = nil
 function M.declare_fortls(present)
   declared_fortls = present
 end
+
+--- The position encoding the client counts columns in: capabilities()'s
+--- utf-8, unless the stdio host declared otherwise for its editor.
+local position_encoding = "utf-8"
+
+--- Record the encoding the stdio host negotiated with its editor. Only
+--- semantic tokens need it: their columns are relative integers the host's
+--- Position recoding cannot reach.
+---@param encoding "utf-8"|"utf-16"
+function M.declare_encoding(encoding)
+  position_encoding = encoding
+end
+
+--- The stdio host's open documents, buffer by URI; nil inside Neovim, where
+--- the editor's own buffers are the documents.
+---@type table<string, integer>|nil
+local declared_documents = nil
+
+--- Record the documents the stdio host mirrors (andrew.fortran.lsp_stdio).
+---@param documents table<string, integer> the host's live URI -> buffer table
+function M.declare_documents(documents)
+  declared_documents = documents
+end
+
+--- The buffer holding the document `uri` the client has open, or nil.
+---
+--- Never reads a file: a request about a document that is not open answers
+--- nothing, rather than colouring or hovering over the text on disk, which
+--- the editor may have changed. Inside Neovim a request only comes for an
+--- attached buffer, which is loaded.
+---@param uri string
+---@return integer|nil
+function M.open_buffer(uri)
+  if declared_documents then
+    return declared_documents[uri]
+  end
+  local bufnr = nvim_compat.uri_to_buffer(uri)
+  return vim.api.nvim_buf_is_loaded(bufnr) and bufnr or nil
+end
+
+--- The buffer of the open document a request or notification names in its
+--- `textDocument`, or nil (see open_buffer).
+---@param params table|nil
+---@return integer|nil
+function M.request_buffer(params)
+  local uri = params and params.textDocument and params.textDocument.uri
+  return type(uri) == "string" and M.open_buffer(uri) or nil
+end
+
+--- Whether the last initialize asked for semantic tokens.
+local semantic_tokens = false
 
 --- Does fortls serve this buffer too?
 ---
@@ -208,8 +268,15 @@ end
 --- an error raised inside a handler must become an empty answer, never an
 --- exception thrown across the RPC boundary into Neovim's dispatch loop.
 M.handlers = {
-  ["initialize"] = function(_, cb)
-    cb(nil, { capabilities = M.capabilities(), serverInfo = { name = NAME, version = "1" } })
+  ["initialize"] = function(params, cb)
+    local options = params.initializationOptions
+    semantic_tokens = type(options) == "table" and options.semanticTokens == true
+    local capabilities = M.capabilities()
+    if semantic_tokens then
+      local p = provider("lsp_semantic_tokens")
+      capabilities.semanticTokensProvider = p and p.provider() or nil
+    end
+    cb(nil, { capabilities = capabilities, serverInfo = { name = NAME, version = "1" } })
   end,
 
   ["shutdown"] = function(_, cb)
@@ -294,6 +361,18 @@ M.handlers = {
     end
     p.actions(params, cb)
   end,
+
+  -- Library colouring for an editor without extmarks; opt-in, see SEMANTIC
+  -- TOKENS.
+  ["textDocument/semanticTokens/full"] = function(params, cb)
+    local p = semantic_tokens and provider("lsp_semantic_tokens")
+    cb(nil, p and p.full(params, position_encoding) or nil)
+  end,
+
+  ["textDocument/semanticTokens/range"] = function(params, cb)
+    local p = semantic_tokens and provider("lsp_semantic_tokens")
+    cb(nil, p and p.range(params, position_encoding) or nil)
+  end,
 }
 
 --- Notification handlers: method -> function(params, publish).
@@ -308,6 +387,13 @@ M.notifications = {
     local p = provider("lsp_diagnostics")
     if p then
       p.on_change(params, publish)
+    end
+    -- The first documentHighlight or hover would otherwise build the scan of
+    -- a big file whole while the editor waits. The build stops by itself when
+    -- the buffer is unloaded (didClose wipes the stdio host's mirror).
+    local bufnr = M.request_buffer(params)
+    if bufnr and M.FILETYPES[vim.bo[bufnr].filetype] then
+      require("andrew.fortran.scan").document_start(bufnr)
     end
   end,
   ["textDocument/didSave"] = function(params, publish)

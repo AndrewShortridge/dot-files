@@ -24,9 +24,9 @@
 -- assertions are banned in this repo and none are used.
 --
 -- Discriminating power (each verified by reintroducing the bug):
---   * "a fixed-form continuation is followed" fails if is_fixed_continuation
---     accepts column 6 == "0" or a blank, or if arg_slots does not skip
---     columns 1-6 on a continuation line.
+--   * "a fixed-form continuation is followed" fails if arg_slots tells a
+--     continuation from the masked line (scan.mask blanks the column-6 mark)
+--     instead of the raw one.
 --   * "a free-form continuation is followed" fails if the trailing `&` is
 --     scanned as argument text instead of ending the line.
 --   * "nested parens do not split an argument" fails if the depth check on the
@@ -65,8 +65,11 @@
 -- Run with: nvim --headless -u NONE -l tests/fortran_inlay_hints_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
-local test, assert_eq, assert_true, assert_false = _H.test, _H.assert_eq, _H.assert_true, _H.assert_false
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local test, assert_eq, assert_true, assert_false =
+  _H.test, _H.assert_eq, _H.assert_true, _H.assert_false
+local assert_deep_eq = _H.assert_deep_eq
 
 package.path = vim.fn.stdpath("config") .. "/lua/?.lua;" .. package.path
 
@@ -140,12 +143,14 @@ vim.fn.writefile(MAIN, root .. "/code/main.f")
 ---@return table<string, FortranInlayHintsSig>
 local function signatures()
   local result = nil ---@type table<string, FortranInlayHintsSig>?
-  IH.invalidate()
-  IH.build_signatures(root,
+  IH.build_signatures(
+    root,
+    {},
     ---@param sigs table<string, FortranInlayHintsSig>
     function(sigs)
       result = sigs
-    end)
+    end
+  )
   vim.wait(20000, function()
     return result ~= nil
   end, 20)
@@ -172,7 +177,7 @@ local function hints_for(lines, ft)
   local buf = buf_for(lines, ft)
   local fixed = ft == "fortran_fixed"
   local bs = scan.scan_lines(lines, { fixed = fixed })
-  local hs = IH.build_hints(bs, sigs, fixed, 1, #lines) ---@type FortranInlayHintsHint[]
+  local hs = IH.build_hints(bs, sigs, { raw = lines, fixed = fixed }, 1, #lines) ---@type FortranInlayHintsHint[]
   local out = {} ---@type string[]
   for _, h in ipairs(hs) do
     out[#out + 1] = ("%d:%d %s"):format(h.position.line + 1, h.position.character + 1, h.label)
@@ -243,6 +248,30 @@ test("a free-form continuation is followed", function()
   assert_true(has(hs, "5:22 QSRC:"), "last argument:")
 end)
 
+test("a string literal continued across lines is one argument", function()
+  -- The literal `'abc` runs on through `d,e)f'`, so the first argument ends
+  -- at the comma after it. Masked a line at a time, fixed form read the
+  -- continuation's `c,d)` as code (two arguments, closed early: NNODE on
+  -- `c`, DT on `d`), and free form saw no `&` (it was inside the literal) and
+  -- no hints at all.
+  local fixed = hints_for({
+    "      PROGRAM P",
+    "      REAL*8 D, F, T, Q",
+    "      CALL DIFFUSE('ab",
+    "     1c,d)e', D, F, T, Q)",
+    "      END",
+  }, "fortran_fixed")
+  assert_deep_eq(fixed, { "4:15 DT:", "4:18 FLUX:", "4:21 TEMPTR:", "4:24 QSRC:" }, "fixed form:")
+  local free = hints_for({
+    "program p",
+    "  real(8) :: d, f, t, q",
+    "  call diffuse('ab&",
+    "    &c,d)e', d, f, t, q)",
+    "end program p",
+  }, "fortran_free")
+  assert_deep_eq(free, { "4:14 DT:", "4:17 FLUX:", "4:20 TEMPTR:", "4:23 QSRC:" }, "free form:")
+end)
+
 test("a function reference is labelled too", function()
   local hs = hints_for(MAIN, "fortran_fixed")
   assert_true(has(hs, "8:18 MASS:"), "MASS: " .. vim.inspect(hs))
@@ -293,7 +322,7 @@ test("nested parens do not split an argument", function()
   -- three and labels the wrong things.
   local masked = scan.mask(MAIN[11], true)
   local open = assert(masked:find("%("))
-  local slots, closed = IH.arg_slots({ [1] = masked }, 1, open, true)
+  local slots, closed = IH.arg_slots({ [1] = masked }, { [1] = MAIN[11] }, 1, open, true)
   assert_true(closed, "the list closed:")
   assert_eq(#slots, 2, "argument count:")
   -- Slot text comes from the MASKED line, so it is lowercased and has string
@@ -304,9 +333,10 @@ test("nested parens do not split an argument", function()
 end)
 
 test("an unclosed list produces nothing", function()
-  local masked = scan.mask("      CALL DIFFUSE(N, D, F", true)
+  local raw = "      CALL DIFFUSE(N, D, F"
+  local masked = scan.mask(raw, true)
   local open = assert(masked:find("%("))
-  local slots, closed = IH.arg_slots({ [1] = masked }, 1, open, true)
+  local slots, closed = IH.arg_slots({ [1] = masked }, { [1] = raw }, 1, open, true)
   assert_false(closed, "not reported as closed:")
   -- build_hints requires `closed`, so an unbalanced statement is silent
   -- rather than mislabelled.
@@ -316,19 +346,17 @@ test("an unclosed list produces nothing", function()
 end)
 
 test("an empty argument list yields no slots", function()
-  local masked = scan.mask("      CALL DIFFUSE()", true)
-  local slots, closed = IH.arg_slots({ [1] = masked }, 1, assert(masked:find("%(")), true)
+  local raw = "      CALL DIFFUSE()"
+  local masked = scan.mask(raw, true)
+  local slots, closed = IH.arg_slots(
+    { [1] = masked },
+    { [1] = raw },
+    1,
+    assert(masked:find("%(")),
+    true
+  )
   assert_true(closed, "closed:")
   assert_eq(#slots, 0, "no slots for F():")
-end)
-
-test("column 6 rules decide a fixed-form continuation", function()
-  assert_true(IH.is_fixed_continuation("     &  X, Y"), "ampersand in column 6:")
-  assert_true(IH.is_fixed_continuation("     1  X, Y"), "digit in column 6:")
-  assert_false(IH.is_fixed_continuation("     0  X, Y"), "zero is NOT a continuation:")
-  assert_false(IH.is_fixed_continuation("        X = 1"), "blank column 6:")
-  assert_false(IH.is_fixed_continuation("  100 CONTINUE"), "a statement label is not a continuation:")
-  assert_false(IH.is_fixed_continuation("     "), "too short:")
 end)
 
 test("source form is decided by extension, not by guesswork", function()
@@ -341,7 +369,7 @@ end)
 
 test("hints outside the requested range are not emitted", function()
   local buf_scan = scan.scan_lines(MAIN, { fixed = true })
-  local hs = IH.build_hints(buf_scan, sigs, true, 8, 8)
+  local hs = IH.build_hints(buf_scan, sigs, { raw = MAIN, fixed = true }, 8, 8)
   assert_true(#hs > 0, "line 8 has hints:")
   for _, h in ipairs(hs) do
     assert_eq(h.position.line + 1, 8, "only line 8:")
@@ -352,7 +380,7 @@ test("a call opening above the range still labels its in-range arguments", funct
   -- The call head is on line 6 and the range starts at line 7. Filtering call
   -- SITES by the range would drop these; the hints are filtered instead.
   local buf_scan = scan.scan_lines(MAIN, { fixed = true })
-  local hs = IH.build_hints(buf_scan, sigs, true, 7, 7)
+  local hs = IH.build_hints(buf_scan, sigs, { raw = MAIN, fixed = true }, 7, 7)
   local labels = {} ---@type string[]
   for _, h in ipairs(hs) do
     labels[#labels + 1] = h.label
@@ -363,7 +391,7 @@ end)
 
 test("the hint is an LSP Parameter hint", function()
   local buf_scan = scan.scan_lines(MAIN, { fixed = true })
-  local hs = IH.build_hints(buf_scan, sigs, true, 5, 5)
+  local hs = IH.build_hints(buf_scan, sigs, { raw = MAIN, fixed = true }, 5, 5)
   assert_true(#hs > 0, "hints present:")
   assert_eq(hs[1].kind, 2, "InlayHintKind.Parameter:")
   assert_eq(hs[1].paddingRight, true, "a space after the label:")
@@ -388,7 +416,7 @@ local MIXED = {
 ---@return FortranInlayHintsHint[]
 local function mixed_hints()
   local bs = scan.scan_lines(MIXED, { fixed = false })
-  return IH.build_hints(bs, sigs, false, 1, #MIXED)
+  return IH.build_hints(bs, sigs, { raw = MIXED, fixed = false }, 1, #MIXED)
 end
 
 --- The first hint of `kind`.
@@ -412,7 +440,11 @@ test("a builtin function call is annotated with its result type", function()
   assert_eq(h.kind, 1, "InlayHintKind.Type: ")
   assert_eq(h.paddingLeft, true, "a space before it, because it abuts the `)`: ")
   assert_eq(h.paddingRight, nil, "and never a space after -- upstream sets paddingRight nowhere: ")
-  assert_eq(#assert(h.textEdits), 0, "accepting it would write invalid Fortran, so there is nothing to accept: ")
+  assert_eq(
+    #assert(h.textEdits),
+    0,
+    "accepting it would write invalid Fortran, so there is nothing to accept: "
+  )
   -- `  t = omp_get_wtime()` -- the `)` is the 21st byte, so the hint sits at
   -- 0-based character 21, just PAST it.
   assert_eq(h.position.line, 3, "on the call's closing line: ")
@@ -480,7 +512,10 @@ test("vim.g.fortran_inlay_hints gates each family", function()
 
   vim.g.fortran_inlay_hints = {}
   local empty = kinds()
-  assert_true(empty[IH.KIND_PARAMETER] > 0 and empty[IH.KIND_TYPE] > 0, "an empty table overrides nothing: ")
+  assert_true(
+    empty[IH.KIND_PARAMETER] > 0 and empty[IH.KIND_TYPE] > 0,
+    "an empty table overrides nothing: "
+  )
 
   vim.g.fortran_inlay_hints = false
   local none = kinds()
@@ -503,12 +538,14 @@ test("both families off answers without scanning the project", function()
   local buf = buf_for(MIXED, "fortran_free")
   vim.api.nvim_buf_set_name(buf, root .. "/code/gated.f90")
   local got = nil ---@type table[]?
-  IH.inlay({ textDocument = { uri = require("andrew.utils.nvim_compat").uri_from_buffer(buf) } },
+  IH.inlay(
+    { textDocument = { uri = require("andrew.utils.nvim_compat").uri_from_buffer(buf) } },
     ---@param _ table|nil
     ---@param res table[]|nil
     function(_, res)
       got = res
-    end)
+    end
+  )
   assert_true(got ~= nil, "answered synchronously, before any subprocess: ")
   ---@cast got -nil
   assert_eq(#got, 0, "with nothing: ")

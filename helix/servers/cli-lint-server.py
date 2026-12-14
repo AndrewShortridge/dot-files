@@ -5,11 +5,13 @@ For a linter that has no language server of its own (luacheck), since Helix and
 omp only take diagnostics from a language server. The client sends the whole
 text on every change (full sync). On didOpen, didChange and didSave the linter
 runs on that text, fed on stdin, from the file's directory (so it finds the
-project's config file above it, or else its user-level one); the output is
-parsed one finding per line with `--pattern` and published as LSP diagnostics
-with `source`, `code` and the version of the text that was linted. A lint whose
-text was superseded while it ran is not published: the newer text is linted
-next. Changes made while a lint runs are coalesced into one more lint.
+project's config file above it, or else its user-level one; from the nearest
+existing ancestor when that directory is gone, which holds no config file to
+miss); the output is parsed one finding per line with `--pattern` and
+published as LSP diagnostics with `source`, `code` and the version of the text
+that was linted. A lint whose text was superseded while it ran is not
+published: the newer text is linted next. Changes made while a lint runs are
+coalesced into one more lint.
 
 --pattern is a Python regular expression with named groups:
   line     1-based line (required)          message  the text (required)
@@ -25,7 +27,8 @@ C-based tools) or `chars`, Unicode code points (luacheck 1.2).
 The linter is LINTER ARG..., with `{file}` replaced by the file's absolute path
 (for an option naming the file the stdin text belongs to, e.g. luacheck's
 `--filename {file} -`). Its exit status is ignored: linters exit non-zero when
-they find something.
+they find something. On `exit` a running lint is killed; the server exits 0
+after `shutdown`, else 1 (LSP).
 
 Run: cli-lint-server.py --source NAME --pattern REGEX [--error-code REGEX]
        [--skip-code REGEX] --columns bytes|chars -- LINTER [ARG ...]
@@ -36,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import queue
 import re
 import shutil
@@ -193,9 +197,18 @@ class Positions:
     return len(prefix.encode("utf-16-le")) // 2
 
 
-def same_file(reported: str, target: Path) -> bool:
-  path = Path(reported)
-  return (target.parent / path if not path.is_absolute() else path).resolve() == target
+def nearest_directory(path: Path) -> Path:
+  """`path`, or its nearest ancestor that exists: a deleted directory holds no
+  config file, so the linter finds the same one from there."""
+  while not path.is_dir() and path != path.parent:
+    path = path.parent
+  return path
+
+
+def same_file(reported: str, cwd: Path, target: Path) -> bool:
+  """Whether `reported` (relative to the linter's `cwd`) names `target`, the
+  resolved buffer path: a path through a symlink names its target."""
+  return (cwd / reported).resolve() == target
 
 
 def to_diagnostic(
@@ -233,38 +246,76 @@ def to_diagnostic(
   return diagnostic
 
 
-def lint(
-  linter: Linter, path: Path, text: str, positions: Positions
-) -> list[Json] | None:
-  """The linter's diagnostics for `text`, the buffer of `path`, or None when it
-  did not finish."""
-  try:
-    result = subprocess.run(
-      linter.argv(path),
-      cwd=path.parent,
-      input=text,
-      capture_output=True,
-      text=True,
-      encoding="utf-8",
-      errors="replace",
-      timeout=LINT_TIMEOUT_S,
-      check=False,
-    )
-  except subprocess.TimeoutExpired:
-    log(f"{path} took over {LINT_TIMEOUT_S}s; skipped")
-    return None
-  except OSError as error:
-    log(f"cannot run {linter.command[0]} for {path}: {error}")
-    return None
+class Runner:
+  """Runs the linter on the worker thread; `stop`, from the reader thread at
+  `exit`, kills a running lint so the server need not wait it out."""
+
+  def __init__(self, linter: Linter) -> None:
+    self.linter: Linter = linter
+    self._lock: threading.Lock = threading.Lock()
+    self._process: subprocess.Popen[str] | None = None
+    self._stopped: bool = False
+
+  def output(self, path: Path, cwd: Path, text: str) -> str | None:
+    """The linter's output for `text`, the buffer of `path`, or None when it
+    did not finish."""
+    process = self._start(path, cwd)
+    if process is None:
+      return None
+    try:
+      stdout, stderr = process.communicate(text, timeout=LINT_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+      process.kill()
+      _ = process.communicate()
+      log(f"{path} took over {LINT_TIMEOUT_S}s; skipped")
+      return None
+    finally:
+      with self._lock:
+        self._process = None
+    return None if self._stopped else stdout + stderr
+
+  def _start(self, path: Path, cwd: Path) -> subprocess.Popen[str] | None:
+    with self._lock:
+      if self._stopped:
+        return None
+      try:
+        process = subprocess.Popen(
+          self.linter.argv(path),
+          cwd=cwd,
+          stdin=subprocess.PIPE,
+          stdout=subprocess.PIPE,
+          stderr=subprocess.PIPE,
+          text=True,
+          encoding="utf-8",
+          errors="replace",
+        )
+      except OSError as error:
+        log(f"cannot run {self.linter.command[0]} for {path} in {cwd}: {error}")
+        return None
+      self._process = process
+      return process
+
+  def stop(self) -> None:
+    with self._lock:
+      self._stopped = True
+      if self._process is not None:
+        self._process.kill()
+
+
+def parse(
+  linter: Linter, path: Path, cwd: Path, output: str, text: str, positions: Positions
+) -> list[Json]:
+  """The diagnostics in the linter's `output` for `text`, the buffer of `path`."""
+  target = path.resolve()
   lines = LINE_BREAK.split(text)
   diagnostics: list[Json] = []
-  for output_line in (result.stdout + result.stderr).splitlines():
+  for output_line in output.splitlines():
     match = linter.pattern.match(output_line)
     if match is None:
       continue
     groups = match.groupdict()
     reported = groups.get("file")
-    if reported is not None and not same_file(reported, path):
+    if reported is not None and not same_file(reported, cwd, target):
       continue
     code = groups.get("code")
     if code is not None and linter.skip_code and linter.skip_code.search(code):
@@ -290,6 +341,7 @@ class Document:
 class Server:
   def __init__(self, linter: Linter) -> None:
     self.linter: Linter = linter
+    self.runner: Runner = Runner(linter)
     self.conn: Connection = Connection()
     self.positions: Positions = Positions("utf-16", linter.byte_columns)
     self.documents: dict[str, Document] = {}
@@ -348,8 +400,15 @@ class Server:
       document = self.documents.get(uri)
       if document is None:
         continue
+      path = uri_to_path(uri)
+      cwd = nearest_directory(path.parent)
       try:
-        diagnostics = lint(self.linter, uri_to_path(uri), document.text, self.positions)
+        output = self.runner.output(path, cwd, document.text)
+        diagnostics = (
+          None
+          if output is None
+          else parse(self.linter, path, cwd, output, document.text, self.positions)
+        )
       except Exception as error:  # noqa: BLE001 -- one bad file must not stop the server
         log(f"linting {uri} failed: {error!r}")
         continue
@@ -363,7 +422,9 @@ class Server:
 
   # -- dispatch ---------------------------------------------------------
 
-  def serve(self) -> None:
+  def serve(self) -> int:
+    """Serve until `exit` or end of input; the process exit status."""
+    shut_down = False
     while (message := self.conn.read()) is not None:
       method = as_str(message.get("method"))
       params = as_object(message.get("params"))
@@ -377,6 +438,7 @@ class Server:
       elif method == "initialized":
         self.initialized()
       elif method == "shutdown":
+        shut_down = True
         self.conn.reply(request_id, None)
       elif method == "exit":
         break
@@ -384,14 +446,14 @@ class Server:
         text = as_str(document.get("text")) or ""
         self.documents[uri] = Document(as_version(version), text)
         self.schedule(uri)
-      elif method == "textDocument/didChange" and uri in self.documents:
+      elif method == "textDocument/didChange" and uri and uri in self.documents:
         changes = params.get("contentChanges")
         last = as_object(changes[-1]) if isinstance(changes, list) and changes else {}
         text = as_str(last.get("text"))
         if text is not None:
           self.documents[uri] = Document(as_version(version), text)
           self.schedule(uri)
-      elif method == "textDocument/didSave" and uri in self.documents:
+      elif method == "textDocument/didSave" and uri and uri in self.documents:
         # The text is unchanged; a config file next to it may not be.
         self.schedule(uri)
       elif method == "textDocument/didClose" and uri:
@@ -404,7 +466,9 @@ class Server:
           request_id,
           error={"code": -32601, "message": f"{method} is not supported"},
         )
+    self.runner.stop()
     self.pending.put(None)
+    return 0 if shut_down else 1
 
 
 def uri_to_path(uri: str) -> Path:
@@ -430,4 +494,7 @@ def as_strings(value: Json) -> list[str]:
 
 
 if __name__ == "__main__":
-  Server(parse_args(sys.argv[1:])).serve()
+  # os._exit, not a return: interpreter shutdown would wait for, or abort on,
+  # the worker thread if it is mid-publish holding stdout's lock. Every message
+  # is already flushed and the running lint killed.
+  os._exit(Server(parse_args(sys.argv[1:])).serve())

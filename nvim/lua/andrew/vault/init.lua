@@ -288,11 +288,24 @@ vim.api.nvim_create_autocmd("FileType", {
       -- window and bound `j`/`k`/`o` markdown motions there. nvim_buf_call
       -- runs the re-fire with ev.buf current (in its window, or the autocmd
       -- window when it has none), so the options land where they belong.
-      if vim.api.nvim_buf_is_valid(ev.buf) then
-        vim.api.nvim_buf_call(ev.buf, function()
-          vim.api.nvim_exec_autocmds("FileType", { buffer = ev.buf, modeline = false })
-          vim.api.nvim_exec_autocmds("BufReadPost", { buffer = ev.buf, modeline = false })
-          vim.api.nvim_exec_autocmds("BufEnter", { buffer = ev.buf, modeline = false })
+      --
+      -- BufReadPost only for a buffer read from a file. This autocmd fires for
+      -- whichever buffer is first set to markdown, and that is often a hover
+      -- float: unnamed, buftype=nofile, never read. BufReadPost runs every
+      -- handler of the event, the runtime's filetype detection among them;
+      -- with no name to match it falls back to guessing from the contents and
+      -- `setf FALLBACK conf` took a float starting `# fortls` from markdown to
+      -- conf, which stopped its tree-sitter highlighting (code fences
+      -- included) for the first hover of every session.
+      local buf = ev.buf
+      if vim.api.nvim_buf_is_valid(buf) then
+        local from_file = vim.bo[buf].buftype == "" and vim.api.nvim_buf_get_name(buf) ~= ""
+        vim.api.nvim_buf_call(buf, function()
+          vim.api.nvim_exec_autocmds("FileType", { buffer = buf, modeline = false })
+          if from_file then
+            vim.api.nvim_exec_autocmds("BufReadPost", { buffer = buf, modeline = false })
+          end
+          vim.api.nvim_exec_autocmds("BufEnter", { buffer = buf, modeline = false })
         end)
       end
     end)

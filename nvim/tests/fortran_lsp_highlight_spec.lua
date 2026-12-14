@@ -21,8 +21,8 @@
 --      keyword argument, not an assignment.
 --
 -- Plus the cache: this runs on every cursor movement, so a 500-line scan per
--- CursorMoved is the failure mode, and the changedtick key is tested by
--- counting real calls into the scanner.
+-- CursorMoved is the failure mode; the test counts the lines the scanner
+-- masks for a repeated request (none) and for a one-line edit (that line).
 --
 -- Discriminating power (each verified by reintroducing the bug):
 --   * "comment" / "string literal" fail if the cursor token is looked up in
@@ -53,12 +53,14 @@
 -- Run with: nvim --headless -u NONE -l tests/fortran_lsp_highlight_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
 local test, assert_eq, assert_true = _H.test, _H.assert_eq, _H.assert_true
 local assert_nil, assert_deep_eq = _H.assert_nil, _H.assert_deep_eq
 
 package.path = vim.fn.stdpath("config") .. "/lua/?.lua;" .. package.path
 
+local highlight = require("andrew.fortran.highlight")
 local hl = require("andrew.fortran.lsp_highlight")
 local scan = require("andrew.fortran.scan")
 local nvim_compat = require("andrew.utils.nvim_compat")
@@ -112,12 +114,8 @@ end
 local function shape(list)
   local out = {} ---@type string[]
   for _, h in ipairs(list or {}) do
-    out[#out + 1] = string.format(
-      "%d:%d:%d",
-      h.range.start.line + 1,
-      h.range.start.character + 1,
-      h.kind
-    )
+    out[#out + 1] =
+      string.format("%d:%d:%d", h.range.start.line + 1, h.range.start.character + 1, h.kind)
   end
   table.sort(out)
   return out
@@ -337,36 +335,84 @@ test("unit_range picks the innermost unit and falls back to the file", function(
   assert_eq(last, 2)
 end)
 
-test("the scan is cached per changedtick and invalidated by an edit", function()
+test("an edit is seen and rescans only its own lines", function()
   local buf, uri = make_buf(FIX)
-  local original = scan.scan_buffer
-  local calls = 0
-  ---@param b integer|nil
-  ---@return { defs: table[], calls: table[], refs: table[], decls: table[], masked: string[] }
-  local function counting_scan(b)
-    calls = calls + 1
-    return original(b)
+  local original = scan.mask_carried
+  local masked = 0
+  ---@param line string
+  ---@param fixed boolean|nil
+  ---@param quote string|nil
+  ---@return string, string|nil
+  local function counting_mask(line, fixed, quote)
+    masked = masked + 1
+    return original(line, fixed, quote)
   end
-  scan.scan_buffer = counting_scan
 
+  local a = highlights(uri, 11, assert(col_of(FIX[11], "i", 1)))
+  scan.mask_carried = counting_mask
   local ok, err = pcall(function()
-    local a = highlights(uri, 11, assert(col_of(FIX[11], "i", 1)))
     local b = highlights(uri, 12, assert(col_of(FIX[12], "temp", 1)))
     assert_true(a ~= nil and b ~= nil, "both requests answered:")
-    assert_eq(calls, 1, "a second request on an unchanged buffer must not rescan:")
+    assert_eq(masked, 0, "a second request on an unchanged buffer must not rescan:")
 
     vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "! a new first line" })
     local c = highlights(uri, 12, assert(col_of(FIX[11], "i", 1)))
-    assert_eq(calls, 2, "an edit must invalidate the cache:")
-    -- Everything has shifted down one line, which is only true if the cached
-    -- masked lines were rebuilt.
+    assert_true(masked >= 1 and masked <= 2, ("a one-line edit rescanned %d lines:"):format(masked))
+    -- Everything has shifted down one line, which is only true if the
+    -- document moved its lines with the edit.
     assert_deep_eq(lines_of(c), { 9, 12, 13, 15 }, "the rescan sees the new line numbers:")
   end)
 
-  scan.scan_buffer = original
+  scan.mask_carried = original
   if not ok then
     error(err, 0)
   end
+end)
+
+test("a library name highlights where it is coloured, not a namesake", function()
+  local lines = {
+    "  call mpi_init(ierr)", -- 1
+    "  call mpi_init$(ierr)", -- 2  another name
+    "  cfg%mpi_init = 1", -- 3  a component
+    "  print *, 'start &", -- 4
+    "  &mpi_init'", -- 5  inside the continued literal
+    "!$ call mpi_init(ierr)", -- 6  conditional: code
+    "!$omp parallel private(mpi_init)", -- 7  directive: a clause argument
+    "  x = $mpi_init", -- 8  another name
+  }
+  local _, uri = make_buf(lines)
+  -- The rows where colouring paints `mpi_init` as MPI_Init.
+  local painted = {} ---@type integer[]
+  for _, s in ipairs((highlight.spans(lines, false))) do
+    if lines[s.line + 1]:sub(s.start_col + 1, s.end_col):lower() == "mpi_init" then
+      painted[#painted + 1] = s.line + 1
+    end
+  end
+  assert_deep_eq(painted, { 1, 6 }, "colouring:")
+  assert_deep_eq(
+    lines_of(highlights(uri, 1, assert(col_of(lines[1], "mpi_init")))),
+    painted,
+    "from the call:"
+  )
+  assert_deep_eq(
+    lines_of(highlights(uri, 6, assert(col_of(lines[6], "mpi_init")))),
+    painted,
+    "from the conditional line:"
+  )
+  assert_deep_eq(
+    shape(highlights(uri, 2, assert(col_of(lines[2], "mpi_init")))),
+    { "2:8:3" },
+    "`mpi_init$` is its own name:"
+  )
+  assert_deep_eq(
+    shape(highlights(uri, 3, assert(col_of(lines[3], "mpi_init")))),
+    { "3:7:2" },
+    "the component is its own name, and assigned:"
+  )
+  assert_nil(
+    highlights(uri, 5, assert(col_of(lines[5], "mpi_init"))),
+    "inside the literal, nothing:"
+  )
 end)
 
 test("positions are byte columns, not utf-16 characters", function()
@@ -383,8 +429,16 @@ test("positions are byte columns, not utf-16 characters", function()
   }
   local _, uri = make_buf(src)
   local got = highlights(uri, 4, assert(col_of(src[4], "idx", 1)))
-  assert_eq(kind_at(got, 3, col_of(src[3], "idx", 1)), READ, "byte column past a multi-byte literal:")
-  assert_deep_eq(shape(got), { "2:14:2", "3:23:3", "4:3:2" }, "every position in scanner coordinates:")
+  assert_eq(
+    kind_at(got, 3, col_of(src[3], "idx", 1)),
+    READ,
+    "byte column past a multi-byte literal:"
+  )
+  assert_deep_eq(
+    shape(got),
+    { "2:14:2", "3:23:3", "4:3:2" },
+    "every position in scanner coordinates:"
+  )
 end)
 
 _H.finish()

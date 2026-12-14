@@ -12,8 +12,10 @@
 -- Run with: nvim --headless -u NONE -l tests/audit_fortran_fixed_form_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
-local test, assert_eq, assert_true, assert_false = _H.test, _H.assert_eq, _H.assert_true, _H.assert_false
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local test, assert_eq, assert_true, assert_false =
+  _H.test, _H.assert_eq, _H.assert_true, _H.assert_false
 
 package.path = vim.fn.stdpath("config") .. "/lua/?.lua;" .. package.path
 
@@ -84,11 +86,15 @@ test("the filetype still wins when it is explicit", function()
   vim.api.nvim_buf_delete(free, { force = true })
 end)
 
-test("scan_buffer masks a column-1 comment in a .f buffer", function()
+test("a buffer's document scan masks a column-1 comment in a .f buffer", function()
   local buf = fixed_buf("/tmp/audit_fortran/legacy.f", { fixed_source = 1 })
-  local res = scan.scan_buffer(buf)
-  assert_eq(res.masked[1], string.rep(" ", #FIXED_LINES[1]),
-    "the column-1 comment must be blanked:")
+  local doc = scan.document(buf)
+  local res = doc:window(1, doc.n)
+  assert_eq(
+    res.masked[1],
+    string.rep(" ", #FIXED_LINES[1]),
+    "the column-1 comment must be blanked:"
+  )
   for _, ref in ipairs(res.refs) do
     assert_true(ref.lnum ~= 1, "a reference was taken from inside the comment:")
   end

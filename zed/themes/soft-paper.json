@@ -65,7 +65,7 @@
         "editor.active_line.background": "#E2DAD2",
         "editor.highlighted_line.background": "#E3DBD6",
         "editor.line_number": "#3E6E75",
-        "editor.active_line_number": "#E2F1F3",
+        "editor.active_line_number": "#5B8E94",
         "editor.invisible": "#D1C9C2",
         "editor.wrap_guide": "#DCD3CB",
         "editor.active_wrap_guide": "#D1C9C2",
@@ -73,7 +73,7 @@
         "editor.indent_guide_active": "#1A7DA4",
         "editor.document_highlight.read_background": "#E3DBD6",
         "editor.document_highlight.write_background": "#E3DBD6",
-        "editor.document_highlight.bracket_background": "#E3DBD6",
+        "editor.document_highlight.bracket_background": "#00000000",
         "terminal.background": "#EEE6DD",
         "terminal.foreground": "#575279",
         "terminal.bright_foreground": "#575279",
@@ -202,6 +202,10 @@
           "attribute": {
             "color": "#D19548"
           },
+          "attribute.fortran": {
+            "color": "#D19548",
+            "font_style": "italic"
+          },
           "boolean": {
             "color": "#DD7F67"
           },
@@ -238,6 +242,18 @@
           "function.builtin": {
             "color": "#1A7DA4"
           },
+          "function.builtin.statement": {
+            "color": "#1A7DA4",
+            "font_style": "italic"
+          },
+          "function.builtin.intrinsic": {
+            "color": "#1A7DA4",
+            "font_weight": 700
+          },
+          "function.call.fortran": {
+            "color": "#575279",
+            "font_weight": 700
+          },
           "function.method": {
             "color": "#1A7DA4",
             "font_weight": 700
@@ -253,6 +269,14 @@
             "color": "#9A85AE",
             "font_style": "italic"
           },
+          "keyword.function.fortran": {
+            "color": "#9A85AE",
+            "font_style": "italic"
+          },
+          "keyword.exception": {
+            "color": "#BA7184",
+            "font_style": "italic"
+          },
           "keyword.import": {
             "color": "#D270A2",
             "font_style": "italic"
@@ -262,18 +286,6 @@
             "font_style": "italic"
           },
           "keyword.preproc": {
-            "color": "#D270A2",
-            "font_style": "italic"
-          },
-          "conditional": {
-            "color": "#9A85AE",
-            "font_style": "italic"
-          },
-          "repeat": {
-            "color": "#9A85AE",
-            "font_style": "italic"
-          },
-          "include": {
             "color": "#D270A2",
             "font_style": "italic"
           },
@@ -358,6 +370,9 @@
           },
           "variable": {
             "color": "#575279"
+          },
+          "variable.member": {
+            "color": "#669EA6"
           },
           "variable.special": {
             "color": "#B4637A",
@@ -458,7 +473,7 @@
         "editor.indent_guide_active": "#11B7C5",
         "editor.document_highlight.read_background": "#414559",
         "editor.document_highlight.write_background": "#414559",
-        "editor.document_highlight.bracket_background": "#414559",
+        "editor.document_highlight.bracket_background": "#00000000",
         "terminal.background": "#303446",
         "terminal.foreground": "#C6CEEF",
         "terminal.bright_foreground": "#C6CEEF",
@@ -587,6 +602,10 @@
           "attribute": {
             "color": "#C9BE3E"
           },
+          "attribute.fortran": {
+            "color": "#C9BE3E",
+            "font_style": "italic"
+          },
           "boolean": {
             "color": "#EF9F76"
           },
@@ -623,6 +642,18 @@
           "function.builtin": {
             "color": "#11B7C5"
           },
+          "function.builtin.statement": {
+            "color": "#11B7C5",
+            "font_style": "italic"
+          },
+          "function.builtin.intrinsic": {
+            "color": "#11B7C5",
+            "font_weight": 700
+          },
+          "function.call.fortran": {
+            "color": "#C6CEEF",
+            "font_weight": 700
+          },
           "function.method": {
             "color": "#11B7C5",
             "font_weight": 700
@@ -638,6 +669,14 @@
             "color": "#BB93D6",
             "font_style": "italic"
           },
+          "keyword.function.fortran": {
+            "color": "#BB93D6",
+            "font_style": "italic"
+          },
+          "keyword.exception": {
+            "color": "#E78284",
+            "font_style": "italic"
+          },
           "keyword.import": {
             "color": "#E58BB9",
             "font_style": "italic"
@@ -647,18 +686,6 @@
             "font_style": "italic"
           },
           "keyword.preproc": {
-            "color": "#E58BB9",
-            "font_style": "italic"
-          },
-          "conditional": {
-            "color": "#BB93D6",
-            "font_style": "italic"
-          },
-          "repeat": {
-            "color": "#BB93D6",
-            "font_style": "italic"
-          },
-          "include": {
             "color": "#E58BB9",
             "font_style": "italic"
           },
@@ -743,6 +770,9 @@
           },
           "variable": {
             "color": "#C6CEEF"
+          },
+          "variable.member": {
+            "color": "#11B7C5"
           },
           "variable.special": {
             "color": "#EA999C",

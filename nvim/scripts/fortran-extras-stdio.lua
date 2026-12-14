@@ -15,6 +15,10 @@
 --   command = "nvim"
 --   args = ["--headless", "-u", "NONE", "-i", "NONE", "-l", "<this file>"]
 --   config = { fortls = true }
+--
+-- The initializationOptions reach the server untouched. Add
+-- `"semanticTokens": true` (Zed does) for the MPI/OpenMP colouring as
+-- semantic tokens; without it the server advertises none.
 
 local source = debug.getinfo(1, "S").source
 local config_root =

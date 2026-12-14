@@ -676,12 +676,21 @@ test(
       luals_args[luals_sep + 1],
       "lua_ls binary differs from Helix's"
     )
-    for key, value in pairs(helix_srv["lua-language-server"].config.Lua) do
-      assert_deep_eq(
-        captured.lua_ls.settings.Lua[key],
-        value,
-        "lua_ls Lua." .. key .. " differs from Helix's"
-      )
+    -- Helix names the runtime through the ~/.local/opt/nvim link, nvim by
+    -- $VIMRUNTIME, its real path: compare where each library path leads. A
+    -- path that does not exist stays as written, and differs.
+    ---@param lua table<string, any>
+    ---@return table<string, any>
+    local function resolved(lua)
+      local workspace = vim.deepcopy(lua.workspace)
+      workspace.library = vim.tbl_map(function(path)
+        return vim.uv.fs_realpath(path) or path
+      end, workspace.library)
+      return vim.tbl_extend("force", lua, { workspace = workspace })
+    end
+    local ours_lua = resolved(captured.lua_ls.settings.Lua)
+    for key, value in pairs(resolved(helix_srv["lua-language-server"].config.Lua)) do
+      assert_deep_eq(ours_lua[key], value, "lua_ls Lua." .. key .. " differs from Helix's")
     end
   end
 )

@@ -61,7 +61,8 @@
 -- Run with: nvim --headless -u NONE -l tests/fortran_lsp_codeaction_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
 local test, assert_eq, assert_true = _H.test, _H.assert_eq, _H.assert_true
 local assert_nil = _H.assert_nil
 
@@ -196,7 +197,10 @@ test("no duplicate when omp_lib is already used", function()
   local lines = vim.deepcopy(OMP)
   table.insert(lines, 2, "!$ use omp_lib")
   local list = actions_for(lines, 6)
-  assert_nil(by_title(list, CA.TITLE_OMP_LIB), "a commented `!$ use omp_lib` still counts as present: ")
+  assert_nil(
+    by_title(list, CA.TITLE_OMP_LIB),
+    "a commented `!$ use omp_lib` still counts as present: "
+  )
 end)
 
 test("no offer without a directive", function()
@@ -253,7 +257,8 @@ test("no duplicate when a binding is already in scope", function()
 end)
 
 test("no offer without an MPI reference", function()
-  local list = actions_for({ "program p", "  implicit none", "  call solve(x)", "end program p" }, 3)
+  local list =
+    actions_for({ "program p", "  implicit none", "  call solve(x)", "end program p" }, 3)
   assert_nil(by_title(list, CA.TITLE_MPIF_H), "no MPI in the buffer: ")
 end)
 
@@ -397,11 +402,18 @@ test("no ierror fix under `use mpi`: the compiler owns that report", function()
   lines[2] = "  use mpi"
   assert_nil(by_title(actions_for(lines, 5, nil), CA.TITLE_IERROR), "nothing is published to fix: ")
   local stale = D.analyse(lines, { openmp = true, binding = "mpif.h" })
-  assert_nil(by_title(actions_for(lines, 5, stale), CA.TITLE_IERROR), "a forwarded diagnostic does not bring it: ")
+  assert_nil(
+    by_title(actions_for(lines, 5, stale), CA.TITLE_IERROR),
+    "a forwarded diagnostic does not bring it: "
+  )
 end)
 
 test("`use :: mpi` spellings still suppress the include quickfix", function()
-  for _, present in ipairs({ "  use :: mpi", "  use mpi, only: MPI_COMM_WORLD", "  use, intrinsic :: mpi_f08" }) do
+  for _, present in ipairs({
+    "  use :: mpi",
+    "  use mpi, only: MPI_COMM_WORLD",
+    "  use, intrinsic :: mpi_f08",
+  }) do
     local lines = vim.deepcopy(MPI)
     table.insert(lines, 2, present)
     local list = actions_for(lines, 5)
@@ -438,6 +450,110 @@ test("applying the fix produces a compilable call", function()
   local line = vim.api.nvim_buf_get_lines(buf, 4, 5, false)[1]
   assert_eq(line, "  call MPI_Comm_rank(MPI_COMM_WORLD, rank, ierr)", "the repaired call: ")
   vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+-- ---------------------------------------------------------------------------
+-- Cost and consistency
+-- ---------------------------------------------------------------------------
+
+--- A ~100k-line free-form buffer: a `use mpi` module, then F77-binding
+--- subroutines; the last one's MPI_Comm_rank is missing `ierror`. Returns the
+--- lines and the 1-based line of the short call.
+---@return string[] lines
+---@return integer short
+local function big_mpi_buffer()
+  local lines = { "module comm", "  use mpi", "end module comm" }
+  local unit = 0
+  while #lines < 100000 do
+    unit = unit + 1
+    vim.list_extend(lines, {
+      ("subroutine s%d()"):format(unit),
+      "  include 'mpif.h'",
+      "  integer :: rank, ierr, x",
+      "  call MPI_Comm_rank(MPI_COMM_WORLD, rank, ierr)",
+    })
+    for _ = 1, 40 do
+      lines[#lines + 1] = "  x = x + 1 ! padding"
+    end
+    lines[#lines + 1] = ("end subroutine s%d"):format(unit)
+  end
+  vim.list_extend(lines, {
+    "subroutine last()",
+    "  include 'mpif.h'",
+    "  integer :: rank",
+    "  call MPI_Comm_rank(MPI_COMM_WORLD, rank)",
+    "end subroutine last",
+  })
+  return lines, #lines - 1
+end
+
+test("a request on a 100k-line buffer after an edit costs its document, not a rescan", function()
+  -- Zed asks for code actions on every cursor move. Each request scanned the
+  -- whole buffer afresh and bound MPI scopes on every line: 0.86-1.0 s per
+  -- request on a 102k-line file, the event loop held throughout.
+  local lines, short = big_mpi_buffer()
+  local buf = buf_for(lines)
+  local uri = nvim_compat.uri_from_buffer(buf)
+  require("andrew.fortran.scan").document(buf) -- built on didOpen
+  vim.api.nvim_buf_set_text(buf, 9, 0, 9, 0, { " " })
+  local pos = { line = short - 1, character = 0 }
+  local diag = {
+    code = "mpiArgumentCount",
+    range = {
+      start = { line = short - 1, character = 7 },
+      ["end"] = { line = short - 1, character = 20 },
+    },
+    data = { rule = "mpiArgumentCount", callee = "mpi_comm_rank", missing = { "ierror" } },
+  }
+  local got = nil ---@type FortranLspCodeactionAction[]|nil
+  local t0 = vim.uv.hrtime()
+  CA.actions({
+    textDocument = { uri = uri },
+    range = { start = pos, ["end"] = pos },
+    context = { diagnostics = { diag } },
+    ---@param _ table|nil
+    ---@param res table[]|nil
+  }, function(_, res)
+    got = res
+  end)
+  local ms = (vim.uv.hrtime() - t0) / 1e6
+  vim.api.nvim_buf_delete(buf, { force = true })
+  assert_true(got ~= nil, "answered at once, from the forwarded diagnostic: ")
+  ---@cast got -nil
+  assert_true(by_title(got, CA.TITLE_IERROR) ~= nil, "the fix is offered in its mpif.h unit: ")
+  assert_true(ms < 100, ("a request took %.0f ms, budget 100: "):format(ms))
+end)
+
+test("an answer that waited while the buffer changed is ContentModified", function()
+  -- With no context the provider waits on the analysis; its diagnostics are
+  -- positioned in the text it read. Answering from the edited buffer put
+  -- the `ierror` edit wherever those positions now fall.
+  local fresh = vim.fn.tempname() -- its own index, so the wait is real
+  vim.fn.mkdir(fresh .. "/.git", "p")
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(buf, fresh .. "/short.f90")
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, SHORT)
+  vim.bo[buf].filetype = "fortran_free"
+  local pos = { line = 4, character = 0 }
+  local done, err, res = false, nil, nil ---@type boolean, table|nil, table[]|nil
+  CA.actions({
+    textDocument = { uri = nvim_compat.uri_from_buffer(buf) },
+    range = { start = pos, ["end"] = pos },
+    context = { diagnostics = {} },
+    ---@param e table|nil
+    ---@param r table[]|nil
+  }, function(e, r)
+    done, err, res = true, e, r
+  end)
+  assert_true(not done, "the analysis is still running: ")
+  vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "! a line above everything" })
+  vim.wait(30000, function()
+    return done
+  end, 20)
+  vim.api.nvim_buf_delete(buf, { force = true })
+  vim.fn.delete(fresh, "rf")
+  assert_eq((err or {}).code, vim.lsp.protocol.ErrorCodes.ContentModified, "the error: ")
+  assert_nil(res, "and no actions: ")
 end)
 
 vim.fn.delete(root, "rf")

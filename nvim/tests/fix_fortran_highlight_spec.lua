@@ -16,9 +16,11 @@
 -- Run with: nvim --headless -u NONE -l tests/fix_fortran_highlight_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
 local test, assert_eq, assert_true, assert_false, assert_nil =
   _H.test, _H.assert_eq, _H.assert_true, _H.assert_false, _H.assert_nil
+local assert_deep_eq = _H.assert_deep_eq
 
 local cfg = vim.fn.stdpath("config")
 package.path = cfg .. "/lua/?.lua;" .. package.path
@@ -84,21 +86,21 @@ local function group_of(buf, text)
 end
 
 local FREE = {
-  "MODULE m",                                       -- 1
-  "  USE mpi",                                      -- 2
-  "  USE omp_lib",                                  -- 3
-  "CONTAINS",                                       -- 4
-  "  SUBROUTINE s(n, x)",                           -- 5
-  "    INTEGER :: n, ierr, i",                      -- 6
-  "    REAL :: x(n)",                               -- 7
+  "MODULE m", -- 1
+  "  USE mpi", -- 2
+  "  USE omp_lib", -- 3
+  "CONTAINS", -- 4
+  "  SUBROUTINE s(n, x)", -- 5
+  "    INTEGER :: n, ierr, i", -- 6
+  "    REAL :: x(n)", -- 7
   "    CHARACTER(LEN=30) :: t = 'MPI_INIT maxval'", -- 8  string literal
-  "    ! comment: MPI_INIT maxval huge",            -- 9  whole-line comment
-  "    CALL MPI_INIT(ierr)",                        -- 10
-  "!$OMP PARALLEL DO PRIVATE(i)",                   -- 11
-  "    x = huge(1.0) + maxval(x)   ! MPI_BARRIER",  -- 12 trailing comment
-  "!$OMP END PARALLEL DO",                          -- 13
-  "  END SUBROUTINE s",                             -- 14
-  "END MODULE m",                                   -- 15
+  "    ! comment: MPI_INIT maxval huge", -- 9  whole-line comment
+  "    CALL MPI_INIT(ierr)", -- 10
+  "!$OMP PARALLEL DO PRIVATE(i)", -- 11
+  "    x = huge(1.0) + maxval(x)   ! MPI_BARRIER", -- 12 trailing comment
+  "!$OMP END PARALLEL DO", -- 13
+  "  END SUBROUTINE s", -- 14
+  "END MODULE m", -- 15
 }
 
 -- ---------------------------------------------------------------------------
@@ -107,8 +109,10 @@ local FREE = {
 
 test("no syntax match / matchadd left in the module", function()
   local src = table.concat(vim.fn.readfile(cfg .. "/lua/andrew/fortran/highlight.lua"), "\n")
-  assert_nil(src:match("\n%s*vim%.cmd%(string%.format%(\n?%s*\"syntax match"),
-    "a syntax match call survived")
+  assert_nil(
+    src:match('\n%s*vim%.cmd%(string%.format%(\n?%s*"syntax match'),
+    "a syntax match call survived"
+  )
   -- Only the header comment may mention them, and only as prose.
   for _, line in ipairs(vim.split(src, "\n")) do
     if not line:match("^%s*%-%-") then
@@ -118,8 +122,7 @@ test("no syntax match / matchadd left in the module", function()
   end
 end)
 
-test("the three groups link where the themes expect", function()
-  assert_eq(vim.api.nvim_get_hl(0, { name = "FortranCustomKeyword" }).link, "Function")
+test("the two groups link where the themes expect", function()
   assert_eq(vim.api.nvim_get_hl(0, { name = "FortranMPIKeyword" }).link, "Constant")
   assert_eq(vim.api.nvim_get_hl(0, { name = "FortranOMPKeyword" }).link, "PreProc")
 end)
@@ -180,7 +183,11 @@ test("variables named count, mat and dp are not painted", function()
   -- ...and the names that ARE documented still colour.
   assert_eq(group_of(buf, "MPI_INIT"), "FortranMPIKeyword", "MPI_INIT must still paint:")
   assert_eq(group_of(buf, "omp_get_wtime"), "FortranOMPKeyword", "omp_get_wtime must still paint:")
-  assert_eq(group_of(buf, "PRIVATE"), "FortranOMPKeyword", "a clause on a directive line must paint:")
+  assert_eq(
+    group_of(buf, "PRIVATE"),
+    "FortranOMPKeyword",
+    "a clause on a directive line must paint:"
+  )
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
 
@@ -319,6 +326,155 @@ test("paint clears only the range it is given", function()
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
 
+--- Every mark as { row, col, end_col, group }, in order.
+---@param buf integer
+---@return table[]
+local function mark_rows(buf)
+  local out = {} ---@type table[]
+  for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, NS, 0, -1, { details = true })) do
+    local d = assert(m[4])
+    out[#out + 1] = { m[2], m[3], d.end_col, d.hl_group }
+  end
+  table.sort(out, function(a, b)
+    return a[1] < b[1] or (a[1] == b[1] and a[2] < b[2])
+  end)
+  return out
+end
+
+--- H.spans in mark_rows' shape.
+---@param lines string[]
+---@param fixed boolean
+---@return table[]
+local function span_rows(lines, fixed)
+  local out = {} ---@type table[]
+  for _, s in ipairs((H.spans(lines, fixed))) do
+    out[#out + 1] = { s.line, s.start_col, s.end_col, s.group }
+  end
+  return out
+end
+
+test("a conditional-compilation line is painted as code", function()
+  local lines = {
+    "!$ call omp_set_num_threads(4)",
+    "!$ n = omp_get_max_threads()",
+    "!$ call MPI_Barrier(MPI_COMM_WORLD, i)",
+    '!$ print *, "parallel do private"',
+  }
+  local buf = fbuf(lines, "fixhl_cond.f90")
+  H.paint(buf, 0, #lines)
+  assert_eq(group_of(buf, "omp_set_num_threads"), "FortranOMPKeyword")
+  assert_eq(group_of(buf, "omp_get_max_threads"), "FortranOMPKeyword")
+  assert_eq(group_of(buf, "MPI_Barrier"), "FortranMPIKeyword")
+  assert_eq(group_of(buf, "MPI_COMM_WORLD"), "FortranMPIKeyword")
+  assert_nil(group_of(buf, "parallel"), "a word in the string is no directive:")
+  assert_eq(#vim.tbl_filter(function(m)
+    return m.text == "!$"
+  end, marks(buf)), 4, "each sentinel:")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+test("a directive's trailing comment and strings are not painted", function()
+  local buf = fbuf({ "!$omp parallel do private(i) ! TODO: shared reduction" }, "fixhl_dtrail.f90")
+  H.paint(buf, 0, 1)
+  assert_eq(group_of(buf, "private"), "FortranOMPKeyword")
+  assert_nil(group_of(buf, "shared"), "a clause name in the comment:")
+  assert_nil(group_of(buf, "reduction"), "a clause name in the comment:")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+test("a continued string: a range starting inside it, and an edit opening it", function()
+  local lines = {
+    '  print *, "abc &',
+    "  ! comment lines may sit between: MPI_Send",
+    '  &MPI_COMM_WORLD def"',
+    "  call MPI_Finalize(ierr)",
+  }
+  local buf = fbuf(lines, "fixhl_cont.f90")
+  H.paint(buf, 2, 3)
+  assert_nil(group_of(buf, "MPI_COMM_WORLD"), "row 2 alone still knows it is inside the literal:")
+  H.paint(buf, 0, #lines)
+  assert_deep_eq(mark_rows(buf), { { 3, 7, 19, "FortranMPIKeyword" } }, "the whole buffer:")
+  -- Closing the literal on row 0 and repainting just row 0 repaints the rows
+  -- whose reading it changed.
+  vim.api.nvim_buf_set_lines(buf, 0, 1, false, { '  print *, "abc", &' })
+  H.paint(buf, 0, 1)
+  assert_deep_eq(
+    mark_rows(buf),
+    span_rows(vim.api.nvim_buf_get_lines(buf, 0, -1, false), false),
+    "after the edit:"
+  )
+  assert_eq(group_of(buf, "MPI_COMM_WORLD"), "FortranMPIKeyword", "row 2 is code now:")
+  -- ...and reopening it hides row 2 again.
+  vim.api.nvim_buf_set_lines(buf, 0, 1, false, { lines[1] })
+  H.paint(buf, 0, 1)
+  assert_nil(group_of(buf, "MPI_COMM_WORLD"), "row 2 is inside the literal again:")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+test("fixed form: a continued string, the sequence field, `!$` in column 7", function()
+  local lines = {
+    "      PRINT *, 'ABC" .. (" "):rep(53),
+    "     &MPI_COMM_WORLD DEF'",
+    "      CALL MPI_INIT(IERR)" .. (" "):rep(47) .. "MPI_SEND",
+    "      !$OMP PARALLEL",
+  }
+  assert_eq(#lines[1], 72, "fixture:")
+  local buf = fbuf(lines, "fixhl_fcont.f")
+  H.paint(buf, 1, #lines)
+  assert_deep_eq(mark_rows(buf), { { 2, 11, 19, "FortranMPIKeyword" } }, "marks:")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+test("names: `$` is a name byte, a component is no MPI name, PMPI_ is", function()
+  local buf = fbuf({
+    "  call mpi_init$(ierr); x = a%mpi_init + b % MPI_Send",
+    "  call PMPI_Send(buf, 1, MPI_INTEGER, 0, 0, MPI_COMM_WORLD, ierr)",
+    "  type(MPI_Status) :: st",
+  }, "fixhl_names.f90")
+  H.paint(buf, 0, 3)
+  for _, m in ipairs(marks(buf)) do
+    assert_true(m.row ~= 0, "painted on row 0: " .. m.text)
+  end
+  assert_eq(group_of(buf, "PMPI_Send"), "FortranMPIKeyword")
+  assert_eq(group_of(buf, "MPI_Status"), "FortranMPIKeyword")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+test("extmarks painted in random chunks equal the spans of the whole buffer", function()
+  local seed = os.time()
+  print("    seed " .. seed)
+  math.randomseed(seed)
+  local pool = {
+    "  call MPI_Init(ierr)",
+    "!$ call omp_set_num_threads(4)",
+    "!$omp parallel do private(i) ! shared",
+    '  print *, "abc &',
+    '  &MPI_COMM_WORLD def"',
+    "  ! MPI_Send in a comment",
+    "  print *, 'x &",
+    "  x = a%mpi_init + PMPI_Send",
+    "",
+    "#define MPI_Barrier 1",
+  }
+  for _, fixed in ipairs({ false, true }) do
+    local lines = {} ---@type string[]
+    for i = 1, 120 do
+      local l = pool[math.random(#pool)]
+      lines[i] = fixed and l:gsub("^  &", "     &") or l
+    end
+    local buf = fbuf(lines, fixed and "fixhl_rand.f" or "fixhl_rand.f90")
+    assert_nil(H.ts_skip(buf, 0, #lines), "precondition: no parsed tree")
+    local row = 0
+    while row < #lines do
+      local stop = math.min(#lines, row + math.random(1, 15))
+      H.paint(buf, row, stop)
+      row = stop
+    end
+    assert_deep_eq(mark_rows(buf), span_rows(lines, fixed), ("fixed=%s:"):format(tostring(fixed)))
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end
+end)
+
 test("paint is idempotent", function()
   local buf = fbuf(FREE, "fixhl_idem.f90")
   H.paint(buf, 0, 15)
@@ -373,6 +529,38 @@ test("with a parser available, TS comment ranges are honoured", function()
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
 
+test("with a parser, a conditional line is painted as the semantic tokens draw it", function()
+  local parser_dir = vim.fn.stdpath("data") .. "/lazy/nvim-treesitter"
+  if vim.fn.filereadable(parser_dir .. "/parser/fortran.so") == 0 then
+    print("    SKIP: no fortran parser installed")
+    return
+  end
+  vim.opt.runtimepath:append(parser_dir)
+  local lines = {
+    "program p",
+    "  use omp_lib",
+    "  integer :: tid",
+    "!$ tid = omp_get_thread_num()",
+    "!$ call omp_set_num_threads(4) ! omp_get_wtime",
+    "end program p",
+  }
+  local buf = fbuf(lines, "fixhl_ts_cond.f90")
+  local parser = assert(vim.treesitter.get_parser(buf, "fortran"))
+  parser:parse(true)
+  local skip = H.ts_skip(buf, 0, #lines)
+  assert_true(
+    skip ~= nil and skip[3] ~= nil and skip[4] ~= nil,
+    "precondition: the parser reads each `!$` line as a comment:"
+  )
+  H.paint(buf, 0, #lines)
+  assert_eq(group_of(buf, "omp_get_thread_num"), "FortranOMPKeyword", "the name is painted:")
+  assert_eq(group_of(buf, "omp_set_num_threads"), "FortranOMPKeyword", "the call is painted:")
+  assert_nil(group_of(buf, "omp_get_wtime"), "its trailing comment is not:")
+  -- The semantic tokens draw M.spans with no tree-sitter ranges.
+  assert_deep_eq(mark_rows(buf), span_rows(lines, false), "nvim paints what Zed is sent:")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
 -- ---------------------------------------------------------------------------
 -- Lifecycle
 -- ---------------------------------------------------------------------------
@@ -408,6 +596,70 @@ test("an edit repaints just the changed lines", function()
   -- The old token on that line is gone, and untouched lines kept their marks.
   assert_nil(group_of(buf, "MPI_INIT"), "the replaced text kept its stale mark")
   assert_eq(group_of(buf, "omp_lib"), "FortranOMPKeyword", "an untouched line lost its mark")
+  H.detach(buf)
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+test("an edit wholly above the screen repaints the literal it continues into view", function()
+  local lines = { "program p", "  x = 1" }
+  for _ = 3, 200 do
+    lines[#lines + 1] = "  ! a comment line passes a continued literal on"
+  end
+  lines[201] = '  &call MPI_Init(ierr)", MPI_COMM_WORLD'
+  for _ = 202, 260 do
+    lines[#lines + 1] = "  y = 2"
+  end
+  local buf = fbuf(lines, "fixhl_above.f90")
+  vim.api.nvim_win_set_buf(0, buf)
+  vim.api.nvim_win_set_cursor(0, { 201, 0 })
+  vim.cmd("normal! zz")
+  H.attach(buf)
+  assert_eq(group_of(buf, "MPI_Init"), "FortranMPIKeyword", "precondition: row 200 is code:")
+  local vlo, vhi = H.viewport(buf)
+  -- assert: the buffer is in the current window, so viewport() answers.
+  local lo, hi = assert(vlo), assert(vhi)
+  assert_true(lo > 2, "precondition: the edited row is off screen:")
+  -- Opening a literal on row 1 puts row 200's MPI_Init inside it.
+  vim.api.nvim_buf_set_lines(buf, 1, 2, false, { '  print *, "abc &' })
+  vim.wait(500, function()
+    return group_of(buf, "MPI_Init") == nil
+  end, 10)
+  local function visible(rows)
+    return vim.tbl_filter(function(r)
+      return r[1] >= lo and r[1] < hi
+    end, rows)
+  end
+  assert_deep_eq(
+    visible(mark_rows(buf)),
+    visible(span_rows(vim.api.nvim_buf_get_lines(buf, 0, -1, false), false)),
+    "visible marks == spans:"
+  )
+  assert_eq(group_of(buf, "MPI_COMM_WORLD"), "FortranMPIKeyword", "after the literal closes:")
+  H.detach(buf)
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+test("a busy main loop schedules one flush, not one per keystroke", function()
+  local buf = fbuf(FREE, "fixhl_busy.f90")
+  vim.api.nvim_win_set_buf(0, buf)
+  H.attach(buf)
+  local paints, paint = 0, H.paint
+  -- A spy around the module's own function, restored below.
+  ---@diagnostic disable-next-line: duplicate-set-field
+  H.paint = function(b, first, last)
+    paints = paints + 1
+    paint(b, first, last)
+  end
+  for _ = 1, 4 do
+    vim.api.nvim_buf_set_text(buf, 9, 0, 9, 0, { "x" })
+    -- Busy past the 40 ms debounce, then libuv polled with the scheduled
+    -- callbacks left queued (as during a long command): the timer fires.
+    vim.uv.sleep(45)
+    vim.uv.run("nowait")
+  end
+  vim.wait(200)
+  H.paint = paint
+  assert_eq(paints, 1, "paints for the burst:")
   H.detach(buf)
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
@@ -556,13 +808,90 @@ test("the viewport autocmds are global (WinScrolled cannot be buffer-local)", fu
   local acs = vim.api.nvim_get_autocmds({ group = "FortranHighlightView", event = "WinScrolled" })
   assert_true(#acs > 0, "no global WinScrolled autocmd was registered")
   for _, ac in ipairs(acs) do
-    assert_false(ac.buflocal, "WinScrolled must not be buffer-local (pattern: " .. tostring(ac.pattern) .. ")")
+    assert_false(
+      ac.buflocal,
+      "WinScrolled must not be buffer-local (pattern: " .. tostring(ac.pattern) .. ")"
+    )
   end
   H.detach(buf)
   assert_eq(H.attached_count(), before)
-  assert_eq(vim.fn.exists("#FortranHighlightView"), 0,
-    "the global augroup outlived the last attached buffer")
+  assert_eq(
+    vim.fn.exists("#FortranHighlightView"),
+    0,
+    "the global augroup outlived the last attached buffer"
+  )
   vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+-- WinScrolled comes from the main loop, which a `-l` run does not have, and
+-- nvim_exec_autocmds would leave v:event empty -- the handler reads which
+-- windows scrolled from it. So this runs in an embedded child, whose main loop
+-- raises the real event.
+local CHILD_SETUP = [[
+package.path = ... .. "/lua/?.lua;" .. package.path
+local H = require("andrew.fortran.highlight")
+H.setup_highlights()
+local lines = {}
+for i = 1, 300 do
+  lines[i] = "  CALL MPI_INIT(ierr)"
+end
+local buf = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+vim.api.nvim_buf_set_name(buf, "fixhl_floatscroll.f90")
+vim.bo[buf].filetype = "fortran"
+H.attach(buf)
+local text = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_buf_set_lines(text, 0, -1, false, vim.split(string.rep("x\n", 100), "\n"))
+_G.float = vim.api.nvim_open_win(text, false,
+  { relative = "editor", row = 1, col = 1, width = 20, height = 5 })
+_G.paints = 0
+local paint = H.paint
+H.paint = function(b, first, last)
+  if b == buf then
+    _G.paints = _G.paints + 1
+  end
+  paint(b, first, last)
+end
+]]
+
+test("a float's scroll repaints no Fortran buffer; the code window's scroll does", function()
+  -- Every attached buffer on screen used to be repainted on every WinScrolled,
+  -- so incline or the completion menu scrolling repainted the whole viewport
+  -- of each Fortran buffer behind it.
+  -- --clean keeps the user config off the runtimepath, so the module comes
+  -- from the package.path CHILD_SETUP is handed.
+  local chan = vim.fn.jobstart({ vim.v.progpath, "--embed", "--headless", "--clean", "-n" }, {
+    rpc = true,
+  })
+  ---@param code string
+  ---@return unknown
+  local function child(code)
+    return vim.rpcrequest(chan, "nvim_exec_lua", code, { cfg })
+  end
+  ---@return integer
+  local function paints()
+    local n = child("return _G.paints")
+    assert(type(n) == "number", "the child's paint counter is a number")
+    return n
+  end
+  local ok, err = pcall(function()
+    child(CHILD_SETUP)
+    vim.wait(200) -- the attach and the float's first draw settle
+    child("_G.paints = 0")
+    child([[vim.api.nvim_win_call(_G.float, function() vim.cmd("normal! 20\5") end)]])
+    vim.wait(200) -- past the 40 ms debounce
+    assert_eq(paints(), 0, "Fortran repaints caused by the float's scroll:")
+    child("vim.api.nvim_win_set_config(_G.float, { height = 8 })")
+    vim.wait(200)
+    assert_eq(paints(), 0, "Fortran repaints caused by the float's resize:")
+    child([[vim.cmd("normal! 100\5")]])
+    vim.wait(500, function()
+      return paints() > 0
+    end, 10)
+    assert_eq(paints(), 1, "Fortran repaints caused by the code window's scroll:")
+  end)
+  vim.fn.jobstop(chan)
+  assert_true(ok, tostring(err))
 end)
 
 _H.finish()

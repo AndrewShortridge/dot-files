@@ -23,7 +23,11 @@
 -- prints, so a float from either server reads the same way.
 --
 -- PORTED CONVENTIONS (basedpyright, via the recovered TypeScript)
---   * `(kind) ` prefix INSIDE the fence            tooltipUtils.ts:106,161
+--   * `(kind)` label above the signature           tooltipUtils.ts:106,161
+--     -- but on its own line OUTSIDE the fence: basedpyright's sits inside a
+--     python fence, harmless there; inside a fortran fence `(function) f()`
+--     is no longer Fortran, and the highlighter's error recovery coloured
+--     the label as code and the `read` in `omp_get_thread_num` as READ.
 --   * one dummy per line at 4 spaces, ONLY when
 --     there is more than one dummy                 tooltipUtils.ts:311-322
 --   * bare `---\n` between fence and prose, only
@@ -155,7 +159,7 @@ local function dummy_names(entry)
   return names
 end
 
---- The fence BODY -- no `(kind) ` prefix, no fence markers.
+--- The fence BODY -- no `(kind)` line, no fence markers.
 --- Procedures get the call line plus the aligned dummy block; constants get
 --- the name plus a `parameter` declaration; every other kind is one line.
 ---@param entry table
@@ -345,18 +349,18 @@ end
 -- Hover / completion documentation
 -- ===========================================================================
 
---- Shared shape of hover and completion documentation. `prefix` is the
---- `(kind) ` marker; completion passes "" because its `detail` field already
---- carries the kind (completionProviderUtils.ts:116-123).
+--- Shared shape of hover and completion documentation. `heading` is the
+--- `(kind)` line above the fence; completion passes "" because its `detail`
+--- field already carries the kind (completionProviderUtils.ts:116-123).
 ---@param entry table
----@param prefix string
+---@param heading string
 ---@param label string|nil
 ---@return table MarkupContent
-local function markup(entry, prefix, label)
+local function markup(entry, heading, label)
   local sig = M.format_signature(entry, { name = label })
   local value = ""
   if sig ~= "" then
-    value = "```fortran\n" .. prefix .. sig .. "\n```\n"
+    value = heading .. "```fortran\n" .. sig .. "\n```\n"
   end
   local prose = M.body(entry)
   -- hoverProvider.ts:147-151: the rule appears only when BOTH halves exist.
@@ -368,7 +372,7 @@ local function markup(entry, prefix, label)
 end
 
 --- Hover payload. `label` replaces the display name on the first line only
---- (the spelling under the cursor); the `(kind) ` prefix is emitted either way.
+--- (the spelling under the cursor); the `(kind)` line is emitted either way.
 ---@param entry table
 ---@param label string|nil
 ---@return table MarkupContent
@@ -376,11 +380,11 @@ function M.hover(entry, label)
   if not entry then
     return { kind = "markdown", value = "" }
   end
-  local prefix = entry.kind and ("(" .. entry.kind .. ") ") or ""
-  return markup(entry, prefix, label)
+  local heading = entry.kind and ("(" .. entry.kind .. ")\n") or ""
+  return markup(entry, heading, label)
 end
 
---- Completion documentation: hover minus the `(kind) ` prefix (design A6).
+--- Completion documentation: hover minus the `(kind)` line (design A6).
 ---@param entry table
 ---@return table MarkupContent
 function M.completion_doc(entry)
