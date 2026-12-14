@@ -12,9 +12,10 @@
 --   1. The mirror. Providers must read the text the editor SENT, including
 --      text it has not saved, and stop reading it once the editor closes the
 --      document.
---   2. Full sync. The server's own `change = 0` is right inside Neovim and
---      would starve the mirror here: the editor would send didOpen and never
---      a didChange.
+--   2. Incremental sync. The server's own `change = 0` is right inside Neovim
+--      and would starve the mirror here: the editor would send didOpen and
+--      never a didChange. Each edit's range is applied in the editor's column
+--      unit, and the mirror keeps no undo history.
 --   3. The fortls flag. Hover leaves intrinsics to fortls when fortls is
 --      there; here only the editor knows whether it is.
 --   4. The write event. The project caches are dropped on BufWritePost, which
@@ -34,9 +35,21 @@
 --   * "a JSON null arrives as an absent field" fails if the `luanil` option is
 --     dropped: `params` is then vim.NIL, a userdata, and the first handler to
 --     index it throws.
---   * "initialize asks for the whole document on every change" fails if the
---     host stops overriding `change`, and also if it does so by editing
+--   * "a header split byte by byte decodes" fails if the decoder looks for a
+--     header only in the input it has joined, not in the chunks after it.
+--   * "initialize asks for each change's ranges" fails if the host stops
+--     overriding `change`, and also if it does so by editing
 --     lsp.capabilities() itself, which would turn sync on inside Neovim.
+--   * "random range edits keep the mirror equal to the editor's text" fails
+--     if a range is applied in UTF-16 units as bytes (or the reverse), if
+--     the changes of one didChange are not applied in order, if an edit
+--     reaching the document's empty last line is refused or lands a line
+--     early, or if a final newline added or removed by an edit leaves the
+--     buffer with an extra empty line.
+--   * "the mirror keeps no undo history" fails if the mirror buffer keeps the
+--     global 'undolevels': every edit would be held for the process's life.
+--   * "a request that fails outside its handler is answered" fails if the host
+--     lets the error escape without replying InternalError.
 --   * "hover reads the text the editor sent, not the file" fails if didOpen
 --     stops filling the mirror, or fills it from disk.
 --   * "a change replaces the mirrored text" fails if didChange is not applied.
@@ -59,6 +72,21 @@
 --   * "a UTF-16 editor's request and answer columns are recoded" and "... its
 --     diagnostic columns are recoded" fail if either direction is not
 --     recoded, or if the utf-8 editor's columns are recoded too.
+--   * "a didChange with a JSON null change applies none and keeps its
+--     version" fails if an array's null decodes to nil: `[change, null]`
+--     then applies its change and `[null, change]` records the version.
+--   * "a utf-8 column inside a character edits after it" fails if a column
+--     is used as a byte offset unchecked: the edit splits the character.
+--   * "a column is recoded as vim.str_utfindex and vim.str_byteindex count
+--     it" fails if the host's own column map counts any character, or a
+--     column inside one or past the line, differently from Neovim.
+--   * "a long line's hints are recoded in time linear in the line" fails if
+--     each Position re-reads and re-scans its line: 1.8 s over the utf-8
+--     answer, against a 150 ms bound.
+--   * "a publish on ASCII lines goes out as the analysis' own list" fails if
+--     every publish is copied for recoding, whether a column changes or not.
+--   * "a publish is recoded against the text of its version" fails if the
+--     columns are recoded against the mirror's newer text: 31, not 25.
 --   * "exit follows the protocol's exit code" fails if the shutdown request is
 --     not remembered.
 --   * "the launcher serves a real pipe and ends with it" fails if serve()
@@ -107,6 +135,9 @@ local function new_client()
   )
   return { receive = receive, sent = sent, exit_codes = exit_codes }
 end
+
+--- An editor that offers utf-8, as Helix does. Offering none means UTF-16.
+local UTF8_EDITOR = { general = { positionEncodings = { "utf-8", "utf-32", "utf-16" } } }
 
 local next_id = 0
 
@@ -227,6 +258,18 @@ test("the length counts bytes", function()
   assert_eq(messages[1].params.text, "çà")
 end)
 
+test("a header split byte by byte decodes", function()
+  local decode = stdio.decoder()
+  local stream = stdio.encode({ id = 1, method = "a" }) .. stdio.encode({ id = 2, method = "b" })
+  local ids = {} ---@type integer[]
+  for i = 1, #stream do
+    for _, message in ipairs(decode(stream:sub(i, i))) do
+      ids[#ids + 1] = message.id
+    end
+  end
+  assert_deep_eq(ids, { 1, 2 }, "each message once, in order:")
+end)
+
 test("a JSON null arrives as an absent field", function()
   local body = '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}'
   local messages = stdio.decoder()("Content-Length: " .. #body .. "\r\n\r\n" .. body)
@@ -236,9 +279,12 @@ end)
 
 -- The mirror ----------------------------------------------------------------
 
-test("initialize asks for the whole document on every change", function()
+test("initialize asks for each change's ranges", function()
   local reply = request(new_client(), "initialize", { capabilities = {} })
-  assert_eq(reply.result.capabilities.textDocumentSync.change, 1, "full sync over stdio:")
+  local sync = reply.result.capabilities.textDocumentSync
+  assert_eq(sync.change, 2, "incremental sync over stdio:")
+  assert_true(sync.openClose, "open and close are still sent:")
+  assert_deep_eq(sync.save, { includeText = false }, "and save, without which Zed sends none:")
   assert_eq(lsp.capabilities().textDocumentSync.change, 0, "and still none inside Neovim:")
 end)
 
@@ -284,6 +330,128 @@ test("a final newline does not add a line", function()
   assert_eq(lines[2], "      y = 2", "and no carriage return left on them:")
 end)
 
+--- The LSP Position of byte `offset` (1-based, a character boundary) of
+--- `text`, its column counted in `encoding`.
+---@param text string
+---@param offset integer
+---@param encoding "utf-8"|"utf-16"
+---@return { line: integer, character: integer }
+local function position_of(text, offset, encoding)
+  local before = text:sub(1, offset - 1)
+  local _, line = before:gsub("\n", "")
+  local prefix = before:match("[^\n]*$")
+  local character = encoding == "utf-8" and #prefix or vim.str_utfindex(prefix, "utf-16")
+  return { line = line, character = character }
+end
+
+--- The lines and 'endofline' a buffer holding `text` has.
+---@param text string
+---@return string[] lines, boolean eol
+local function buffer_of_text(text)
+  local lines = vim.split(text, "\n", { plain = true })
+  local eol = #lines > 1 and lines[#lines] == ""
+  if eol then
+    lines[#lines] = nil
+  end
+  return lines, eol
+end
+
+--- Pieces a random edit inserts: multi-byte, astral, line breaks.
+local PIECES = { "", "a", "xy", " ", "\n", "é", "😀", "ß\n", "q\n\nr", "é😀\n" }
+
+--- A random character boundary of `text`, sometimes its end.
+---@param text string
+---@return integer
+local function random_offset(text)
+  local starts = vim.str_utf_pos(text)
+  local index = math.random(0, #starts + 2)
+  return starts[index] or #text + 1
+end
+
+--- One random range change against `text`: the change and the text after it.
+---@param text string
+---@param encoding "utf-8"|"utf-16"
+---@return table change, string after
+local function random_change(text, encoding)
+  local a, b = random_offset(text), random_offset(text)
+  local first, last = math.min(a, b), math.max(a, b)
+  local piece = PIECES[math.random(#PIECES)]
+  local change = {
+    range = {
+      start = position_of(text, first, encoding),
+      ["end"] = position_of(text, last, encoding),
+    },
+    text = piece,
+  }
+  return change, text:sub(1, first - 1) .. piece .. text:sub(last)
+end
+
+test("random range edits keep the mirror equal to the editor's text", function()
+  local seed = 20261213
+  math.randomseed(seed)
+  for _, editor in ipairs({
+    { capabilities = {}, encoding = "utf-16" },
+    { capabilities = UTF8_EDITOR, encoding = "utf-8" },
+  }) do
+    local client = new_client()
+    request(client, "initialize", { capabilities = editor.capabilities })
+    local uri = project_document("random_" .. editor.encoding .. ".f90")
+    local text = "program p\n  x = 'é😀'\nend\n"
+    open(client, uri, text)
+    local bufnr = assert(lsp.open_buffer(uri), "the mirror is open")
+    for step = 1, 300 do
+      local changes = {} ---@type table[]
+      for i = 1, math.random(3) do
+        changes[i], text = random_change(text, editor.encoding)
+      end
+      if step % 50 == 0 then
+        text = "  y = 'ß'\n"
+        changes[#changes + 1] = { text = text }
+      end
+      notify(client, "textDocument/didChange", {
+        textDocument = { uri = uri, version = step + 1 },
+        contentChanges = changes,
+      })
+      local lines, eol = buffer_of_text(text)
+      local where = ("%s, seed %d, step %d:"):format(editor.encoding, seed, step)
+      assert_deep_eq(vim.api.nvim_buf_get_lines(bufnr, 0, -1, true), lines, where)
+      assert_eq(vim.bo[bufnr].endofline, eol, where)
+    end
+  end
+end)
+
+test("the mirror keeps no undo history", function()
+  local client = initialized_client(nil)
+  local uri = project_document("undo.f90")
+  open(client, uri, "      x = 1\n")
+  local at = { line = 0, character = 6 }
+  notify(client, "textDocument/didChange", {
+    textDocument = { uri = uri, version = 2 },
+    contentChanges = { { range = { start = at, ["end"] = at }, text = "y" } },
+  })
+  local bufnr = assert(lsp.open_buffer(uri), "the mirror is open")
+  assert_eq(vim.api.nvim_buf_get_lines(bufnr, 0, 1, true)[1], "      yx = 1", "the edit landed:")
+  assert_eq(vim.fn.undotree(bufnr).seq_last, 0, "and nothing was saved to undo it:")
+end)
+
+test("a request that fails outside its handler is answered", function()
+  local client = initialized_client(nil)
+  local uri = project_document("malformed.f90")
+  open(client, uri, "      print *, 'é'\n")
+  -- A fractional line: the UTF-16 recoding reads the mirror before any
+  -- handler runs, and the buffer API refuses the index.
+  local ok = pcall(client.receive, {
+    jsonrpc = "2.0",
+    id = "bad",
+    method = "textDocument/hover",
+    params = { textDocument = { uri = uri }, position = { line = 0.5, character = 1 } },
+  })
+  assert_true(not ok, "the failure still reaches the caller to report:")
+  local reply = client.sent[#client.sent]
+  assert_eq(reply.id, "bad", "the request is answered:")
+  assert_eq(reply.error.code, -32603, "with InternalError:")
+end)
+
 -- fortls --------------------------------------------------------------------
 
 test("the editor's word on fortls silences the intrinsics", function()
@@ -320,14 +488,14 @@ test("didSave fires BufWritePost for the document", function()
   open(client, uri, "      END\n")
 
   local written = {} ---@type integer[]
-  local autocmd = vim.api.nvim_create_autocmd("BufWritePost", {
+  local autocmd = assert(vim.api.nvim_create_autocmd("BufWritePost", {
     -- A pattern, as every provider's invalidation autocmd has.
     pattern = "*.f90",
     ---@param ev vim.api.keyset.create_autocmd.callback_args
     callback = function(ev)
       written[#written + 1] = ev.buf
     end,
-  })
+  }))
   notify(client, "textDocument/didSave", { textDocument = { uri = uri } })
   vim.api.nvim_del_autocmd(autocmd)
 
@@ -347,9 +515,6 @@ test("a closed document is forgotten", function()
 end)
 
 -- Versions and positions ----------------------------------------------------
-
---- An editor that offers utf-8, as Helix does. Offering none means UTF-16.
-local UTF8_EDITOR = { general = { positionEncodings = { "utf-8", "utf-32", "utf-16" } } }
 
 --- The publishes for `uri`, once there are `count` of them.
 ---@param client FortranLspStdioSpecClient
@@ -393,6 +558,135 @@ test("diagnostics carry the version the editor last sent", function()
     publishes(client, uri, 3)[3].params.version,
     "the withdrawal of a closed document has none:"
   )
+end)
+
+test("a change past the end of the document is clamped to the end", function()
+  local client = initialized_client(nil)
+  local uri = project_document("past_end.f90")
+  open(client, uri, "      x = 1\n")
+  local beyond = { line = 7, character = 3 }
+  notify(client, "textDocument/didChange", {
+    textDocument = { uri = uri, version = 2 },
+    contentChanges = { { range = { start = beyond, ["end"] = beyond }, text = "      y = 2\n" } },
+  })
+  local bufnr = assert(lsp.open_buffer(uri), "the mirror is open")
+  assert_deep_eq(
+    vim.api.nvim_buf_get_lines(bufnr, 0, -1, true),
+    { "      x = 1", "      y = 2" },
+    "the text lands at the end, with no line lent and left behind:"
+  )
+  assert_true(vim.bo[bufnr].endofline, "and the final newline is still 'endofline':")
+end)
+
+test("a didChange with a malformed change applies none and keeps its version", function()
+  local client = initialized_client(nil)
+  local uri = project_document("malformed_change.f90")
+  local text = "program kept\nend program kept\n"
+  open(client, uri, text)
+  -- The open's publish first: a save while its analysis runs supersedes it.
+  publishes(client, uri, 1)
+  local bufnr = assert(lsp.open_buffer(uri), "the mirror is open")
+  local logged = {} ---@type string[]
+  local notify_before = vim.notify
+  ---@diagnostic disable-next-line: duplicate-set-field
+  vim.notify = function(msg)
+    logged[#logged + 1] = tostring(msg)
+  end
+  local at = { line = 0, character = 0 }
+  for version = 2, 3 do
+    -- The second change ends before it starts.
+    pcall(notify, client, "textDocument/didChange", {
+      textDocument = { uri = uri, version = version },
+      contentChanges = {
+        { range = { start = at, ["end"] = at }, text = "x" },
+        { range = { start = { line = 0, character = 4 }, ["end"] = at }, text = "y" },
+      },
+    })
+  end
+  vim.notify = notify_before
+  assert_deep_eq(
+    vim.api.nvim_buf_get_lines(bufnr, 0, -1, true),
+    { "program kept", "end program kept" },
+    "not even the valid first change was applied:"
+  )
+  assert_eq(#logged, 1, "the malformed messages are logged once:")
+  notify(client, "textDocument/didSave", { textDocument = { uri = uri } })
+  assert_eq(
+    publishes(client, uri, 2)[2].params.version,
+    1,
+    "a save publishes the version of the text the mirror holds:"
+  )
+end)
+
+--- Send one JSON body through the decoder, as the wire delivers it.
+---@param client FortranLspStdioSpecClient
+---@param body string
+local function receive_json(client, body)
+  for _, message in ipairs(stdio.decoder()(("Content-Length: %d\r\n\r\n%s"):format(#body, body))) do
+    client.receive(message)
+  end
+end
+
+test("a didChange with a JSON null change applies none and keeps its version", function()
+  local valid =
+    '{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"text":"x"}'
+  for _, case in ipairs({
+    { name = "null last", changes = "[" .. valid .. ",null]" },
+    { name = "null first", changes = "[null," .. valid .. "]" },
+  }) do
+    local client = initialized_client(nil)
+    local uri = project_document("null_change.f90")
+    local text = "program kept\nend program kept\n"
+    open(client, uri, text)
+    publishes(client, uri, 1)
+    local bufnr = assert(lsp.open_buffer(uri), "the mirror is open")
+    local notify_before = vim.notify
+    ---@diagnostic disable-next-line: duplicate-set-field
+    vim.notify = function() end
+    receive_json(
+      client,
+      ('{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":%s,"version":2},"contentChanges":%s}}'):format(
+        vim.json.encode(uri),
+        case.changes
+      )
+    )
+    vim.notify = notify_before
+    assert_deep_eq(
+      vim.api.nvim_buf_get_lines(bufnr, 0, -1, true),
+      { "program kept", "end program kept" },
+      case.name .. ": no change was applied:"
+    )
+    notify(client, "textDocument/didSave", { textDocument = { uri = uri } })
+    assert_eq(
+      publishes(client, uri, 2)[2].params.version,
+      1,
+      case.name .. ": the version is the text's the mirror holds:"
+    )
+  end
+end)
+
+test("a utf-8 column inside a character edits after it", function()
+  local client = new_client()
+  request(client, "initialize", { capabilities = UTF8_EDITOR })
+  local uri = project_document("inside_char.f90")
+  open(client, uri, "      s = 'é😀'\n")
+  local bufnr = assert(lsp.open_buffer(uri), "the mirror is open")
+  -- Byte 12 is inside 'é' (bytes 11-12), bytes 14-15 inside '😀' (13-16).
+  notify(client, "textDocument/didChange", {
+    textDocument = { uri = uri, version = 2 },
+    contentChanges = {
+      {
+        range = { start = { line = 0, character = 14 }, ["end"] = { line = 0, character = 15 } },
+        text = "y",
+      },
+      {
+        range = { start = { line = 0, character = 12 }, ["end"] = { line = 0, character = 12 } },
+        text = "x",
+      },
+    },
+  })
+  local line = vim.api.nvim_buf_get_lines(bufnr, 0, 1, true)[1]
+  assert_eq(line, "      s = 'éx😀y'", "each column is moved to its character's end:")
 end)
 
 test("an editor that offers utf-8 gets bytes, any other UTF-16", function()
@@ -451,6 +745,127 @@ test("a UTF-16 editor's diagnostic columns are recoded", function()
     vim.str_utfindex(line, "utf-16", byte_col),
     "in UTF-16 units:"
   )
+end)
+
+test("a column is recoded as vim.str_utfindex and vim.str_byteindex count it", function()
+  local seed = 20261214
+  math.randomseed(seed)
+  -- ASCII, two-, three- and four-byte characters, and bytes that start no
+  -- well-formed one (a lone continuation, 0xFF, a lead byte before ASCII).
+  local pieces = { "a", "bc", "é", "€", "😀", "\128", "\255", "\195a" }
+  for _ = 1, 300 do
+    local parts = {} ---@type string[]
+    for i = 1, math.random(0, 12) do
+      parts[i] = pieces[math.random(#pieces)]
+    end
+    -- At least one wide piece: an ASCII line is left as it is, even a column
+    -- past its end.
+    parts[#parts + 1] = pieces[math.random(3, #pieces)]
+    local text = table.concat(parts)
+    local units = vim.str_utfindex(text, "utf-16", #text, false)
+    for col = 0, #text + 2 do
+      assert_eq(
+        stdio.recode_column(text, col, true),
+        vim.str_utfindex(text, "utf-16", col, false),
+        ("seed %d, %q byte %d:"):format(seed, text, col)
+      )
+    end
+    for col = 0, units + 2 do
+      assert_eq(
+        stdio.recode_column(text, col, false),
+        vim.str_byteindex(text, "utf-16", col, false),
+        ("seed %d, %q unit %d:"):format(seed, text, col)
+      )
+    end
+  end
+end)
+
+test("a long line's hints are recoded in time linear in the line", function()
+  -- Two lines of 64 KiB of calls, each call with an inlay hint: one ASCII,
+  -- one after a string outside ASCII, whose every hint's column is recoded.
+  -- Read and scanned once per hint, the ASCII line cost the UTF-16 editor
+  -- 1.1 s (16.7 s at 256 KiB).
+  local calls = ("call MPI_Barrier(comm, ierr); "):rep(2184)
+  local line = "  s = 'é😀'; " .. calls
+  local text = "subroutine s(comm)\n  integer comm, ierr\n  character(8) s\n  "
+    .. calls
+    .. "\n"
+    .. line
+    .. "\nend subroutine s\n"
+  local elapsed = {} ---@type table<string, number>
+  local hints = {} ---@type table<string, table[]>
+  for _, editor in ipairs({
+    { capabilities = UTF8_EDITOR, name = "utf-8" },
+    { capabilities = {}, name = "utf-16" },
+  }) do
+    local client = new_client()
+    request(client, "initialize", { capabilities = editor.capabilities })
+    local uri = project_document("long_line.f90")
+    open(client, uri, text)
+    local start = vim.uv.hrtime()
+    local reply = request(client, "textDocument/inlayHint", {
+      textDocument = { uri = uri },
+      range = { start = { line = 0, character = 0 }, ["end"] = { line = 6, character = 0 } },
+    })
+    elapsed[editor.name] = (vim.uv.hrtime() - start) / 1e6
+    hints[editor.name] = reply.result
+  end
+  assert_true(#hints["utf-8"] > 4000, "every call is hinted:")
+  local last = #hints["utf-8"]
+  assert_eq(
+    hints["utf-16"][last].position.character,
+    vim.str_utfindex(line, "utf-16", hints["utf-8"][last].position.character),
+    "the last hint is in UTF-16 units:"
+  )
+  assert_true(
+    elapsed["utf-16"] < elapsed["utf-8"] + 150,
+    ("recoding %d hints took %.0f ms over the utf-8 answer's %.0f ms:"):format(
+      last,
+      elapsed["utf-16"] - elapsed["utf-8"],
+      elapsed["utf-8"]
+    )
+  )
+end)
+
+test("a publish on ASCII lines goes out as the analysis' own list", function()
+  local D = require("andrew.fortran.lsp_diagnostics")
+  local client = initialized_client(nil)
+  local uri = project_document("ascii_mod.f90")
+  open(client, uri, "module ascii_mod\n  integer :: mpi_tally\nend module ascii_mod\n")
+  local published = publishes(client, uri, 1)[1].params.diagnostics
+  assert_eq(#published, 1, "the reserved name is reported:")
+  assert_true(D.source_lines(published) ~= nil, "with no copy made, nothing in it being recoded:")
+end)
+
+test("a publish is recoded against the text of its version", function()
+  -- The save's analysis reads version 1; a change in the same read makes the
+  -- line ASCII before the publish goes out.
+  local wide = "      s = 'é😀é😀'; call MPI_Barrier(comm)"
+  local plain = "      s = 'abcdef'; call MPI_Barrier(comm)"
+  local function text_with(line)
+    return "      subroutine s(comm)\n      include 'mpif.h'\n      integer comm\n      character*8 s\n"
+      .. line
+      .. "\n      end\n"
+  end
+  local client = initialized_client(nil)
+  local uri = project_document("versioned_wide.f")
+  open(client, uri, text_with(wide))
+  local opened = publishes(client, uri, 1)[1].params
+  local function barrier(params)
+    return vim.tbl_filter(function(d)
+      return d.range.start.line == 4
+    end, params.diagnostics)[1]
+  end
+  local expected = vim.str_utfindex(wide, "utf-16", assert(wide:find("MPI_Barrier", 1, true)) - 1)
+  assert_true(barrier(opened) ~= nil, "the short call is reported:")
+  notify(client, "textDocument/didSave", { textDocument = { uri = uri } })
+  notify(client, "textDocument/didChange", {
+    textDocument = { uri = uri, version = 2 },
+    contentChanges = { { text = text_with(plain) } },
+  })
+  local saved = publishes(client, uri, 2)[2].params
+  assert_eq(saved.version, 1, "the save's publish is of version 1:")
+  assert_eq(barrier(saved).range.start.character, expected, "in version 1's UTF-16 columns:")
 end)
 
 test("exit follows the protocol's exit code", function()

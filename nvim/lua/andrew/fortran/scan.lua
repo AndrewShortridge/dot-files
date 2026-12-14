@@ -25,6 +25,8 @@
 --     never changes byte offsets. Names are always extracted from the raw
 --     line by index, so the picker shows real source casing.
 
+local slice = require("andrew.fortran.slice")
+
 local M = {}
 
 -- ---------------------------------------------------------------------------
@@ -37,39 +39,68 @@ local function is_word_byte(c)
   return c ~= "" and c:match("[%w_]") ~= nil
 end
 
---- Blank out comments and string literals, lowercase the rest.
---- The result has EXACTLY the same byte length as `line`.
+--- Bytes that comment out a whole fixed-form line from column 1: c C * !
+--- (also the first byte of a fixed-form OpenMP sentinel, `C$OMP`).
+M.FIXED_COMMENT = { [99] = true, [67] = true, [42] = true, [33] = true }
+
+--- Fixed-form statement field ends at column 72; columns 73-80 are the
+--- sequence field, which gfortran ignores without -ffixed-line-length-N.
+M.FIXED_WIDTH = 72
+
+--- gfortran's fixed-form layout of `line`: the byte in column 6 when it marks
+--- a continuation (nil on an initial line), and the last byte of column 72.
+---
+--- Any byte but a blank or `0` in column 6 is the mark -- `!`, a quote and a
+--- letter included -- provided columns 1-5 are blank (a label there makes
+--- gfortran report "Bad continuation line"). A tab in the first six columns
+--- ends the label field (DEC tab format): the byte after it sits in column 7,
+--- or in column 6 when it is a digit 1-9, which marks a continuation. Every
+--- other tab is one column. Measured with gfortran 15.2 -ffixed-form
+--- -Wline-truncation: `\tprint` cuts at byte 67, `\t1'...` at 68, `  \t1` at
+--- 70, `100\tprint` at 70, `\t\tprint` at 67, `      \tprint` at 72.
 ---@param line string
----@param fixed boolean|nil true for fixed-form source (column-1 comment markers)
----@return string
-function M.mask(line, fixed)
-  local n = #line
-  if n == 0 then
-    return line
+---@return integer|nil mark
+---@return integer cut
+function M.fixed_columns(line)
+  local t = line:find("\t", 1, true)
+  if t and t <= 6 then
+    local mark = t <= 5 and line:find("^ *\t[1-9]") and t + 1 or nil
+    -- Byte t + 1 sits in column 6 (a mark) or 7.
+    return mark, M.FIXED_WIDTH + t + 1 - (mark and 6 or 7)
   end
+  return line:find("^     [^ 0]") and 6 or nil, M.FIXED_WIDTH
+end
 
-  -- Fixed-form: c/C/*/! in column 1 comments out the whole line.
-  if fixed then
-    local first = line:sub(1, 1)
-    if first == "c" or first == "C" or first == "*" or first == "!" then
-      return string.rep(" ", n)
-    end
-  end
+--- Is `line` no Fortran at all: a fixed-form column-1 comment, or a
+--- preprocessor directive? gfortran's cpp runs in traditional mode, which
+--- takes a `#` in column 1 only: `   #define X 7` passes through `gfortran
+--- -cpp -E` as text, in both forms (and in fixed form a `#` in column 6 is a
+--- continuation mark).
+---@param line string
+---@param fixed boolean|nil
+---@return boolean
+function M.no_fortran(line, fixed)
+  local b = line:byte(1)
+  return b == 35 or (fixed == true and M.FIXED_COMMENT[b] == true)
+end
 
-  -- Preprocessor directives are not Fortran statements.
-  if line:match("^%s*#") then
-    return string.rep(" ", n)
-  end
-
-  local out = {}
-  local quote = nil
-  local i = 1
+--- Mask bytes from..n of `line` into `out`, starting inside a literal
+--- delimited by `quote` when that is non-nil. Returns the delimiter open at
+--- byte n.
+---@param out string[]
+---@param line string
+---@param from integer
+---@param n integer
+---@param quote string|nil
+---@return string|nil
+local function mask_into(out, line, from, n, quote)
+  local i = from
   while i <= n do
     local ch = line:sub(i, i)
     if quote then
       out[i] = " "
       if ch == quote then
-        if line:sub(i + 1, i + 1) == quote then
+        if i < n and line:sub(i + 1, i + 1) == quote then
           -- Doubled delimiter is an escaped quote, still inside the literal.
           out[i + 1] = " "
           i = i + 1
@@ -84,14 +115,155 @@ function M.mask(line, fixed)
       for j = i, n do
         out[j] = " "
       end
-      break
+      return nil
     else
       out[i] = ch:lower()
     end
     i = i + 1
   end
+  return quote
+end
 
-  return table.concat(out)
+--- scan.mask, resuming inside a string literal continued from the line above.
+---
+--- `quote` is the delimiter of a literal still open at the start of `line`
+--- (nil: none); the second result is the delimiter still open at its end.
+--- Whether that literal really continues onto the next line is the caller's
+--- question: it depends on the source form and on `&`. `from` is the byte the
+--- literal resumes at (after a free-form `&`); the bytes before it are
+--- blanked. A fixed-form continuation line is masked from column 7 whatever
+--- `from` says: its label field and mark are no code.
+---@param line string
+---@param fixed boolean|nil true for fixed-form source (column-1 comment markers)
+---@param quote string|nil
+---@param from integer|nil 1 when nil
+---@return string masked same byte length as `line`
+---@return string|nil open
+function M.mask_from(line, fixed, quote, from)
+  local n = #line
+  if n == 0 then
+    return line, quote
+  end
+  -- A comment or preprocessor line is no statement, and does not end a
+  -- literal continued across it. A resumed literal is past that test: the
+  -- caller read the raw line as a continuation, and a `#` or `!` inside the
+  -- literal is text.
+  if not quote and M.no_fortran(line, fixed) then
+    return (" "):rep(n), nil
+  end
+
+  from = from or 1
+  local cut = n
+  if fixed then
+    local mark, width = M.fixed_columns(line)
+    from, cut = mark and mark + 1 or from, math.min(n, width)
+  end
+  local out = {}
+  for j = 1, from - 1 do
+    out[j] = " "
+  end
+  for j = cut + 1, n do
+    out[j] = " "
+  end
+  local open = mask_into(out, line, from, cut, quote)
+  return table.concat(out), open
+end
+
+--- Blank out comments and string literals, lowercase the rest.
+--- The result has EXACTLY the same byte length as `line`.
+---@param line string
+---@param fixed boolean|nil true for fixed-form source (column-1 comment markers)
+---@return string
+function M.mask(line, fixed)
+  return (M.mask_from(line, fixed, nil))
+end
+
+--- Is the non-blank line `raw` a comment or preprocessor line, which a
+--- continued literal passes over? `first` is its first non-blank byte: a `!`
+--- there opens a comment line, unless it is a fixed-form column-6 mark.
+---@param raw string
+---@param fixed boolean
+---@param first integer
+---@return boolean
+local function passes_over(raw, fixed, first)
+  if M.no_fortran(raw, fixed) then
+    return true
+  end
+  return raw:byte(first) == 33 and not (fixed and M.fixed_columns(raw) == first)
+end
+
+--- Where a literal continued from the line above resumes on `raw`.
+---
+--- 0 for a line a continuation passes over untouched (blank, comment,
+--- preprocessor); the 1-based byte the literal resumes at on a continuation
+--- line; nil for a fixed-form line that is no continuation, which ends it.
+--- Free form resumes after a leading `&`, or at column 1 without one (what
+--- gfortran does, with a warning). Fixed form resumes after the column-6 mark
+--- (M.fixed_columns: byte 3 in tab format, `\t` then a non-zero digit).
+---@param raw string
+---@param fixed boolean
+---@return integer|nil
+function M.resume_column(raw, fixed)
+  local first = raw:find("%S")
+  if not first or passes_over(raw, fixed, first) then
+    return 0
+  end
+  if not fixed then
+    return raw:byte(first) == 38 and first + 1 or 1
+  end
+  local mark = M.fixed_columns(raw)
+  return mark and mark + 1
+end
+
+--- The delimiter of a literal open at the end of `raw` that continues onto
+--- the next line. Fixed form: any literal open at column 72 (the next line
+--- decides, by being a continuation line or not). Free form: only one whose
+--- line ends in `&`; without it the literal is just unterminated.
+---@param raw string
+---@param fixed boolean
+---@param open string|nil
+---@return string|nil
+function M.continued_literal(raw, fixed, open)
+  if open and (fixed or raw:find("&%s*$")) then
+    return open
+  end
+  return nil
+end
+
+--- M.mask of `line` when the line above may have left a literal open:
+--- `quote` is its delimiter (nil: none), as the previous call returned. The
+--- second result is the literal `line` continues onto the next line.
+---
+--- A comment or blank line between continuation lines passes the literal
+--- through; a fixed-form line that is no continuation ends it. In free form
+--- the `&` that continues a literal stays in the masked text: it is the
+--- continuation mark, not a character of the literal, and the statement
+--- walks (scan_declarations' carry, the inlay hints' argument walk) read it
+--- to know the statement goes on. andrew.fortran.highlight masks with the
+--- same rules (its fast paths aside).
+---@param line string
+---@param fixed boolean|nil
+---@param quote string|nil
+---@return string masked same byte length as `line`
+---@return string|nil quote
+function M.mask_carried(line, fixed, quote)
+  local from = 1 ---@type integer|nil
+  if quote then
+    from = M.resume_column(line, fixed == true)
+    if from == 0 then
+      return (" "):rep(#line), quote
+    end
+  end
+  if not from then
+    quote, from = nil, 1
+  end
+  local masked, open = M.mask_from(line, fixed, quote, from)
+  open = M.continued_literal(line, fixed == true, open)
+  if open and not fixed then
+    local amp = line:match("()&%s*$")
+    masked = masked:sub(1, amp - 1) .. "&" .. masked:sub(amp + 1)
+  end
+  return masked, open
 end
 
 -- ---------------------------------------------------------------------------
@@ -107,7 +279,9 @@ end
 local function find_word(masked, kw, init)
   local s, e = masked:find(kw, init or 1, true)
   while s do
-    if not is_word_byte(masked:sub(s - 1, s - 1)) and not is_word_byte(masked:sub(e + 1, e + 1)) then
+    if
+      not is_word_byte(masked:sub(s - 1, s - 1)) and not is_word_byte(masked:sub(e + 1, e + 1))
+    then
       return s, e
     end
     s, e = masked:find(kw, s + 1, true)
@@ -265,8 +439,14 @@ end
 -- following `precision`/`complex`, and `type`/`class` need an immediate `(`;
 -- both are checked in consume_type_spec.
 local DECL_TYPE_KEYWORDS = {
-  integer = true, real = true, complex = true, logical = true,
-  character = true, double = true, type = true, class = true,
+  integer = true,
+  real = true,
+  complex = true,
+  logical = true,
+  character = true,
+  double = true,
+  type = true,
+  class = true,
 }
 
 --- Column at which the statement proper begins, past indentation and any
@@ -358,6 +538,25 @@ local function walk_entities(masked, raw, lnum, from, out, kind, st, stop_slash)
   return n + 1, "end"
 end
 
+--- Emit the `/name/` block name at `pos`, if there is one, and return the
+--- column its entity list starts at; nil for a slash that opens no block name
+--- (`COMMON /blk` while it is typed), which ends the statement: the entity
+--- walk would stop on that same slash again, forever.
+---@return integer|nil
+local function common_block(masked, raw, lnum, pos, out)
+  local col, name, after = masked:match("^%s*/%s*()([%a_][%w_]*)%s*/()", pos)
+  if col then
+    emit(out, raw, name, col, "common", lnum)
+    return after
+  end
+  -- Blank common: `COMMON // x` or `COMMON x`.
+  local blank = masked:match("^%s*//()", pos)
+  if blank then
+    return blank
+  end
+  return not masked:match("^%s*/", pos) and pos or nil
+end
+
 --- Scan a COMMON statement from `pos`, which is either just past the `common`
 --- keyword or, when resuming, the start of a continuation line.
 ---
@@ -367,17 +566,12 @@ end
 local function common_from(masked, raw, lnum, pos, out, state, resuming)
   while true do
     if not resuming then
-      local col, name = masked:match("^%s*/()([%a_][%w_]*)/", pos)
-      if col then
-        emit(out, raw, name, col, "common", lnum)
-        pos = col + #name + 1
-      else
-        -- Blank common: `COMMON // x` or `COMMON x`.
-        local blank = masked:match("^%s*//()", pos)
-        if blank then
-          pos = blank
-        end
+      local from = common_block(masked, raw, lnum, pos, out)
+      if not from then
+        state.active = false
+        return
       end
+      pos = from
       state.st = { depth = 0, expect = true }
     end
     resuming = false
@@ -592,6 +786,28 @@ local function scan_paren_names(masked, raw, lnum, out)
   end
 end
 
+--- An identifier as colouring, hover and documentHighlight see it. `$` counts
+--- as a name byte, as under gfortran's -fdollar-ok: `mpi_init$` is then
+--- another name, and without the flag it is a syntax error -- in neither case
+--- is it MPI_Init. A `$` cannot start a name, so `$mpi_init` is no MPI name
+--- either: it is one token that names nothing.
+M.WORD = "[%a_$][%w_$]*"
+
+--- Is the name at `ws` of `masked` a component (`a%mpi_init`, `a % x`)? A
+--- component is the user's own name, whatever it spells.
+---@param masked string
+---@param ws integer 1-based start of the name
+---@return boolean
+function M.is_component(masked, ws)
+  local i = ws - 1
+  local b = masked:byte(i)
+  while b == 32 or b == 9 do
+    i = i - 1
+    b = masked:byte(i)
+  end
+  return b == 37
+end
+
 --- Every identifier token on a masked line, in source order.
 ---
 --- One pass, so a caller can test a hundred keywords per line with a hash
@@ -599,19 +815,20 @@ end
 ---
 --- A token preceded by a word byte is skipped: that is the exponent in a
 --- literal like `1.0e5`, where `e5` matches the identifier pattern but is not
---- an identifier.
+--- an identifier. Tokens are M.WORD, so `mpi_init$` is one name, not
+--- `mpi_init`.
 ---@param masked string
 ---@return { lname: string, col: integer }[]
 function M.identifiers(masked)
   local out = {}
   local init = 1
   while true do
-    local s, e, word = masked:find("([%a_][%w_]*)", init)
+    local s, e = masked:find(M.WORD, init)
     if not s then
       break
     end
     if not is_word_byte(masked:sub(s - 1, s - 1)) then
-      out[#out + 1] = { lname = word, col = s }
+      out[#out + 1] = { lname = masked:sub(s, e), col = s }
     end
     init = e + 1
   end
@@ -644,9 +861,38 @@ M._scan_known_names = scan_known_names
 -- construct (`if`, `do`, `select`, `block`) is deliberately absent: `end if`
 -- must not close a subroutine.
 local UNIT_END_KEYWORDS = {
-  program = true, module = true, submodule = true, subroutine = true,
-  ["function"] = true, type = true, interface = true,
+  program = true,
+  module = true,
+  submodule = true,
+  subroutine = true,
+  ["function"] = true,
+  type = true,
+  interface = true,
 }
+
+--- Does `masked` close a program unit: a bare `end`, or `end` and a unit
+--- keyword (`end subroutine`, `endfunction`)?
+---@param masked string
+---@return boolean
+local function closes_unit(masked)
+  if not masked:find("end", 1, true) then
+    return false
+  end
+  local endkw = masked:match("^%s*end%s*([%a_]*)")
+  return endkw ~= nil and (endkw == "" or UNIT_END_KEYWORDS[endkw] == true)
+end
+
+--- 1 when `masked` opens an unnamed or abstract `interface` block, else 0: a
+--- unit that no definition record marks, but `end interface` will close one.
+---@param masked string
+---@return integer
+local function unnamed_interface(masked)
+  if not masked:find("interface", 1, true) then
+    return 0
+  end
+  local found = masked:match("^%s*interface%s*$") or masked:match("^%s*abstract%s+interface%s*$")
+  return found and 1 or 0
+end
 
 --- Nesting depth of each line, counted in open program units.
 ---
@@ -658,10 +904,17 @@ local UNIT_END_KEYWORDS = {
 --- `endfunction` and friends close one too. `end if` / `end do` / `end select`
 --- close a construct and are ignored, which is the whole reason this is a
 --- keyword test and not a bracket count.
+---
+--- `pause`, when given, is called once per line: a caller running this in
+--- slices yields to the event loop there (lsp_diagnostics).
+---
+--- The line tests match a pattern only on a line holding their keyword (a
+--- plain find): 79 ms over 102k lines of pbeq.F90 matched on every line.
 ---@param masked_lines string[]
 ---@param defs table[] definitions, used to know which lines OPEN a unit
+---@param pause fun()|nil
 ---@return integer[] depth per line number
-function M.nesting_depths(masked_lines, defs)
+function M.nesting_depths(masked_lines, defs, pause)
   local opens = {}
   for _, d in ipairs(defs or {}) do
     if UNIT_END_KEYWORDS[d.kind] then
@@ -671,19 +924,15 @@ function M.nesting_depths(masked_lines, defs)
 
   local depths, depth = {}, 0
   for lnum, masked in ipairs(masked_lines) do
-    local endkw = masked:match("^%s*end%s*([%a_]*)")
-    if endkw and (endkw == "" or UNIT_END_KEYWORDS[endkw]) then
-      depth = math.max(0, depth - 1)
+    if pause then
+      pause()
     end
-
-    depths[lnum] = depth
-
-    if not endkw or (endkw ~= "" and not UNIT_END_KEYWORDS[endkw]) then
-      -- An unnamed or abstract `interface` block opens a unit that no
-      -- definition record marks, but `end interface` will close one.
-      local unnamed_interface = masked:match("^%s*interface%s*$")
-        or masked:match("^%s*abstract%s+interface%s*$")
-      depth = depth + (opens[lnum] or 0) + (unnamed_interface and 1 or 0)
+    if closes_unit(masked) then
+      depth = math.max(0, depth - 1)
+      depths[lnum] = depth
+    else
+      depths[lnum] = depth
+      depth = depth + (opens[lnum] or 0) + unnamed_interface(masked)
     end
   end
   return depths
@@ -693,54 +942,86 @@ end
 -- Whole-file scanning
 -- ---------------------------------------------------------------------------
 
---- Scan a list of source lines.
+---@class FortranScanRecords
+---@field defs table[]
+---@field calls table[]
+---@field refs table[]
+---@field decls table[]
+
+---@class FortranScan: FortranScanRecords
+---@field masked string[]
+
+--- What one line hands the next: a `call &` whose callee is on the next line,
+--- scan_declarations' state, which carries a COMMON block or entity list
+--- broken by `&` so it is scanned as the one statement it is, and the string
+--- literal continued onto the next line (M.mask_carried).
+---@class FortranScanCarry
+---@field pending boolean
+---@field decl table
+---@field quote string|nil
+
+---@return FortranScanCarry
+local function new_carry()
+  return { pending = false, decl = { active = false }, quote = nil }
+end
+
+---@return FortranScanRecords
+local function new_records()
+  return { defs = {}, calls = {}, refs = {}, decls = {} }
+end
+
+--- Scan line `lnum` into `out`, advancing `carry` past it. The one per-line
+--- step of both scan_lines and a document's incremental rescan.
 ---
 --- Continuation handling: a line whose statement part ends with `call &` puts
 --- the callee on the following line. That is the only continuation shape that
 --- can hide a call site from a line-oriented scan (`call Foo(a, &` keeps the
 --- name on the first line), so it is the only one special-cased.
----@param lines string[]
----@param opts { fixed?: boolean }|nil
----@return { defs: table[], calls: table[], refs: table[], decls: table[], masked: string[] }
-function M.scan_lines(lines, opts)
-  opts = opts or {}
-  local fixed = opts.fixed
-  local defs, calls, refs, decls, masked_lines = {}, {}, {}, {}, {}
-  local pending_call = false
-  -- Carried across lines so a COMMON block or entity list broken by `&` is
-  -- scanned as the one statement it is.
-  local decl_state = { active = false }
-
-  for lnum, line in ipairs(lines) do
-    local masked = M.mask(line, fixed)
-    masked_lines[lnum] = masked
-
-    if pending_call then
-      -- Continuation line; an optional leading `&` precedes the callee.
-      local from = 1
-      local amp = masked:match("^%s*()&")
-      if amp then
-        from = amp + 1
-      end
-      local name, col = ident_at(masked, from)
-      if name then
-        emit(calls, line, name, col --[[@as integer]], "call", lnum)
-      end
-      pending_call = false
-    end
-
-    scan_definitions(masked, line, lnum, defs)
-    scan_call_statements(masked, line, lnum, calls)
-    scan_paren_names(masked, line, lnum, refs)
-    scan_declarations(masked, line, lnum, decls, decl_state)
-
-    -- `call` with nothing after it but a continuation marker.
-    if masked:match("%f[%w_]call%s*&%s*$") or masked:match("^%s*call%s*&%s*$") then
-      pending_call = true
+---@param out FortranScanRecords
+---@param line string
+---@param lnum integer
+---@param fixed boolean|nil
+---@param carry FortranScanCarry
+---@return string masked
+local function scan_line(out, line, lnum, fixed, carry)
+  local masked, quote = M.mask_carried(line, fixed, carry.quote)
+  carry.quote = quote
+  if carry.pending then
+    -- Continuation line; an optional leading `&` precedes the callee.
+    local amp = masked:match("^%s*()&")
+    local name, col = ident_at(masked, amp and amp + 1 or 1)
+    if name then
+      emit(out.calls, line, name, col --[[@as integer]], "call", lnum)
     end
   end
+  scan_definitions(masked, line, lnum, out.defs)
+  scan_call_statements(masked, line, lnum, out.calls)
+  scan_paren_names(masked, line, lnum, out.refs)
+  scan_declarations(masked, line, lnum, out.decls, carry.decl)
+  -- `call` with nothing after it but a continuation marker.
+  carry.pending = masked:match("%f[%w_]call%s*&%s*$") ~= nil
+    or masked:match("^%s*call%s*&%s*$") ~= nil
+  return masked
+end
 
-  return { defs = defs, calls = calls, refs = refs, decls = decls, masked = masked_lines }
+--- Scan a list of source lines. `opts.pause`, when given, is called once per
+--- line (see M.nesting_depths).
+---@param lines string[]
+---@param opts { fixed?: boolean, pause?: fun() }|nil
+---@return FortranScan
+function M.scan_lines(lines, opts)
+  opts = opts or {}
+  local fixed, pause = opts.fixed, opts.pause
+  local out = new_records() ---@cast out FortranScan
+  local masked, carry = {}, new_carry()
+  for lnum, line in ipairs(lines) do
+    if pause then
+      pause()
+    end
+    masked[lnum] = scan_line(out, line, lnum, fixed, carry)
+  end
+  out.masked = masked
+  return out
 end
 
 --- Every use of a declared name across already-masked lines.
@@ -786,14 +1067,456 @@ function M.is_fixed(bufnr)
   return M.FIXED_EXTENSIONS[(name:lower():match("%.(%w+)$") or "")] == true
 end
 
---- Convenience wrapper for a buffer (sees unsaved changes).
----@param bufnr integer|nil
----@return { defs: table[], calls: table[], refs: table[], decls: table[], masked: string[] }
-function M.scan_buffer(bufnr)
-  bufnr = (bufnr == nil or bufnr == 0) and vim.api.nvim_get_current_buf() or bufnr
-  ---@cast bufnr integer
-  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  return M.scan_lines(lines, { fixed = M.is_fixed(bufnr) })
+-- ---------------------------------------------------------------------------
+-- Document scans: a buffer's scan, kept current edit by edit
+-- ---------------------------------------------------------------------------
+-- Hover, highlight and inlay hints each rescanned the whole buffer after an
+-- edit: ~7 us a line, 0.7 s on a 100k-line file, paid by the first request
+-- after typing. A line's records depend only on its text and the carry it
+-- enters with, so a document keeps each line's records, masked text and
+-- leaving carry, rescans the lines nvim_buf_attach reports changed, and goes
+-- on past them only while the carry leaving a line differs from the one the
+-- next line was scanned with. The result equals scan_lines over the buffer
+-- (tests/fortran_scan_document_spec.lua checks it after random edits).
+
+--- The records of a line that has none, shared: most lines declare, define
+--- and call nothing, and storing them costs no allocation. Never written.
+local EMPTY_LINE = new_records()
+
+--- Lines read from the buffer per call while rescanning.
+local READ_BLOCK = 128
+
+--- The carry fields a stored snapshot holds; equal snapshots scan the next
+--- line identically.
+local CARRY_FIELDS =
+  { "pending", "quote", "active", "mode", "kind", "depth", "expect", "until_close" }
+
+--- `carry` as a value stored per line: false when it carries nothing, which
+--- is nearly every line. A declaration list's `kind` is kept only in list
+--- mode, the one that reads it.
+---@param carry FortranScanCarry
+---@return table|false
+local function snapshot(carry)
+  local decl = carry.decl
+  if not decl.active then
+    return (carry.pending or carry.quote) and { pending = carry.pending, quote = carry.quote }
+      or false
+  end
+  local st = decl.st
+  return {
+    pending = carry.pending,
+    quote = carry.quote,
+    active = true,
+    mode = decl.mode,
+    kind = decl.mode == "list" and decl.kind or nil,
+    depth = st.depth,
+    expect = st.expect,
+    until_close = st.until_close,
+  }
+end
+
+--- A live carry from a stored snapshot. scan_declarations reads nothing of an
+--- inactive state, so the fields a snapshot drops are never missed.
+---@param snap table|false|nil
+---@return FortranScanCarry
+local function restore(snap)
+  if not snap then
+    return new_carry()
+  end
+  local decl = { active = snap.active == true }
+  if snap.active then
+    decl.mode, decl.kind = snap.mode, snap.kind
+    decl.st = { depth = snap.depth, expect = snap.expect, until_close = snap.until_close }
+  end
+  return { pending = snap.pending == true, decl = decl, quote = snap.quote }
+end
+
+---@param a table|false
+---@param b table|false
+---@return boolean
+local function same_carry(a, b)
+  if not (a and b) then
+    return a == b
+  end
+  for _, k in ipairs(CARRY_FIELDS) do
+    if a[k] ~= b[k] then
+      return false
+    end
+  end
+  return true
+end
+
+--- Count the names of `list` into `names`, by `step` (+1 or -1); a name whose
+--- count reaches 0 is removed, so `names[x]` is truthy exactly when present.
+---@param names table<string, integer>
+---@param list table[]
+---@param step integer
+local function count_list(names, list, step)
+  for _, rec in ipairs(list) do
+    local n = (names[rec.lname] or 0) + step
+    names[rec.lname] = n > 0 and n or nil
+  end
+end
+
+---@param names table<string, integer>
+---@param recs FortranScanRecords
+---@param step integer
+local function count_names(names, recs, step)
+  count_list(names, recs.defs, step)
+  count_list(names, recs.decls, step)
+end
+
+--- Move `arr[from..n]` by `delta` slots, dropping the slots a shrink frees.
+---@param arr table
+---@param from integer
+---@param n integer
+---@param delta integer
+local function shift(arr, from, n, delta)
+  table.move(arr, from, n, from + delta)
+  for l = n + delta + 1, n do
+    arr[l] = nil
+  end
+end
+
+--- The dirty ranges after an edit that replaced old lines first+1..last_old,
+--- moving the lines below by `delta`, with the new dirty range `span`. Ranges
+--- that overlap or touch `span` merge into it, so each remaining range starts
+--- below a clean line.
+---@param ranges integer[][] sorted, disjoint { first, last } pairs
+---@param first integer
+---@param last_old integer
+---@param delta integer
+---@param span integer[]
+---@return integer[][]
+local function merge_dirty(ranges, first, last_old, delta, span)
+  local out, after = {}, {}
+  for _, r in ipairs(ranges) do
+    if r[2] < first then
+      out[#out + 1] = r
+    elseif r[1] > last_old + 1 then
+      after[#after + 1] = { r[1] + delta, r[2] + delta }
+    else
+      span[1] = math.min(span[1], r[1])
+      span[2] = math.max(span[2], r[2] > last_old and r[2] + delta or span[2])
+    end
+  end
+  out[#out + 1] = span
+  return vim.list_extend(out, after)
+end
+
+--- Line `l` of `bufnr`, read a block at a time.
+---@param bufnr integer
+---@return fun(l: integer): string
+local function block_reader(bufnr)
+  local from, block = 0, {} ---@type integer, string[]
+  return function(l)
+    local text = block[l - from]
+    if text == nil then
+      from = l - 1
+      block = vim.api.nvim_buf_get_lines(bufnr, from, from + READ_BLOCK, false)
+      text = block[1]
+    end
+    return text
+  end
+end
+
+--- Append `list`'s records to `out`, stamped with line `l`: a record's line
+--- moves when an edit above it adds or removes lines.
+---@param out table[]
+---@param list table[]
+---@param l integer
+local function append_stamped(out, list, l)
+  for _, rec in ipairs(list) do
+    rec.lnum = l
+    out[#out + 1] = rec
+  end
+end
+
+---@class FortranScanDocument
+---@field bufnr integer
+---@field fixed boolean
+---@field n integer line count
+---@field masked string[] masked text per line
+---@field lines FortranScanRecords[] records per line; `lnum` is stamped on read
+---@field carry (table|false)[] snapshot of the carry leaving each line
+---@field names table<string, integer> defined and declared lowercase names, counted
+---@field edits integer[] on_lines edits not yet applied: first, last_old, last_new triples
+---@field stale boolean every line must be rescanned (first use, reload)
+---@field spare FortranScanRecords empty records the next scanned line fills
+---@field cancel? fun() stops the sliced build under way (M.document_start)
+---@field finish? fun() completes the sliced build under way now
+local Document = {}
+Document.__index = Document
+
+--- Scan line `l`, of text `text`, entering with `carry`; replaces its records.
+---@param l integer
+---@param text string
+---@param carry FortranScanCarry
+function Document:scan_into(l, text, carry)
+  local out = self.spare
+  self.masked[l] = scan_line(out, text, l, self.fixed, carry)
+  count_names(self.names, self.lines[l], -1)
+  if out.defs[1] or out.calls[1] or out.refs[1] or out.decls[1] then
+    self.lines[l] = out
+    self.spare = new_records()
+    count_names(self.names, out, 1)
+  else
+    self.lines[l] = EMPTY_LINE
+  end
+end
+
+--- Scan every line afresh, from the text the buffer has now, calling `pause`
+--- once per line. Edits made while a sliced build pauses queue as usual and
+--- apply against this text on the next sync.
+---@param pause fun()
+function Document:rebuild(pause)
+  local text = vim.api.nvim_buf_get_lines(self.bufnr, 0, -1, false)
+  self.fixed = M.is_fixed(self.bufnr)
+  self.n, self.masked, self.lines, self.carry, self.names = #text, {}, {}, {}, {}
+  self.edits, self.stale = {}, false
+  local carry = new_carry()
+  for l, line in ipairs(text) do
+    pause()
+    self.lines[l] = EMPTY_LINE
+    self:scan_into(l, line, carry)
+    self.carry[l] = snapshot(carry)
+  end
+end
+
+--- Apply one on_lines edit -- old lines first+1..last_old became new lines
+--- first+1..last_new -- leaving the new lines empty and dirty.
+---
+--- The last line of a dirty range holds, as its carry, the one the line after
+--- the range was last scanned with: the rescan stops there when the range
+--- leaves the same. For a deletion, the line after it is the dirty range.
+---@param ranges integer[][]
+---@param first integer
+---@param last_old integer
+---@param last_new integer
+---@return integer[][] ranges
+function Document:apply_edit(ranges, first, last_old, last_new)
+  if last_new == 0 and last_old == self.n then
+    -- Deleting every line leaves the buffer one empty line, which on_lines
+    -- does not report.
+    last_new = 1
+  end
+  local lines, masked, carry = self.lines, self.masked, self.carry
+  local follow = carry[last_old] or false
+  for l = first + 1, last_old do
+    count_names(self.names, lines[l], -1)
+  end
+  local delta = last_new - last_old
+  if delta ~= 0 then
+    shift(masked, last_old + 1, self.n, delta)
+    shift(lines, last_old + 1, self.n, delta)
+    shift(carry, last_old + 1, self.n, delta)
+    self.n = self.n + delta
+  end
+  for l = first + 1, last_new do
+    lines[l], masked[l], carry[l] = EMPTY_LINE, "", false
+  end
+  if last_new > first then
+    carry[last_new] = follow
+  end
+  return merge_dirty(ranges, first, last_old, delta, { first + 1, math.max(last_new, first + 1) })
+end
+
+--- Rescan the dirty ranges, each from the carry stored above it and on past
+--- its end until a line leaves the carry the next line was scanned with.
+---@param ranges integer[][] sorted, disjoint, none touching
+function Document:rescan(ranges)
+  local carry_of, read = self.carry, block_reader(self.bufnr)
+  local i = 1
+  while ranges[i] do
+    local l, e = ranges[i][1], ranges[i][2]
+    i = i + 1
+    local carry = restore(carry_of[l - 1])
+    while true do
+      local old = carry_of[l]
+      self:scan_into(l, read(l), carry)
+      local snap = snapshot(carry)
+      carry_of[l] = snap
+      if l >= self.n then
+        break
+      end
+      if l >= e then
+        local nxt = ranges[i]
+        if nxt and nxt[1] == l + 1 then
+          e, i = nxt[2], i + 1
+        elseif same_carry(snap, old) then
+          break
+        end
+      end
+      l = l + 1
+    end
+  end
+end
+
+--- Bring the document up to the buffer's text.
+function Document:sync()
+  if self.finish then
+    self.finish()
+  end
+  if self.stale or self.fixed ~= M.is_fixed(self.bufnr) then
+    return self:rebuild(slice.noop)
+  end
+  local edits = self.edits
+  if #edits == 0 then
+    return
+  end
+  self.edits = {}
+  local ranges = {}
+  for k = 1, #edits, 3 do
+    ranges = self:apply_edit(ranges, edits[k], edits[k + 1], edits[k + 2])
+  end
+  -- A deletion at the end leaves a range past the last line.
+  local last = ranges[#ranges]
+  if last[1] > self.n then
+    ranges[#ranges] = nil
+  else
+    last[2] = math.min(last[2], self.n)
+  end
+  self:rescan(ranges)
+end
+
+--- The records of lines `first`..`last` in scan_lines' shape; `masked` is
+--- every line's. Shared with the document: read it, never write it, and ask
+--- again after the buffer changes.
+---@param first integer
+---@param last integer
+---@return FortranScan
+function Document:window(first, last)
+  local out = new_records() ---@cast out FortranScan
+  for l = math.max(first, 1), math.min(last, self.n) do
+    local recs = self.lines[l]
+    if recs ~= EMPTY_LINE then
+      append_stamped(out.defs, recs.defs, l)
+      append_stamped(out.calls, recs.calls, l)
+      append_stamped(out.refs, recs.refs, l)
+      append_stamped(out.decls, recs.decls, l)
+    end
+  end
+  out.masked = self.masked
+  return out
+end
+
+--- The definitions of lines `first`..`last`, in line order, shared like
+--- window()'s: what a caller after unit structure alone needs
+--- (nesting_depths), 3 ms over 102k lines where window() takes 20.
+---@param first integer
+---@param last integer
+---@return table[]
+function Document:defs(first, last)
+  local out = {}
+  for l = math.max(first, 1), math.min(last, self.n) do
+    local defs = self.lines[l].defs
+    if defs[1] then
+      append_stamped(out, defs, l)
+    end
+  end
+  return out
+end
+
+--- The records of line `l`, shared like window()'s.
+---@param l integer
+---@return FortranScanRecords
+function Document:line(l)
+  local recs = self.lines[l] or EMPTY_LINE
+  if recs ~= EMPTY_LINE then
+    for _, list in pairs(recs) do
+      for _, rec in ipairs(list) do
+        rec.lnum = l
+      end
+    end
+  end
+  return recs
+end
+
+--- The document of each buffer asked for, while the buffer stays loaded.
+---@type table<integer, FortranScanDocument>
+local documents = {}
+
+--- Track `doc`'s buffer: queue each edit, rescan everything after a reload,
+--- forget the document when the buffer is unloaded.
+---@param doc FortranScanDocument
+---@return boolean attached
+local function attach(doc)
+  local bufnr = doc.bufnr
+  return vim.api.nvim_buf_attach(bufnr, false, {
+    on_lines = function(_, _, _, first, last_old, last_new)
+      if documents[bufnr] ~= doc then
+        return true
+      end
+      local edits = doc.edits
+      local n = #edits
+      edits[n + 1], edits[n + 2], edits[n + 3] = first, last_old, last_new
+    end,
+    on_reload = function()
+      doc.stale = true
+    end,
+    on_detach = function()
+      if doc.cancel then
+        doc.cancel()
+      end
+      if documents[bufnr] == doc then
+        documents[bufnr] = nil
+      end
+    end,
+  })
+end
+
+--- The document of `bufnr`, made (unbuilt) on first ask.
+---@param bufnr integer
+---@return FortranScanDocument
+local function document_of(bufnr)
+  local doc = documents[bufnr]
+  if not doc then
+    doc = setmetatable({ bufnr = bufnr, edits = {}, stale = true, spare = new_records() }, Document)
+    if attach(doc) then
+      documents[bufnr] = doc
+    end
+  end
+  return doc
+end
+
+--- The scan of loaded buffer `bufnr`, current with its text (unsaved edits
+--- included). Valid until the buffer next changes. Completes a build
+--- M.document_start left under way.
+---@param bufnr integer
+---@return FortranScanDocument
+function M.document(bufnr)
+  local doc = document_of(bufnr)
+  doc:sync()
+  return doc
+end
+
+--- Start building the document of loaded buffer `bufnr` in slices
+--- (andrew.fortran.slice), so the first request that needs it finds it built
+--- or finishes only the rest. Built whole, the first documentHighlight at
+--- 100k lines took 0.61-0.65 s however late it came; started on didOpen, the
+--- build is done 0.7 s later (event loop never held over 12 ms) and a
+--- request from then on takes 10-12 ms. A no-op while the document is built
+--- or building; the build stops when the buffer is unloaded.
+---@param bufnr integer
+function M.document_start(bufnr)
+  local doc = document_of(bufnr)
+  if not doc.stale or doc.finish then
+    return
+  end
+  local running = true
+  local cancel, finish = slice.run(function(pause)
+    doc:rebuild(pause)
+    return true
+  end, function(built)
+    running, doc.cancel, doc.finish = false, nil, nil
+    -- A build that raised is redone whole (and raises) on the next sync;
+    -- a reload while it paused has marked the document stale already.
+    doc.stale = doc.stale or built ~= true
+  end)
+  -- A buffer small enough to build in the first slice is done already.
+  if running then
+    doc.cancel, doc.finish = cancel, finish
+  end
 end
 
 -- ---------------------------------------------------------------------------
@@ -901,7 +1624,29 @@ function M.parse_rg_line(out_line)
   return path, tonumber(lnum), text
 end
 
+--- The records of rg's `stdout`, calling `pause` once per line.
+---@param stdout string
+---@param pause fun()
+---@return { path: string, lnum: integer, text: string }[]
+local function rg_records(stdout, pause)
+  local records, pos, n = {}, 1, #stdout
+  while pos <= n do
+    pause()
+    local nl = stdout:find("\n", pos, true) or n + 1
+    local path, lnum, text = M.parse_rg_line(stdout:sub(pos, nl - 1))
+    if path then
+      records[#records + 1] = { path = path, lnum = lnum, text = text }
+    end
+    pos = nl + 1
+  end
+  return records
+end
+
 --- Run rg and hand back parsed `{ path, lnum, text }` records.
+---
+--- The output is parsed in slices (andrew.fortran.slice) on the event loop:
+--- parsed whole in rg's exit callback, the 38,870 lines of the signature
+--- pattern over CHARMM's root held the loop 67 ms.
 ---@param root string
 ---@param pattern string
 ---@param cb fun(records: { path: string, lnum: integer, text: string }[])
@@ -913,17 +1658,10 @@ function M.rg_lines(root, pattern, cb, globs)
     return
   end
   vim.system(M.rg_cmd(root, pattern, globs), { text = true }, function(res)
-    local records = {}
-    for _, out_line in ipairs(vim.split(res.stdout or "", "\n", { plain = true })) do
-      if out_line ~= "" then
-        local path, lnum, text = M.parse_rg_line(out_line)
-        if path then
-          records[#records + 1] = { path = path, lnum = lnum, text = text }
-        end
-      end
-    end
     vim.schedule(function()
-      cb(records)
+      slice.run(function(pause)
+        return rg_records(res.stdout or "", pause)
+      end, cb)
     end)
   end)
 end
@@ -944,7 +1682,8 @@ M.CONT_CALL_PATTERN = [[(?i)\bcall[ \t]*&[ \t]*$]]
 -- Continuation lines are deliberately NOT matched: they are reached by
 -- following `&` from the statement that owns them, which is the only way to
 -- know which list they belong to.
-M.DECL_PATTERN = [[(?i)(?:^[ \t]*(?:\d+[ \t]+)?(?:common\b|dimension\b|parameter[ \t]*\(|integer\b|real\b|complex\b|logical\b|character\b|double[ \t]+(?:precision|complex)\b|type[ \t]*\(|class[ \t]*\()|\b(?:subroutine|function)\b)]]
+M.DECL_PATTERN =
+  [[(?i)(?:^[ \t]*(?:\d+[ \t]+)?(?:common\b|dimension\b|parameter[ \t]*\(|integer\b|real\b|complex\b|logical\b|character\b|double[ \t]+(?:precision|complex)\b|type[ \t]*\(|class[ \t]*\()|\b(?:subroutine|function)\b)]]
 
 --- Escape a Fortran identifier for use inside a Rust regex alternation.
 --- Identifiers are `[A-Za-z_][A-Za-z0-9_]*`, none of which is a regex

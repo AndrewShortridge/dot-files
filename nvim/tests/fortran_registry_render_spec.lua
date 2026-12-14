@@ -17,21 +17,24 @@
 -- `parsed-mpi-omp.json`, or to the renderer, shows up here as a diff of the
 -- float's own text.
 --
--- Two deliberate deviations from the design document, pinned as SHIPPED:
+-- Three deliberate deviations from the design document, pinned as SHIPPED:
+--   * the `(kind)` label is its own line above the fence (the design puts it
+--     inside, where the fortran highlighter reads it as code);
 --   * the trailer is one paragraph joined with ` · ` (design A1 puts
 --     `**Binding**` on its own line); and
 --   * each block is separated by a blank line, including `**Valid on**` and
 --     `**Example**` (design A2 shows them adjacent).
--- A4 -- the `allocatable` keyword -- is byte-exact with the design and is the
--- one fixture here that must never be "re-pinned" to match new output.
+-- A4 -- the `allocatable` keyword -- is byte-exact with the design but for
+-- the label line, and is the one fixture here that must never be "re-pinned"
+-- to match new output.
 --
 -- Discriminating power (each verified by reintroducing the bug):
 --   * "A1: hover on MPI_Comm_rank" fails if the generators stop normalising the
 --     one-space hanging indent `parsed-mpi-omp.json` reflows prose with -- the
 --     defect this spec was written for: 276 lines of MPI description and 30 of
 --     `**Returns**` used to open with a stray column that nvim's float renders
---     literally. It also fails if `interface[]` order drifts, if the `(word) `
---     prefix or the `---` rule is dropped, or if a `params` entry is lost.
+--     literally. It also fails if `interface[]` order drifts, if the `(word)`
+--     line or the `---` rule is dropped, or if a `params` entry is lost.
 --   * "A2: hover on the PRIVATE clause" fails if `registry.directive` stops
 --     answering clauses, or if `valid_on`/`example` stop reaching the float.
 --   * "A3: hover on omp_get_wtime" fails if `format_signature` starts breaking
@@ -54,7 +57,8 @@
 -- Run with: nvim --headless -u NONE -l tests/fortran_registry_render_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
 local test, assert_eq, assert_true = _H.test, _H.assert_eq, _H.assert_true
 
 package.path = vim.fn.stdpath("config") .. "/lua/?.lua;" .. package.path
@@ -95,8 +99,14 @@ local function assert_same_text(got, want, label)
   local wl = vim.split(want, "\n", { plain = true })
   for i = 1, math.max(#gl, #wl) do
     if gl[i] ~= wl[i] then
-      error(("%s differs at line %d\n  want: %s\n  got : %s")
-        :format(label, i, vim.inspect(wl[i]), vim.inspect(gl[i])))
+      error(
+        ("%s differs at line %d\n  want: %s\n  got : %s"):format(
+          label,
+          i,
+          vim.inspect(wl[i]),
+          vim.inspect(gl[i])
+        )
+      )
     end
   end
   error(label .. " differs in trailing newline only")
@@ -112,8 +122,9 @@ local function fixture(s)
 end
 
 local FX_A1 = [==[
+(subroutine)
 ```fortran
-(subroutine) MPI_Comm_rank(
+MPI_Comm_rank(
     comm,
     rank,
     ierror
@@ -154,8 +165,9 @@ sub-communicator.
 **Binding** `mpi` (`include 'mpif.h'`); mpi_f08 spells comm as type(MPI_Comm); ierror is OPTIONAL · **Standard** MPI-1.0 · **See also** `MPI_Comm_size`, `MPI_COMM_WORLD`]==]
 
 local FX_A2 = [==[
+(clause)
 ```fortran
-(clause) PRIVATE(list)
+PRIVATE(list)
 ```
 ---
 Give each thread its own uninitialized copy of each variable.
@@ -187,8 +199,9 @@ variable cannot be privatised this way — use `THREADPRIVATE`.
 **Standard** OpenMP 5.2 §5.4.3 · **See also** `FIRSTPRIVATE`, `LASTPRIVATE`, `SHARED`]==]
 
 local FX_A3 = [==[
+(function)
 ```fortran
-(function) omp_get_wtime()
+omp_get_wtime()
   double precision :: omp_get_wtime
 ```
 ---
@@ -217,8 +230,9 @@ print '(a,f8.3)', 'seconds: ', t1 - t0
 **Module** `omp_lib` (`!$ use omp_lib`) · **Standard** OpenMP 2.0 · **See also** `omp_get_wtick`, `MPI_Wtime`, `system_clock`]==]
 
 local FX_A4 = [==[
+(keyword)
 ```fortran
-(keyword) allocatable
+allocatable
 ```
 ---
 Attribute: the variable's shape and storage are deferred to a later `allocate`.
@@ -233,8 +247,9 @@ Since F2003 an allocatable may also be a dummy argument, a function result and a
 **Standard** F90 (F2003 for dummies/results/components) · **See also** `pointer`, `allocate`, `allocated`, `move_alloc`]==]
 
 local FX_A5 = [==[
+(constant)
 ```fortran
-(constant) MPI_COMM_WORLD
+MPI_COMM_WORLD
   integer, parameter :: MPI_COMM_WORLD = 0
 ```
 ---
@@ -256,7 +271,6 @@ MPI_Comm_split.
 ```
 
 **Binding** `mpi` (`include 'mpif.h'`); value as installed here (Open MPI 5.0.10, mpif-handles.h) · **Standard** MPI-1.0 · **See also** `MPI_Comm_rank`, `MPI_Comm_size`, `MPI_Comm_dup`]==]
-
 
 test("A1: hover on MPI_Comm_rank is byte-for-byte the shipped float", function()
   local e = registry.get("MPI_Comm_rank")
@@ -305,14 +319,19 @@ test("A8: the signature label is compact and its offsets index it exactly", func
     assert_eq(sig.parameters[i].label[2], w[2], ("parameter %d end offset:"):format(i))
     -- the offsets are bytes into `label`; slice with them and the dummy name
     -- must come back, which is what nvim highlights
-    assert_eq(sig.label:sub(w[1] + 1, w[2]), ({ "comm", "rank", "ierror" })[i],
-      ("parameter %d slices to its own name:"):format(i))
+    assert_eq(
+      sig.label:sub(w[1] + 1, w[2]),
+      ({ "comm", "rank", "ierror" })[i],
+      ("parameter %d slices to its own name:"):format(i)
+    )
   end
   -- only the active parameter carries documentation (signatureHelpProvider.ts:304-314)
   assert_eq(sig.parameters[1].documentation.value, "", "inactive parameter 1 is empty:")
   assert_eq(sig.parameters[3].documentation.value, "", "inactive parameter 3 is empty:")
-  assert_true(sig.parameters[2].documentation.value:find("^%-%-%-\n") ~= nil,
-    "the active parameter ships its own rule (design A8):")
+  assert_true(
+    sig.parameters[2].documentation.value:find("^%-%-%-\n") ~= nil,
+    "the active parameter ships its own rule (design A8):"
+  )
 end)
 
 -- ---------------------------------------------------------------------------
@@ -398,8 +417,11 @@ test("no prose field carries a reflow indent", function()
     end
   end
   table.sort(bad)
-  assert_eq(#bad, 0, "prose fields with a leading-space artifact:\n    "
-    .. table.concat(bad, "\n    "))
+  assert_eq(
+    #bad,
+    0,
+    "prose fields with a leading-space artifact:\n    " .. table.concat(bad, "\n    ")
+  )
 end)
 
 test("the hygiene sweep actually looks at something", function()
@@ -407,7 +429,11 @@ test("the hygiene sweep actually looks at something", function()
   local n = 0
   for _, file in ipairs({ "mpi", "openmp" }) do
     -- A dynamic require lua_ls cannot resolve; `_meta` is skipped below.
-    for key, e in pairs(require("andrew.fortran.data." .. file) --[[@as table<string, FortranRegistryRenderSpecEntry>]]) do
+    for key, e in
+      pairs(
+        require("andrew.fortran.data." .. file) --[[@as table<string, FortranRegistryRenderSpecEntry>]]
+      )
+    do
       if key ~= "_meta" and type(e) == "table" and type(e.description) == "string" then
         n = n + 1
       end

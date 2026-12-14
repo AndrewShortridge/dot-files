@@ -55,7 +55,8 @@
 -- Run with: nvim --headless -u NONE -l tests/fortran_lsp_completion_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
 local test, assert_eq, assert_true, assert_nil, assert_match, assert_deep_eq =
   _H.test, _H.assert_eq, _H.assert_true, _H.assert_nil, _H.assert_match, _H.assert_deep_eq
 
@@ -146,8 +147,11 @@ test("the textEdit range covers the typed prefix in bytes", function()
   assert_eq(it.textEdit.range["end"].line, 7, "end line:")
   assert_eq(it.textEdit.range["end"].character, #line, "the range ends at the cursor:")
   assert_eq(it.textEdit.range.start.character, #line - 4, "the range starts at `priv`:")
-  assert_eq(line:sub(it.textEdit.range.start.character + 1, it.textEdit.range["end"].character), "priv",
-    "the range must index the typed prefix:")
+  assert_eq(
+    line:sub(it.textEdit.range.start.character + 1, it.textEdit.range["end"].character),
+    "priv",
+    "the range must index the typed prefix:"
+  )
 end)
 
 test("directives only right after the sentinel, clauses only after one", function()
@@ -236,8 +240,8 @@ test("a partial directive matches on the spelling with the space", function()
   assert_eq(it.sortText, "00.0000.parallel_do", "directives are syntactically required here:")
   assert_eq(it.labelDetails.description, "OpenMP 5.2")
   -- The run-together spelling still matches, with a filterText blink can see.
-  local flat = by_label(items("      !$omp paralleldo"), "parallel do")
-  assert_true(flat ~= nil, "`paralleldo` must reach parallel do too:")
+  local flat = by_label(items("      !$omp paralleld"), "parallel do")
+  assert_true(flat ~= nil, "`paralleld` must reach parallel do too:")
   ---@cast flat -nil
   assert_eq(flat.filterText, "paralleldo", "filterText follows the spelling being typed:")
 end)
@@ -246,8 +250,10 @@ test("a clause illegal on this directive is not offered", function()
   -- NOWAIT is valid on DO and not on PARALLEL DO -- the parallel region's
   -- closing barrier cannot be removed.
   assert_true(by_label(items("      !$OMP DO now"), "nowait") ~= nil, "NOWAIT belongs on DO:")
-  assert_nil(by_label(items("      !$OMP PARALLEL DO now"), "nowait"),
-    "NOWAIT is illegal on PARALLEL DO:")
+  assert_nil(
+    by_label(items("      !$OMP PARALLEL DO now"), "nowait"),
+    "NOWAIT is illegal on PARALLEL DO:"
+  )
   -- A bare clause with no argument list inserts no paren, and no snippet.
   local nowait = assert(by_label(items("      !$OMP DO now"), "nowait"))
   assert_eq(nowait.textEdit.newText, "nowait")
@@ -262,13 +268,18 @@ test("off a directive line no clause or directive is offered at all", function()
     "      ! !$OMP PARALLEL DO priv",
   }) do
     for _, it in ipairs(items(line)) do
-      assert_true(it.detail ~= "clause" and it.detail ~= "directive",
-        "OpenMP syntax leaked onto `" .. line .. "` as " .. it.label .. ":")
+      assert_true(
+        it.detail ~= "clause" and it.detail ~= "directive",
+        "OpenMP syntax leaked onto `" .. line .. "` as " .. it.label .. ":"
+      )
     end
   end
   -- The Fortran statement keyword of the same spelling is still fine.
   local kw = by_label(items("      priv"), "private")
-  assert_true(kw == nil or kw.detail == "keyword", "`private` off a directive line is the statement:")
+  assert_true(
+    kw == nil or kw.detail == "keyword",
+    "`private` off a directive line is the statement:"
+  )
 end)
 
 -- ---------------------------------------------------------------------------
@@ -298,15 +309,17 @@ test("after `call` only subroutines, after `use` only modules", function()
   assert_true(mods["omp_lib"], "`use omp_` must offer omp_lib:")
   assert_true(mods["omp_lib_kinds"], "`use omp_` must offer omp_lib_kinds:")
   assert_nil(mods["omp_get_wtime"], "a runtime routine is not a module:")
-  assert_true(label_set(items("      use mpi"))["mpi_f08"], "`use mpi` must offer mpi_f08:")
+  assert_true(label_set(items("      use mpi_"))["mpi_f08"], "`use mpi_` must offer mpi_f08:")
 end)
 
 test("intrinsics are never offered -- fortls owns them and blink does not dedupe", function()
   for _, line in ipairs({ "      x = si", "      y = su", "      n = cou", "      call flu" }) do
     for _, it in ipairs(items(line)) do
       local l = it.label:lower()
-      assert_true(l ~= "size" and l ~= "sum" and l ~= "count" and l ~= "flush",
-        "intrinsic `" .. it.label .. "` offered on `" .. line .. "`:")
+      assert_true(
+        l ~= "size" and l ~= "sum" and l ~= "count" and l ~= "flush",
+        "intrinsic `" .. it.label .. "` offered on `" .. line .. "`:"
+      )
     end
   end
 end)
@@ -320,8 +333,11 @@ test("a name that repeats a snippet prefix is demoted to bucket 12", function()
   ---@cast it -nil
   assert_match(it.sortText, "^12%.", "a snippet-shadowing name must sort in bucket 12:")
   -- A name with no snippet stays in the normal-symbol bucket.
-  assert_match(assert(by_label(items("      call MPI_Comm_r"), "MPI_Comm_rank")).sortText, "^09%.",
-    "a name with no snippet keeps bucket 09:")
+  assert_match(
+    assert(by_label(items("      call MPI_Comm_r"), "MPI_Comm_rank")).sortText,
+    "^09%.",
+    "a name with no snippet keeps bucket 09:"
+  )
 end)
 
 test("a Fortran statement keyword sorts below the library names", function()
@@ -360,6 +376,128 @@ test("an empty prefix answers only an explicit invoke", function()
 end)
 
 -- ---------------------------------------------------------------------------
+-- Enter-accepts: what a client whose Enter takes the selected item must
+-- never be offered at the end of a line the user is about to break. Zed asks
+-- with triggerKind 1 (invoked) on every typed word character, digits included,
+-- and its Enter accepts the top item, so each of these cases rewrote the line.
+-- ---------------------------------------------------------------------------
+
+test("a number at the cursor offers nothing, even on an invoke", function()
+  -- `x = 2`⏎ saved `x = 2MPI_2COMPLEX`: the `2` is a word to Zed, the empty
+  -- Fortran prefix answered the whole registry, and MPI_2COMPLEX matched.
+  for _, line in ipairs({ "      x = 2", "      x = 1e5", "      x = 1.0_dp", "      n = 42" }) do
+    assert_eq(#items(line, #line, { trigger_kind = 1 }), 0, "`" .. line .. "` offered items:")
+  end
+  -- A name with digits in it is still a name.
+  assert_true(
+    by_label(items("      x = MPI_2", 15, { trigger_kind = 1 }), "MPI_2INT") ~= nil,
+    "`MPI_2` must still reach MPI_2INT:"
+  )
+end)
+
+test("a typed word that already is an item offers nothing", function()
+  -- `if (a) then`⏎ accepted `then` and `!$omp parallel`⏎ accepted `parallel`
+  -- (or a longer `parallel do`) instead of breaking the line.
+  for _, line in ipairs({
+    "      if (a) then",
+    "      !$omp parallel",
+    "      !$omp paralleldo",
+    "      !$OMP DO NOWAIT",
+    "      call MPI_Init",
+    "      use mpi",
+    "      else",
+  }) do
+    local got = items(line, #line, { trigger_kind = 1 })
+    assert_eq(#got, 0, "`" .. line .. "` offered " .. (got[1] and got[1].label or "") .. ":")
+  end
+  -- One letter short, the same words complete.
+  assert_true(by_label(items("      if (a) the"), "then") ~= nil, "`the` must reach then:")
+  assert_true(
+    by_label(items("      call MPI_Ini"), "MPI_Init") ~= nil,
+    "`MPI_Ini` must reach MPI_Init:"
+  )
+end)
+
+test("the name a unit statement opens or ends offers nothing", function()
+  -- `end program p`⏎ saved `end program pointer`.
+  for _, line in ipairs({
+    "end program p",
+    "program p",
+    "      endsubroutine s",
+    "      end function f",
+    "end module m",
+    "end submodule s",
+    "  end type t",
+    "  end interface i",
+    "end block data b",
+    "  module procedure f",
+    "  type t",
+    "  pure subroutine s",
+  }) do
+    local got = items(line, #line, { trigger_kind = 1 })
+    assert_eq(#got, 0, "`" .. line .. "` offered " .. (got[1] and got[1].label or "") .. ":")
+  end
+  -- `module` and `interface` open a statement whose next word may be a keyword.
+  assert_true(
+    by_label(items("  module proc"), "procedure") ~= nil,
+    "`module proc` must reach procedure:"
+  )
+  assert_true(
+    by_label(items("  interface op"), "operator") ~= nil,
+    "`interface op` must reach operator:"
+  )
+end)
+
+test("a declared entity name offers nothing, its bounds and initialiser do", function()
+  for _, line in ipairs({ "  integer :: n", "  integer :: i, n", "  type(t), intent(in) :: x" }) do
+    local got = items(line, #line, { trigger_kind = 1 })
+    assert_eq(#got, 0, "`" .. line .. "` offered " .. (got[1] and got[1].label or "") .. ":")
+  end
+  assert_true(
+    by_label(items("  integer :: s(MPI_STATUS_S"), "MPI_STATUS_SIZE") ~= nil,
+    "a bound is an expression:"
+  )
+  assert_true(
+    by_label(items("  integer :: k = MPI_SU"), "MPI_SUM") ~= nil,
+    "an initialiser is an expression:"
+  )
+  assert_true(
+    by_label(items("  generic :: op"), "operator") ~= nil,
+    "`generic ::` binds operator(…):"
+  )
+end)
+
+test("a statement keyword is offered only where a keyword can stand", function()
+  -- `x = comm`⏎ saved `x = common`; `do i = 1, n`⏎ `do i = 1, namelist`.
+  for _, line in ipairs({
+    "      x = comm",
+    "      do i = 1, n",
+    "      y = a + re",
+    "      call MPI_Comm_rank(comm",
+    "      write(*,*) n",
+    "      integer n",
+  }) do
+    for _, it in ipairs(items(line, #line, { trigger_kind = 1 })) do
+      assert_true(it.kind ~= 14, "keyword `" .. it.label .. "` offered on `" .. line .. "`:")
+    end
+  end
+  for line, want in pairs({
+    ["      alloca"] = "allocatable",
+    ["  real(dp), alloca"] = "allocatable",
+    ["  use mpi_f08, on"] = "only",
+    ["  if (a) ret"] = "return",
+    ["  integer f"] = "function",
+    ["  20 cont"] = "continue",
+    ["  outer: d"] = "do",
+    ["  x = 1; ret"] = "return",
+    ["  end d"] = "do",
+    ["  implicit no"] = "none",
+  }) do
+    assert_true(by_label(items(line), want) ~= nil, "`" .. line .. "` must reach " .. want .. ":")
+  end
+end)
+
+-- ---------------------------------------------------------------------------
 -- resolve
 -- ---------------------------------------------------------------------------
 
@@ -381,27 +519,37 @@ test("resolve adds exactly one field and drops hover's (kind) prefix", function(
   local it = assert(by_label(items("      call MPI_Comm_r"), "MPI_Comm_rank"))
   local before = {} ---@type table<string, boolean>
   -- The item's field names.
-  for k in pairs(it --[[@as table<string, any>]]) do
+  for k in
+    pairs(it --[[@as table<string, any>]])
+  do
     before[k] = true
   end
   local out = resolve(it)
   local added = {} ---@type string[]
-  for k in pairs(out --[[@as table<string, any>]]) do
+  for k in
+    pairs(out --[[@as table<string, any>]])
+  do
     if not before[k] then
       added[#added + 1] = k
     end
   end
   assert_deep_eq(added, { "documentation" }, "resolve must add documentation and nothing else:")
   assert_eq(assert(out.documentation).kind, "markdown")
-  assert_eq(out.documentation.value:sub(1, 26), "```fortran\nMPI_Comm_rank(\n",
-    "the completion body carries no `(subroutine) ` prefix (design A6):")
+  assert_eq(
+    out.documentation.value:sub(1, 26),
+    "```fortran\nMPI_Comm_rank(\n",
+    "the completion body carries no `(subroutine) ` prefix (design A6):"
+  )
 end)
 
 test("resolve answers a clause from the directive index, not the keyword file", function()
   local it = assert(by_label(items("      !$OMP PARALLEL DO priv"), "private(…)"))
   local out = resolve(it)
-  assert_match(assert(out.documentation).value, "^```fortran\nPRIVATE%(list%)\n```",
-    "the clause body, not the Fortran PRIVATE statement:")
+  assert_match(
+    assert(out.documentation).value,
+    "^```fortran\nPRIVATE%(list%)\n```",
+    "the clause body, not the Fortran PRIVATE statement:"
+  )
 end)
 
 test("resolve leaves an unknown item untouched", function()
@@ -438,7 +586,9 @@ test("textDocument/completion answers through lsp.dispatch", function()
 
   assert_true(result ~= nil, "the server answered nothing:")
   ---@cast result -nil
-  assert_eq(result.isIncomplete, false, "the list is complete:")
+  -- Incomplete, so a client asks again on every keystroke: given a complete
+  -- list, Zed filtered the `th` menu on `e`, `n` and Enter accepted `then`.
+  assert_eq(result.isIncomplete, true, "the list must be re-asked as the word grows:")
   local it = by_label(result.items, "private(…)")
   assert_true(it ~= nil, "PRIVATE is not reachable over the server:")
   ---@cast it -nil

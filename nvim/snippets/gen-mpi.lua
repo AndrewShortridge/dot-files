@@ -72,6 +72,7 @@ end
 
 local MOD_MPI = vim.fn.expand("~/miniconda3/include/mpi.mod")
 local MOD_F08 = vim.fn.expand("~/miniconda3/include/mpi_f08_interfaces.mod")
+local MOD_TYPES = vim.fn.expand("~/miniconda3/include/mpi_types.mod")
 local INCLUDE_DIR = vim.fn.expand("~/miniconda3/include")
 -- The parsed prose lives next to this script so the generator is reproducible
 -- from a clean checkout; `--prose <path>` points it elsewhere.
@@ -936,6 +937,56 @@ do
   end
 end
 
+-- --- the mpi_f08 handle types from mpi_types.mod -----------------------------
+--
+-- `type(MPI_Comm) :: comm` is how mpi_f08 code declares every handle, so the
+-- types are as much a part of the binding as the routines. mpi_types.mod (which
+-- mpi_f08 re-exports) holds them: gfortran spells a derived-type record with an
+-- initial capital (`Mpi_comm`) and the DERIVED attribute, and lists its
+-- components, of which only the PUBLIC ones are the user's to write after `%`.
+-- This install's twelve are exactly MPI 4.1 §19.3.1's list.
+
+local n_type = 0
+
+--- The declaration block of one derived-type record: public components only.
+local function type_block(name, rec)
+  local lines = { "type :: " .. name }
+  for _, c in ipairs(rec.body[2] or {}) do
+    -- (id 'name' (type spec) () () () (attributes) ACCESS ())
+    if type(c) == "table" and type(c[2]) == "table" and c[8] ~= "PRIVATE" then
+      local ty = type(c[3]) == "table" and tostring(c[3][1]):lower() or "integer"
+      lines[#lines + 1] = "  " .. ty .. " :: " .. c[2].str:upper()
+    end
+  end
+  lines[#lines + 1] = "end type " .. name
+  return table.concat(lines, "\n")
+end
+
+do
+  local t = zcat(MOD_TYPES)
+  if not (t and t:find(EXPECTED_HEADER, 1, true)) then
+    die("cannot read " .. MOD_TYPES .. " in the expected module format")
+  end
+  ---@cast t -nil die() exits
+  for _, rec in ipairs(parse_mod(t).order) do
+    if rec.module == "mpi_types" and rec.name:match("^Mpi_") and has_attr(rec, "DERIVED") then
+      local lname = rec.name:lower()
+      local name = display_name(lname)
+      data[lname] = {
+        name = name,
+        kind = "type",
+        module = "mpi_f08",
+        signature = type_block(name, rec),
+        section = "mpi_types.mod",
+        binding_note = "declared in mpi_types.mod as installed here (Open MPI 5.0.10); the "
+          .. "`mpi` binding and mpif.h use `integer` handles and an "
+          .. "`integer :: status(MPI_STATUS_SIZE)` array instead",
+      }
+      n_type = n_type + 1
+    end
+  end
+end
+
 -- --- load the overrides, and create shells for the entries they ADD ---------
 --
 -- An override key that no machine source knows (MPI_STATUS_IGNORE has no
@@ -1159,6 +1210,7 @@ data._meta = {
   generator = "snippets/gen-mpi.lua",
   source = "~/miniconda3/include/mpi.mod",
   source_f08 = "~/miniconda3/include/mpi_f08_interfaces.mod",
+  source_types = "~/miniconda3/include/mpi_types.mod",
   source_constants = "~/miniconda3/include/mpif*.h",
   source_version = header,
   install = "Open MPI 5.0.10",
@@ -1186,8 +1238,8 @@ for _, v in ipairs(ierr_normalised) do
     uniq[#uniq + 1] = v
   end
 end
-io.stderr:write(("gen-mpi: %s -- %d entries (%d subroutine, %d function, %d constant); %d mpi_sizeof specifics folded\n")
-  :format(out_path, n_total, n_sub, n_fun, n_const, skipped_sizeof))
+io.stderr:write(("gen-mpi: %s -- %d entries (%d subroutine, %d function, %d constant, %d type); %d mpi_sizeof specifics folded\n")
+  :format(out_path, n_total, n_sub, n_fun, n_const, n_type, skipped_sizeof))
 io.stderr:write("gen-mpi: prose spelled the status argument `ierr` in: " .. table.concat(uniq, ", ") .. "\n")
 
 return M

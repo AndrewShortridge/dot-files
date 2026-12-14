@@ -63,12 +63,25 @@
 -- ripgrep-backed project signature index (to tell the standard binding from a
 -- project's own `MPI_SEND` wrapper), and that is a subprocess. The index is
 -- shared with andrew.fortran.lsp_inlayhint and built at most once per root, so
--- a save costs one buffer scan and no I/O at all.
+-- a save costs one buffer scan and no I/O at all. The scan runs in slices
+-- (SLICING below), so requests are answered while it runs.
 local M = {}
 
+local lsp = require("andrew.fortran.lsp")
+local openmp = require("andrew.fortran.openmp")
 local scan = require("andrew.fortran.scan")
 local IH = require("andrew.fortran.lsp_inlayhint")
-local nvim_compat = require("andrew.utils.nvim_compat")
+local slice = require("andrew.fortran.slice")
+
+-- SLICING. An analysis runs in slices (andrew.fortran.slice) and publishes
+-- when it completes. Run whole, it held the stdio server after every didOpen
+-- and didSave, and every request waited behind it: a hover sent every 20 ms
+-- waited up to 0.29 s at 20k lines and 1.2 s at 100k; sliced, at most 0.04 s
+-- and 0.09 s (the rest is the mirror's didOpen and the project index rebuild,
+-- not this analysis). Each loop over the lines calls `pause` once per line. A
+-- synchronous caller (a spec, M.analyse with no `opts.pause`) runs the same
+-- code path, so the sliced result is the whole one;
+-- tests/fortran_lsp_diagnostics_spec.lua compares the two.
 
 --- The `source` field of every diagnostic here, matching the server name.
 M.SOURCE = "fortran-extras"
@@ -149,6 +162,20 @@ function M.uses_module(lines, mod)
   return false
 end
 
+--- The binding of a unit bound to `current` so far, after its statement
+--- `stmt` (lowercased): `use mpi_f08` wins over `use mpi`.
+---@param current string
+---@param stmt string
+---@return string
+local function bind(current, stmt)
+  if use_of(stmt, "mpi_f08") then
+    return "mpi_f08"
+  elseif use_of(stmt, "mpi") and current ~= "mpi_f08" then
+    return "mpi"
+  end
+  return current
+end
+
 --- The MPI binding in scope on each line of a scanned buffer.
 ---
 ---   "mpif.h"  no MPI module in scope: the F77 binding (`include 'mpif.h'`,
@@ -169,14 +196,22 @@ end
 --- scan.nesting_depths counts. A unit with both modules in scope reads as
 --- `mpi_f08`: being permissive costs a missed report, being strict costs a
 --- false Error on legal code.
----@param masked_lines string[] scan.scan_lines(...).masked
+---
+--- `masked_lines` are scan.mask's output, lowercase already (scan.mask_from
+--- lowers every code byte and blanks the rest), so a line is handed to `bind`
+--- only when it holds `use` at all: binding every line cost 180 of the
+--- 257 ms this took over 102k lines.
+---@param masked_lines string[] scan.scan_lines(...).masked, or a document's
 ---@param defs table[] scan.scan_lines(...).defs
+---@param pause fun()|nil called once per line (see SLICING)
 ---@return table<integer, string> binding per line number
-function M.mpi_scopes(masked_lines, defs)
-  local depths = scan.nesting_depths(masked_lines, defs)
+function M.mpi_scopes(masked_lines, defs, pause)
+  pause = pause or slice.noop
+  local depths = scan.nesting_depths(masked_lines, defs, pause)
   local open = {} ---@type string[] binding of each open unit, outermost first
   local bindings = {}
   for lnum, masked in ipairs(masked_lines) do
+    pause()
     local depth = depths[lnum]
     while #open > depth do
       open[#open] = nil
@@ -184,13 +219,8 @@ function M.mpi_scopes(masked_lines, defs)
     while #open < depth do
       open[#open + 1] = open[#open] or "mpif.h"
     end
-    if depth > 0 then
-      local stmt = masked:lower()
-      if use_of(stmt, "mpi_f08") then
-        open[depth] = "mpi_f08"
-      elseif use_of(stmt, "mpi") and open[depth] ~= "mpi_f08" then
-        open[depth] = "mpi"
-      end
+    if depth > 0 and masked:find("use", 1, true) then
+      open[depth] = bind(open[depth], masked)
     end
     bindings[lnum] = open[depth] or "mpif.h"
   end
@@ -281,60 +311,27 @@ end
 -- Rule 1 -- ompDirectiveWithoutFlag
 -- ---------------------------------------------------------------------------
 
---- The OpenMP sentinel on `line`, if it carries one.
+--- The OpenMP sentinel on `line` as the range this rule underlines.
 ---
---- Free form spells it `!$OMP` (or the conditional-compilation `!$`) anywhere
---- on the line; fixed form demands column 1 and allows `C`, `c` and `*` as the
---- comment character. Read from the RAW line on purpose: scan.mask blanks
---- everything from `!` onwards, which is exactly what makes the rest of this
---- module safe and exactly what would make this rule see nothing.
----
---- WHAT FOLLOWS THE `$` IS PART OF THE SENTINEL (OpenMP 5.2 §3.2.2, §3.1)
----
---- `!$omp` must be followed by whitespace (a directive name comes next), and
---- the conditional-compilation sentinel `!$` must be followed by a space, a
---- tab, or the end of the line -- the two spaces of `!$  x = 1` are what turns
---- the sentinel into columns of the statement. Anything else after the `$` is
---- ANOTHER vendor's sentinel and none of our business: `!$acc parallel loop`
---- is OpenACC, `!$dir` is a compiler directive, and reporting either as an
---- OpenMP conditional-compilation line is a false positive on a line that has
---- nothing to do with -fopenmp.
+--- Which lines carry one, and of which kind, is openmp.sentinel's answer --
+--- the one recogniser the highlighter, hover and completion share, so an
+--- OpenACC `!$acc` line is not OpenMP here either. Read from the RAW line on
+--- purpose: scan.mask blanks everything from `!` onwards, which is exactly
+--- what makes the rest of this module safe and exactly what would make this
+--- rule see nothing.
 ---@param line string
 ---@param fixed boolean|nil
 ---@return { col: integer, len: integer, kind: string }|nil col/len are 1-based bytes
-function M.sentinel(line, fixed)
-  local col
-  if fixed then
-    local first = line:sub(1, 1)
-    if first ~= "!" and first ~= "c" and first ~= "C" and first ~= "*" then
-      return nil
-    end
-    if line:sub(2, 2) ~= "$" then
-      return nil
-    end
-    col = 1
-  else
-    col = line:match("^%s*()!%$")
-    if not col then
-      return nil
-    end
-  end
-
-  local head = line:sub(col)
-  local kind, len
-  if head:match("^[!cC*]%$[oO][mM][pP]%f[%W]") then
-    kind, len = "directive", 5
-  elseif head:match("^[!cC*]%$[ \t]") or head:match("^[!cC*]%$$") then
-    kind, len = "conditional", 2
-  else
-    -- `!$acc`, `!$dir`, `!$x=1`: a `$` glued to a word is someone else's
-    -- sentinel, never OpenMP's.
+local function omp_span(line, fixed)
+  local kind, send = openmp.sentinel(line, fixed)
+  if not kind or not send then
     return nil
   end
-
+  local col = send - 1
+  local len = kind == "directive" and 5 or 2
   -- Extend the range over the directive word, so the underline lands on
   -- `!$OMP PARALLEL` rather than on a bare sentinel nobody can see.
-  local gap, word = head:sub(len + 1):match("^([ \t]*)([%a_][%w_]*)")
+  local gap, word = line:sub(col + len):match("^([ \t]*)([%a_][%w_]*)")
   if word then
     len = len + #gap + #word
   end
@@ -349,7 +346,7 @@ end
 --- it would mean the quickfix creates a fresh instance of the warning it just
 --- fixed, one line above the old one.
 ---@param line string raw line
----@param s table the sentinel M.sentinel returned for it
+---@param s table the span omp_span returned for it
 ---@return boolean
 function M.is_omp_lib_guard(line, s)
   if s.kind ~= "conditional" then
@@ -530,6 +527,45 @@ local function strip_comment(body)
   return body
 end
 
+--- The text after the sentinel of a directive line, `body`, without its
+--- leading continuation mark, and whether it continues the directive above.
+---@param body string
+---@param fixed boolean
+---@param open boolean whether the directive above may continue here
+---@return string body
+---@return boolean continues
+local function directive_body(body, fixed, open)
+  if not open then
+    return body, false
+  elseif fixed then
+    local c6 = body:sub(1, 1)
+    if c6 ~= "" and c6 ~= " " and c6 ~= "0" then
+      return body:sub(2), true
+    end
+    return body, false
+  end
+  return (body:gsub("^%s*&", "", 1)), true
+end
+
+--- `body` without a free-form trailing `&`, and whether the next sentinel
+--- line may continue it. Only this line's own text is read: trimming the
+--- directive's accumulated text instead made a chain of N continuation lines
+--- cost O(N^2).
+---@param body string
+---@param fixed boolean
+---@return string body
+---@return boolean open
+local function continuation_mark(body, fixed)
+  if fixed then
+    return body, true -- a fixed-form continuation is marked on the NEXT line
+  end
+  local amp = body:find("&%s*$")
+  if amp then
+    return body:sub(1, amp - 1), true
+  end
+  return body, false
+end
+
 --- Every OpenMP directive of the file as one statement.
 ---
 --- A directive continues the way any statement does: free form ends the line
@@ -540,46 +576,34 @@ end
 --- `default(none)` is on its second line.
 ---@param lines string[]
 ---@param fixed boolean
+---@param pause fun()|nil called once per line (see SLICING)
 ---@return { lnum: integer, col: integer, len: integer, text: string }[] text lowercased, after the sentinel
-function M.directives(lines, fixed)
+function M.directives(lines, fixed, pause)
+  pause = pause or slice.noop
   local out = {}
-  local cur -- the directive being continued, while its last line ended with `&`
+  -- The pieces of each directive, joined once at the end: appending each
+  -- continuation line to the text so far copied it once per line.
+  local parts = {} ---@type string[][]
+  local open = false -- whether the last line was a directive that may continue
   for lnum, line in ipairs(lines) do
-    local s = M.sentinel(line, fixed)
+    pause()
+    local s = omp_span(line, fixed)
     if not (s and s.kind == "directive") then
-      cur = nil
+      open = false
     else
-      local body = line:sub(s.col + 5)
-      local continues
-      if fixed then
-        local c6 = body:sub(1, 1)
-        continues = cur ~= nil and c6 ~= "" and c6 ~= " " and c6 ~= "0"
-        if continues then
-          body = body:sub(2)
-        end
-      else
-        continues = cur ~= nil and cur.open
-        if continues then
-          body = body:gsub("^%s*&", "", 1)
-        end
-      end
-      body = strip_comment(body):lower()
+      local body, continues = directive_body(line:sub(s.col + 5), fixed, open)
+      body, open = continuation_mark(strip_comment(body):lower(), fixed)
       if continues then
-        cur.text = cur.text .. " " .. body
+        local pieces = parts[#parts]
+        pieces[#pieces + 1] = body
       else
-        cur = { lnum = lnum, col = s.col, len = s.len, text = body }
-        out[#out + 1] = cur
-      end
-      if fixed then
-        cur.open = true -- a fixed-form continuation is marked on the NEXT line
-      else
-        local trimmed = cur.text:gsub("%s+$", "")
-        cur.open = trimmed:sub(-1) == "&"
-        if cur.open then
-          cur.text = trimmed:sub(1, -2)
-        end
+        out[#out + 1] = { lnum = lnum, col = s.col, len = s.len }
+        parts[#out] = { body }
       end
     end
+  end
+  for k, d in ipairs(out) do
+    d.text = table.concat(parts[k], " ")
   end
   return out
 end
@@ -632,8 +656,9 @@ end
 ---@param lines string[]
 ---@param fixed boolean
 ---@param out table[] accumulator
-local function openmp_scoping(lines, fixed, out)
-  for _, d in ipairs(M.directives(lines, fixed)) do
+---@param pause fun() called once per line (see SLICING)
+local function openmp_scoping(lines, fixed, out, pause)
+  for _, d in ipairs(M.directives(lines, fixed, pause)) do
     local words = directive_words(d.text)
     if words[1] ~= "end" then
       if
@@ -778,43 +803,85 @@ local function is_kind_value(rhs)
     or rhs:match("^int%d+%f[^%w_]") ~= nil
 end
 
+--- Is `decl` (a variable) an `integer, parameter` given a kind value?
+---@param decl { lnum: integer, col: integer, lname: string }
+---@param masked_lines string[]
+---@return boolean
+local function is_kind_parameter(decl, masked_lines)
+  local masked = (masked_lines[decl.lnum] or ""):lower()
+  if not (masked:match("^%s*integer%f[^%w_]") and masked:find("%f[%w_]parameter%f[^%w_]")) then
+    return false
+  end
+  local rhs = initialiser(masked, decl.col, decl.lname)
+  return rhs ~= nil and is_kind_value(rhs)
+end
+
+--- Append to `found` the local names a `use` statement `masked` (lowercased,
+--- line `lnum`, raw text `raw`) gives kind values: `dp => real64`.
+---@param masked string
+---@param raw string
+---@param lnum integer
+---@param found table[]
+local function kind_renames(masked, raw, lnum, found)
+  local from = 1
+  while true do
+    local s, e, lname, target = masked:find("([%a_][%w_]*)%s*=>%s*([%a_][%w_]*)", from)
+    if not s then
+      return
+    end
+    if is_kind_value(target) then
+      found[#found + 1] = { lnum = lnum, col = s, lname = lname, name = raw:sub(s, s + #lname - 1) }
+    end
+    from = e + 1
+  end
+end
+
 --- Every kind parameter the file defines: `integer, parameter :: dp =
 --- selected_real_kind(15, 307)` (or `kind(…)`, or `= real64`), and the local
 --- name of a renamed import, `use iso_fortran_env, only: dp => real64`.
 ---@param buf_scan table scan.scan_lines result
 ---@param lines string[]
+---@param pause fun() called once per line (see SLICING)
 ---@return { lnum: integer, col: integer, lname: string, name: string }[]
-local function kind_parameters(buf_scan, lines)
+local function kind_parameters(buf_scan, lines, pause)
   local found = {}
   for _, decl in ipairs(buf_scan.decls) do
-    if decl.kind == "var" then
-      local masked = (buf_scan.masked[decl.lnum] or ""):lower()
-      if masked:match("^%s*integer%f[^%w_]") and masked:find("%f[%w_]parameter%f[^%w_]") then
-        local rhs = initialiser(masked, decl.col, decl.lname)
-        if rhs and is_kind_value(rhs) then
-          found[#found + 1] = decl
-        end
-      end
+    pause()
+    if decl.kind == "var" and is_kind_parameter(decl, buf_scan.masked) then
+      found[#found + 1] = decl
     end
   end
   for lnum, raw in ipairs(buf_scan.masked) do
+    pause()
     local masked = raw:lower()
     if masked:match("^%s*use%f[^%w_]") then
-      local from = 1
-      while true do
-        local s, e, lname, target = masked:find("([%a_][%w_]*)%s*=>%s*([%a_][%w_]*)", from)
-        if not s then
-          break
-        end
-        if is_kind_value(target) then
-          found[#found + 1] =
-            { lnum = lnum, col = s, lname = lname, name = lines[lnum]:sub(s, s + #lname - 1) }
-        end
-        from = e + 1
-      end
+      kind_renames(masked, lines[lnum], lnum, found)
     end
   end
   return found
+end
+
+--- Rule 6's kindNaming over the file's kind parameters.
+---@param buf_scan table
+---@param lines string[]
+---@param patterns string[]
+---@param out table[] accumulator
+---@param pause fun() called once per line (see SLICING)
+local function kind_naming(buf_scan, lines, patterns, out, pause)
+  for _, k in ipairs(kind_parameters(buf_scan, lines, pause)) do
+    if not matches_any(k.lname, patterns) then
+      out[#out + 1] = diagnostic(
+        "kindNaming",
+        k.lnum,
+        k.col,
+        #k.lname,
+        ("kind parameter `%s` does not follow the naming convention (%s)"):format(
+          k.name,
+          table.concat(patterns, " or ")
+        )
+      )
+    end
+  end
 end
 
 --- Rule 6 over the file's definitions and kind parameters.
@@ -822,7 +889,8 @@ end
 ---@param lines string[]
 ---@param naming table
 ---@param out table[] accumulator
-local function naming_convention(buf_scan, lines, naming, out)
+---@param pause fun() called once per line (see SLICING)
+local function naming_convention(buf_scan, lines, naming, out, pause)
   local checks = {
     { code = "moduleNaming", what = "module", patterns = naming.module, kind = "module" },
     { code = "typeNaming", what = "derived type", patterns = naming.type, kind = "type" },
@@ -847,20 +915,7 @@ local function naming_convention(buf_scan, lines, naming, out)
     end
   end
   if type(naming.kind) == "table" and #naming.kind > 0 then
-    for _, k in ipairs(kind_parameters(buf_scan, lines)) do
-      if not matches_any(k.lname, naming.kind) then
-        out[#out + 1] = diagnostic(
-          "kindNaming",
-          k.lnum,
-          k.col,
-          #k.lname,
-          ("kind parameter `%s` does not follow the naming convention (%s)"):format(
-            k.name,
-            table.concat(naming.kind, " or ")
-          )
-        )
-      end
-    end
+    kind_naming(buf_scan, lines, naming.kind, out, pause)
   end
 end
 
@@ -871,10 +926,12 @@ end
 --- Lines inside an interface block, where `subroutine MPI_Send(…)` restates
 --- the library's own routine rather than naming something new.
 ---@param masked_lines string[]
+---@param pause fun() called once per line (see SLICING)
 ---@return table<integer, boolean>
-local function interface_lines(masked_lines)
+local function interface_lines(masked_lines, pause)
   local inside, depth = {}, 0
   for lnum, raw in ipairs(masked_lines) do
+    pause()
     local masked = raw:lower()
     if masked:match("^%s*end%s*interface%f[^%w_]") then
       depth = math.max(depth - 1, 0)
@@ -892,8 +949,9 @@ end
 --- Rule 7: names of the file's own beginning `MPI_` / `PMPI_`.
 ---@param buf_scan table
 ---@param out table[] accumulator
-local function mpi_reserved_names(buf_scan, out)
-  local inside = interface_lines(buf_scan.masked)
+---@param pause fun() called once per line (see SLICING)
+local function mpi_reserved_names(buf_scan, out, pause)
+  local inside = interface_lines(buf_scan.masked, pause)
   local function check(entry)
     if not inside[entry.lnum] and entry.lname:match("^p?mpi_") then
       out[#out + 1] = diagnostic(
@@ -923,6 +981,165 @@ end
 -- The analysis
 -- ---------------------------------------------------------------------------
 
+--- Rule 1: OpenMP sentinels in a project not built with -fopenmp.
+---@param lines string[]
+---@param fixed boolean
+---@param out table[] accumulator
+---@param pause fun() called once per line (see SLICING)
+local function omp_without_flag(lines, fixed, out, pause)
+  for lnum, line in ipairs(lines) do
+    pause()
+    local s = omp_span(line, fixed)
+    if s and not M.is_omp_lib_guard(line, s) then
+      out[#out + 1] = {
+        range = {
+          start = { line = lnum - 1, character = s.col - 1 },
+          ["end"] = { line = lnum - 1, character = s.col - 1 + s.len },
+        },
+        severity = M.SEVERITY.ompDirectiveWithoutFlag,
+        source = M.SOURCE,
+        code = "ompDirectiveWithoutFlag",
+        codeDescription = { href = M.href("ompDirectiveWithoutFlag") },
+        -- The line is genuinely dead code AS BUILT, which is what Unnecessary
+        -- means. Following basedpyright, the tag comes from the rule's
+        -- identity and not from its severity (languageServerBase.ts:2183-2189).
+        tags = { M.TAG_UNNECESSARY },
+        message = omp_message(s.kind),
+        data = { rule = "ompDirectiveWithoutFlag", sentinel = s.kind },
+      }
+    end
+  end
+end
+
+--- Rule 2's diagnostic for the MPI call `site` under `binding`; nil when its
+--- argument count is right or cannot be known.
+---@param buf_scan table
+---@param lines string[] the raw lines buf_scan was made from
+---@param site { lname: string, lnum: integer, open: integer }
+---@param binding string
+---@param fixed boolean
+---@return table|nil
+local function mpi_count_diagnostic(buf_scan, lines, site, binding, fixed)
+  local entry = M.mpi_subroutine(site.lname)
+  if not entry then
+    return nil
+  end
+  -- The raw lines too: masking blanks the fixed-form column-6 mark.
+  local slots, closed = IH.arg_slots(buf_scan.masked, lines, site.lnum, site.open, fixed)
+  -- An unclosed list is a statement the walker could not follow to its end
+  -- (truncated, over the continuation budget, unbalanced). Its count is a
+  -- lower bound, not a count, and reporting it would fire on every half-typed
+  -- line.
+  if not closed then
+    return nil
+  end
+  local given = #slots
+  local required, total = M.arity(entry, binding)
+  if given >= required and given <= total then
+    return nil
+  end
+  local missing = {}
+  for i = given + 1, required do
+    missing[#missing + 1] = entry.interface[i].name
+  end
+  local col = callee_start(buf_scan.masked[site.lnum] or "", site.open) or site.open
+  return {
+    range = {
+      start = { line = site.lnum - 1, character = col - 1 },
+      ["end"] = { line = site.lnum - 1, character = col - 1 + #site.lname },
+    },
+    severity = M.SEVERITY.mpiArgumentCount,
+    source = M.SOURCE,
+    code = "mpiArgumentCount",
+    -- The Open MPI man page beats a local rule reference whenever the entry
+    -- carries one: it documents the routine the user got wrong, not the rule
+    -- that noticed.
+    codeDescription = { href = entry.href or M.href("mpiArgumentCount") },
+    message = mpi_message(entry, given, missing, binding),
+    data = { rule = "mpiArgumentCount", callee = site.lname, missing = missing },
+  }
+end
+
+--- The standard MPI signatures, for an analysis given no project index.
+---@return table
+local function seeded_sigs()
+  local sigs = {}
+  local ok, mpi = pcall(require, "andrew.fortran.mpi")
+  if ok then
+    mpi.seed(sigs)
+  end
+  return sigs
+end
+
+--- Rule 2: MPI calls whose argument count disagrees with the binding.
+---@param buf_scan table
+---@param lines string[] the raw lines buf_scan was made from
+---@param opts table M.analyse's
+---@param out table[] accumulator
+---@param pause fun() called once per line (see SLICING)
+local function mpi_argument_counts(buf_scan, lines, opts, out, pause)
+  local sigs = opts.sigs or seeded_sigs()
+  local project = opts.project or {}
+  -- The binding is a property of the SCOPE, not of the file or the project: a
+  -- `use mpi` module and an `include 'mpif.h'` subroutine share files.
+  local scopes = M.mpi_scopes(buf_scan.masked, buf_scan.defs, pause)
+  for _, site in ipairs(IH.call_sites(buf_scan, sigs)) do
+    pause()
+    local binding = opts.binding or scopes[site.lnum]
+    -- A project that defines its own MPI_SEND wrapper owns the name: the
+    -- wrapper's real dummy list is what the call must match, and the standard
+    -- binding says nothing about it. Under `use mpi` the compiler checks the
+    -- call against the module's interface and reports a short one itself.
+    if not project[site.lname] and binding ~= "mpi" then
+      local d = mpi_count_diagnostic(buf_scan, lines, site, binding, opts.fixed == true)
+      if d then
+        out[#out + 1] = d
+      end
+    end
+  end
+end
+
+--- `list` sorted by `less` (a bottom-up merge sort, stable), calling `pause`
+--- once per element merged. table.sort cannot yield: on a 50k-line
+--- directive chain (50k diagnostics) it made the analysis's last slice
+--- 146 ms; merged in slices, the longest is 24 ms and the whole analysis
+--- 0.78 s instead of 0.82 s. `list` is reused as scratch space.
+---@param list table[]
+---@param less fun(a: table, b: table): boolean
+---@param pause fun()
+---@return table[]
+local function sorted(list, less, pause)
+  local n = #list
+  local src, dst, width = list, {}, 1
+  while width < n do
+    for lo = 1, n, 2 * width do
+      local mid, hi = math.min(lo + width, n + 1), math.min(lo + 2 * width, n + 1)
+      local i, j = lo, mid
+      for k = lo, hi - 1 do
+        pause()
+        if j < hi and (i >= mid or less(src[j], src[i])) then
+          dst[k], j = src[j], j + 1
+        else
+          dst[k], i = src[i], i + 1
+        end
+      end
+    end
+    src, dst, width = dst, src, width * 2
+  end
+  return src
+end
+
+--- Diagnostic order: by start line, then start column.
+---@param a table
+---@param b table
+---@return boolean
+local function by_start(a, b)
+  if a.range.start.line ~= b.range.start.line then
+    return a.range.start.line < b.range.start.line
+  end
+  return a.range.start.character < b.range.start.character
+end
+
 --- Diagnose one file's worth of lines.
 ---
 --- PURE: no buffer, no autocmd, no subprocess. Everything the rules cannot
@@ -931,119 +1148,32 @@ end
 --- on every keystroke.
 ---@param lines string[]
 ---@param opts { openmp: boolean|nil, fixed: boolean|nil, project: table<string, boolean>|nil, sigs: table|nil,
----            binding: string|nil, path: string|nil, naming: table|nil }|nil
+---            binding: string|nil, path: string|nil, naming: table|nil, pause: fun()|nil }|nil
 ---            `binding` forces one M.mpi_scopes value on every line; `path` is the file's (rule 5 is off
----            without it); `naming` is the M.naming convention (rule 6 is off without it)
+---            without it); `naming` is the M.naming convention (rule 6 is off without it); `pause` is
+---            called once per line of every pass (SLICING; none when nil)
 ---@return table[] LSP Diagnostic[]
 function M.analyse(lines, opts)
   opts = opts or {}
   local fixed = opts.fixed == true
-  local project = opts.project or {}
+  local pause = opts.pause or slice.noop
   local out = {}
 
-  -- Rule 1: OpenMP sentinels in a project not built with -fopenmp.
   if opts.openmp ~= true then
-    for lnum, line in ipairs(lines) do
-      local s = M.sentinel(line, fixed)
-      if s and M.is_omp_lib_guard(line, s) then
-        s = nil
-      end
-      if s then
-        out[#out + 1] = {
-          range = {
-            start = { line = lnum - 1, character = s.col - 1 },
-            ["end"] = { line = lnum - 1, character = s.col - 1 + s.len },
-          },
-          severity = M.SEVERITY.ompDirectiveWithoutFlag,
-          source = M.SOURCE,
-          code = "ompDirectiveWithoutFlag",
-          codeDescription = { href = M.href("ompDirectiveWithoutFlag") },
-          -- The line is genuinely dead code AS BUILT, which is what
-          -- Unnecessary means. Following basedpyright, the tag comes from the
-          -- rule's identity and not from its severity
-          -- (languageServerBase.ts:2183-2189).
-          tags = { M.TAG_UNNECESSARY },
-          message = omp_message(s.kind),
-          data = { rule = "ompDirectiveWithoutFlag", sentinel = s.kind },
-        }
-      end
-    end
+    omp_without_flag(lines, fixed, out, pause)
   end
-
-  -- Rule 2: MPI calls whose argument count disagrees with the binding.
-  local sigs = opts.sigs
-  if not sigs then
-    sigs = {}
-    local ok, mpi = pcall(require, "andrew.fortran.mpi")
-    if ok then
-      mpi.seed(sigs)
-    end
-  end
-
-  local buf_scan = scan.scan_lines(lines, { fixed = fixed })
-  -- The binding is a property of the SCOPE, not of the file or the project: a
-  -- `use mpi` module and an `include 'mpif.h'` subroutine share files.
-  local scopes = M.mpi_scopes(buf_scan.masked, buf_scan.defs)
-  for _, site in ipairs(IH.call_sites(buf_scan, sigs)) do
-    local binding = opts.binding or scopes[site.lnum]
-    -- A project that defines its own MPI_SEND wrapper owns the name: the
-    -- wrapper's real dummy list is what the call must match, and the standard
-    -- binding says nothing about it. Under `use mpi` the compiler checks the
-    -- call against the module's interface and reports a short one itself.
-    if not project[site.lname] and binding ~= "mpi" then
-      local entry = M.mpi_subroutine(site.lname)
-      if entry then
-        local slots, closed = IH.arg_slots(buf_scan.masked, site.lnum, site.open, fixed)
-        -- An unclosed list is a statement the walker could not follow to its
-        -- end (truncated, over the continuation budget, unbalanced). Its count
-        -- is a lower bound, not a count, and reporting it would fire on every
-        -- half-typed line.
-        if closed then
-          local given = #slots
-          local required, total = M.arity(entry, binding)
-          if given < required or given > total then
-            local missing = {}
-            for i = given + 1, required do
-              missing[#missing + 1] = entry.interface[i].name
-            end
-            local masked = buf_scan.masked[site.lnum] or ""
-            local col = callee_start(masked, site.open) or site.open
-            out[#out + 1] = {
-              range = {
-                start = { line = site.lnum - 1, character = col - 1 },
-                ["end"] = { line = site.lnum - 1, character = col - 1 + #site.lname },
-              },
-              severity = M.SEVERITY.mpiArgumentCount,
-              source = M.SOURCE,
-              code = "mpiArgumentCount",
-              -- The Open MPI man page beats a local rule reference whenever
-              -- the entry carries one: it documents the routine the user got
-              -- wrong, not the rule that noticed.
-              codeDescription = { href = entry.href or M.href("mpiArgumentCount") },
-              message = mpi_message(entry, given, missing, binding),
-              data = { rule = "mpiArgumentCount", callee = site.lname, missing = missing },
-            }
-          end
-        end
-      end
-    end
-  end
+  local buf_scan = scan.scan_lines(lines, { fixed = fixed, pause = pause })
+  mpi_argument_counts(buf_scan, lines, opts, out, pause)
 
   -- Rules 3-7.
-  openmp_scoping(lines, fixed, out)
+  openmp_scoping(lines, fixed, out, pause)
   module_file_name(buf_scan.defs, opts.path, out)
   if type(opts.naming) == "table" then
-    naming_convention(buf_scan, lines, opts.naming, out)
+    naming_convention(buf_scan, lines, opts.naming, out, pause)
   end
-  mpi_reserved_names(buf_scan, out)
+  mpi_reserved_names(buf_scan, out, pause)
 
-  table.sort(out, function(a, b)
-    if a.range.start.line ~= b.range.start.line then
-      return a.range.start.line < b.range.start.line
-    end
-    return a.range.start.character < b.range.start.character
-  end)
-  return out
+  return sorted(out, by_start, pause)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1056,19 +1186,29 @@ end
 --- decide what to offer -- so a quickfix is offered on exactly the lines the
 --- diagnostic is published for, even when the client sends an empty
 --- `context.diagnostics`.
+---
+--- The buffer is read at once; the analysis runs in slices (SLICING) and
+--- `cb` is called when it completes, with the lines it read. Returns the
+--- cancel function: after it, `cb` is not called.
 ---@param bufnr integer
----@param cb fun(diagnostics: table[])
+---@param cb fun(diagnostics: table[], lines: string[]|nil)
+---@return fun() cancel
 function M.compute(bufnr, cb)
   if not vim.api.nvim_buf_is_loaded(bufnr) then
-    return cb({})
+    cb({})
+    return slice.noop
   end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local path = vim.api.nvim_buf_get_name(bufnr)
   local root = scan.project_root(vim.fn.fnamemodify(path, ":h"))
   local fixed = IH.is_fixed(bufnr, path)
-  local openmp = M.openmp_enabled(root)
+  local openmp_on = M.openmp_enabled(root)
 
+  local cancelled, cancel_run = false, slice.noop
   IH.ensure_signatures(root, function(sigs)
+    if cancelled then
+      return
+    end
     -- Anything the project itself defines is not the standard binding. The
     -- index marks builtins explicitly, so the test is a field read rather than
     -- a second scan.
@@ -1078,43 +1218,90 @@ function M.compute(bufnr, cb)
         project[lname] = true
       end
     end
-    local ok, res = pcall(M.analyse, lines, {
-      openmp = openmp,
+    local opts = {
+      openmp = openmp_on,
       fixed = fixed,
       project = project,
       sigs = sigs,
       path = path,
       naming = M.naming(),
-    })
-    cb(ok and res or {})
+    }
+    -- An analysis that raised publishes nothing found, not a stale list.
+    cancel_run = slice.run(function(pause)
+      opts.pause = pause
+      return M.analyse(lines, opts)
+    end, function(diagnostics)
+      cb(diagnostics or {}, lines)
+    end)
   end)
+  return function()
+    cancelled = true
+    cancel_run()
+  end
+end
+
+--- The cancel function of each document's analysis still running for
+--- on_change, by URI.
+---@type table<string, fun()>
+local running = {}
+
+--- The lines each list on_change published was computed from, while the
+--- list lives.
+---@type table<table[], string[]>
+local sources = setmetatable({}, { __mode = "k" })
+
+--- The lines the published list `diagnostics` was computed from: the text
+--- of the version the publish carries. A host that recodes columns
+--- (andrew.fortran.lsp_stdio) recodes them against it, not against the
+--- document's text by the time the publish goes out, which a change arriving
+--- while the analysis ran has made newer. Nil for a list on_change did not
+--- publish (a closed document's empty one).
+---@param diagnostics table[]
+---@return string[]|nil
+function M.source_lines(diagnostics)
+  return sources[diagnostics]
+end
+
+--- Stop the analysis running for `uri`, if any.
+---@param uri string
+local function cancel_running(uri)
+  local cancel = running[uri]
+  if cancel then
+    running[uri] = nil
+    cancel()
+  end
 end
 
 --- textDocument/didOpen and textDocument/didSave. The publish carries the
 --- notification's document version: compute reads the buffer before it
 --- returns, so that is the version of the text diagnosed, even when a newer
---- change arrives while the project index is built.
+--- change arrives while the analysis runs. A newer didOpen / didSave of the
+--- document cancels the run it supersedes, so a stale list is never
+--- published over a fresh one.
 ---@param params table
 ---@param publish fun(uri: string, diagnostics: table[], version: integer|nil)
 function M.on_change(params, publish)
-  local uri = params and params.textDocument and params.textDocument.uri
-  if not uri or type(publish) ~= "function" then
-    return
-  end
-  local bufnr = nvim_compat.uri_to_buffer(uri)
-  if not vim.api.nvim_buf_is_loaded(bufnr) then
-    return
-  end
+  local bufnr = lsp.request_buffer(params)
   -- The filetype gate is the server's, not a guess: a .h include file can be
   -- opened by the same client and is not Fortran source to diagnose.
-  local ok, lsp = pcall(require, "andrew.fortran.lsp")
-  if ok and not lsp.FILETYPES[vim.bo[bufnr].filetype] then
+  if not (bufnr and type(publish) == "function" and lsp.FILETYPES[vim.bo[bufnr].filetype]) then
     return
   end
-  local version = params.textDocument.version
-  M.compute(bufnr, function(diagnostics)
-    publish(uri, diagnostics, version)
+  local document = params.textDocument
+  local uri = document.uri
+  cancel_running(uri)
+  local done = false
+  local cancel = M.compute(bufnr, function(diagnostics, lines)
+    -- A newer run would have cancelled this one: the entry is this run's.
+    done, running[uri] = true, nil
+    sources[diagnostics] = lines
+    publish(uri, diagnostics, document.version)
   end)
+  -- compute may have published already (a cached index and a file analysed
+  -- in one slice); only a run still going is kept.
+  if not done then
+    running[uri] = cancel
+  end
 end
 
 --- textDocument/didClose. A closed document must have its diagnostics
@@ -1124,6 +1311,10 @@ end
 ---@param publish fun(uri: string, diagnostics: table[])
 function M.on_close(params, publish)
   local uri = params and params.textDocument and params.textDocument.uri
+  if uri then
+    -- A run finishing after the close would publish the list withdrawn here.
+    cancel_running(uri)
+  end
   if uri and type(publish) == "function" then
     publish(uri, {})
   end

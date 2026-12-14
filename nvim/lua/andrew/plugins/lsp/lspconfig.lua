@@ -471,6 +471,8 @@ return {
       "--enable_code_actions", -- Advertise codeActionProvider (experimental upstream)
       "--incremental_sync", -- Incremental document sync
       "--notify_init", -- Notify when the workspace scan completes
+      "--hover_language",
+      "fortran", -- Fence tag the markdown injection knows (default fortran90)
       "--max_line_length",
       "132", -- Standard Fortran free-form line length
       "--max_comment_line_length",

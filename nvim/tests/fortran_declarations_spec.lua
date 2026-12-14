@@ -58,7 +58,8 @@
 -- Run with: nvim --headless -u NONE -l tests/fortran_declarations_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
 local test, assert_eq, assert_true = _H.test, _H.assert_eq, _H.assert_true
 local assert_nil, assert_deep_eq = _H.assert_nil, _H.assert_deep_eq
 
@@ -122,15 +123,16 @@ end
 -- Entity lists --------------------------------------------------------------
 
 test("a type declaration declares every name in its entity list", function()
-  assert_deep_eq(decls({ "      LOGICAL IMMOV,IBULK,ISurf" }),
-    { "var:IMMOV", "var:IBULK", "var:ISurf" })
+  assert_deep_eq(
+    decls({ "      LOGICAL IMMOV,IBULK,ISurf" }),
+    { "var:IMMOV", "var:IBULK", "var:ISurf" }
+  )
 end)
 
 test("array bounds do not split entities", function()
   -- Three commas, two variables. Without a depth counter the comma inside
   -- `grid(nx,ny)` opens a new entity and `ny` becomes a phantom declaration.
-  assert_deep_eq(decls({ "      REAL*8 grid(nx,ny),edge(0:mnlc2-1)" }),
-    { "var:grid", "var:edge" })
+  assert_deep_eq(decls({ "      REAL*8 grid(nx,ny),edge(0:mnlc2-1)" }), { "var:grid", "var:edge" })
 end)
 
 test("an initialiser declares nothing", function()
@@ -140,39 +142,56 @@ test("an initialiser declares nothing", function()
 end)
 
 test("the legacy type spellings all parse", function()
-  assert_deep_eq(decls({
-    "      REAL*8 DEPTHZ(nlcz)",
-    "      Real *8 rCenter1(3)",
-    "      CHARACTER (LEN=17) nFile",
-    "      character*(*) label",
-    "      DOUBLE PRECISION acc",
-    "      INTEGER status(MPI_STATUS_SIZE)",
-  }), {
-    "var:DEPTHZ", "var:rCenter1", "var:nFile", "var:label", "var:acc", "var:status",
-  })
+  assert_deep_eq(
+    decls({
+      "      REAL*8 DEPTHZ(nlcz)",
+      "      Real *8 rCenter1(3)",
+      "      CHARACTER (LEN=17) nFile",
+      "      character*(*) label",
+      "      DOUBLE PRECISION acc",
+      "      INTEGER status(MPI_STATUS_SIZE)",
+    }),
+    {
+      "var:DEPTHZ",
+      "var:rCenter1",
+      "var:nFile",
+      "var:label",
+      "var:acc",
+      "var:status",
+    }
+  )
 end)
 
 test("modern declarations with attributes parse", function()
-  assert_deep_eq(decls({
-    "    real(8), intent(inout) :: t",
-    "    integer, parameter :: n = 10",
-    "    type(State), allocatable :: s(:)",
-  }), { "var:t", "var:n", "var:s" })
+  assert_deep_eq(
+    decls({
+      "    real(8), intent(inout) :: t",
+      "    integer, parameter :: n = 10",
+      "    type(State), allocatable :: s(:)",
+    }),
+    { "var:t", "var:n", "var:s" }
+  )
 end)
 
 test("PARAMETER and DIMENSION statements declare names", function()
-  assert_deep_eq(decls({
-    "      PARAMETER(ITTM      =  9)",
-    "      PARAMETER (A=1.0D0, B=2)",
-    "      DIMENSION a(10), b(2,3)",
-  }), { "var:ITTM", "var:A", "var:B", "var:a", "var:b" })
+  assert_deep_eq(
+    decls({
+      "      PARAMETER(ITTM      =  9)",
+      "      PARAMETER (A=1.0D0, B=2)",
+      "      DIMENSION a(10), b(2,3)",
+    }),
+    { "var:ITTM", "var:A", "var:B", "var:a", "var:b" }
+  )
 end)
 
 test("declarations inside comments and strings are not declarations", function()
-  assert_deep_eq(decls({
-    "      ! REAL*8 ghost",
-    "      write(*,*) 'INTEGER phantom'",
-  }), {})
+  assert_deep_eq(
+    decls({
+      "      ! REAL*8 ghost",
+      "      write(*,*) 'INTEGER phantom'",
+    }),
+    {}
+  )
 end)
 
 -- The three faces of `type` -------------------------------------------------
@@ -186,10 +205,13 @@ test("TYPE(x) :: y declares y, TYPE :: X does not declare", function()
 end)
 
 test("TYPE IS / CLASS IS declare nothing", function()
-  assert_deep_eq(decls({
-    "      type is (real)",
-    "      class is (State)",
-  }), {})
+  assert_deep_eq(
+    decls({
+      "      type is (real)",
+      "      class is (State)",
+    }),
+    {}
+  )
 end)
 
 test("a bare DOUBLE is not a declaration", function()
@@ -199,8 +221,7 @@ end)
 -- Procedure headers ---------------------------------------------------------
 
 test("dummy arguments are declared, and the header itself is not a variable", function()
-  assert_deep_eq(decls({ "      SUBROUTINE Diffuse(nnode, dt)" }),
-    { "arg:nnode", "arg:dt" })
+  assert_deep_eq(decls({ "      SUBROUTINE Diffuse(nnode, dt)" }), { "arg:nnode", "arg:dt" })
 end)
 
 test("a type-prefixed function header declares no variable", function()
@@ -210,22 +231,41 @@ test("a type-prefixed function header declares no variable", function()
 end)
 
 test("END statements declare nothing", function()
-  assert_deep_eq(decls({
-    "      end subroutine Diffuse",
-    "      end function Energy",
-  }), {})
+  assert_deep_eq(
+    decls({
+      "      end subroutine Diffuse",
+      "      end function Energy",
+    }),
+    {}
+  )
 end)
 
 -- COMMON blocks -------------------------------------------------------------
 
 test("a COMMON statement declares the block name and every member", function()
-  assert_deep_eq(decls({ "      COMMON/DIFFST/ dift,difx(0:n)" }),
-    { "common:DIFFST", "var:dift", "var:difx" })
+  assert_deep_eq(
+    decls({ "      COMMON/DIFFST/ dift,difx(0:n)" }),
+    { "common:DIFFST", "var:dift", "var:difx" }
+  )
 end)
 
 test("one COMMON statement may hold several blocks", function()
-  assert_deep_eq(decls({ "      COMMON /A/ x, y /B/ z" }),
-    { "common:A", "var:x", "var:y", "common:B", "var:z" })
+  assert_deep_eq(
+    decls({ "      COMMON /A/ x, y /B/ z" }),
+    { "common:A", "var:x", "var:y", "common:B", "var:z" }
+  )
+end)
+
+test("blanks around a COMMON block name are allowed", function()
+  assert_deep_eq(decls({ "      COMMON / A / x, y" }), { "common:A", "var:x", "var:y" })
+end)
+
+test("an unterminated COMMON block name ends the statement", function()
+  -- `COMMON /blk` as it is typed. The entity walk stops on that slash and
+  -- the block-name parse failed on it, which looped forever -- a hang of the
+  -- whole server on a keystroke.
+  assert_deep_eq(decls({ "      COMMON /bta, gamma" }), {})
+  assert_deep_eq(decls({ "      COMMON /A/ x /b" }), { "common:A", "var:x" })
 end)
 
 test("COMMON block continued across lines", function()
@@ -234,7 +274,13 @@ test("COMMON block continued across lines", function()
     "      Xsh(0:n),Ysh(0:n),Zsh(0:n)",
   }
   assert_deep_eq(decls(lines), {
-    "common:XYZDEP", "var:XED", "var:YED", "var:ZED", "var:Xsh", "var:Ysh", "var:Zsh",
+    "common:XYZDEP",
+    "var:XED",
+    "var:YED",
+    "var:ZED",
+    "var:Xsh",
+    "var:Ysh",
+    "var:Zsh",
   })
   local xsh = assert(find(lines, "Xsh"))
   assert_eq(xsh.lnum, 2, "a continued name keeps its own line number:")
@@ -242,10 +288,13 @@ test("COMMON block continued across lines", function()
 end)
 
 test("a continuation with a leading ampersand parses", function()
-  assert_deep_eq(decls({
-    "      integer :: alpha, &",
-    "     &          beta",
-  }), { "var:alpha", "var:beta" })
+  assert_deep_eq(
+    decls({
+      "      integer :: alpha, &",
+      "     &          beta",
+    }),
+    { "var:alpha", "var:beta" }
+  )
 end)
 
 test("names keep their source casing", function()
@@ -280,12 +329,19 @@ test("the rg-backed project scan agrees with a whole-file scan", function()
   table.sort(want)
 
   local got ---@type FortranDeclarationsDecl[]?
-  scan.project_declarations(root,
+  scan.project_declarations(
+    root,
     ---@param result FortranDeclarationsDecl[]
     function(result)
       got = result
-    end)
-  assert_true(vim.wait(10000, function() return got ~= nil end), "declaration scan timed out")
+    end
+  )
+  assert_true(
+    vim.wait(10000, function()
+      return got ~= nil
+    end),
+    "declaration scan timed out"
+  )
   ---@cast got -nil
 
   local have = {} ---@type string[]
@@ -306,12 +362,19 @@ test("a line already consumed as a continuation is not rescanned", function()
   }, root .. "/code/dup.f90")
 
   local got ---@type FortranDeclarationsDecl[]?
-  scan.project_declarations(root,
+  scan.project_declarations(
+    root,
     ---@param result FortranDeclarationsDecl[]
     function(result)
       got = result
-    end)
-  assert_true(vim.wait(10000, function() return got ~= nil end), "declaration scan timed out")
+    end
+  )
+  assert_true(
+    vim.wait(10000, function()
+      return got ~= nil
+    end),
+    "declaration scan timed out"
+  )
   ---@cast got -nil
 
   local seen = {} ---@type table<string, true>
@@ -331,12 +394,19 @@ test("include files are scanned", function()
   vim.fn.writefile({ "      INCLUDE 'commonTTM.h'" }, root .. "/code/main.f90")
 
   local got ---@type FortranDeclarationsDecl[]?
-  scan.project_declarations(root,
+  scan.project_declarations(
+    root,
     ---@param result FortranDeclarationsDecl[]
     function(result)
       got = result
-    end)
-  assert_true(vim.wait(10000, function() return got ~= nil end), "declaration scan timed out")
+    end
+  )
+  assert_true(
+    vim.wait(10000, function()
+      return got ~= nil
+    end),
+    "declaration scan timed out"
+  )
   ---@cast got -nil
 
   local found ---@type FortranDeclarationsDecl?
@@ -388,29 +458,28 @@ end)
 
 test("nesting depth counts program units, not constructs", function()
   local lines = {
-    "      module physics",          -- 1  depth 0
-    "      contains",                -- 2  depth 1
-    "        subroutine Step(t)",    -- 3  depth 1
-    "          integer :: i",        -- 4  depth 2
-    "          do i = 1, 10",        -- 5  depth 2
-    "            if (i > 2) then",   -- 6  depth 2
-    "              t = t + 1",       -- 7  depth 2
-    "            end if",            -- 8  depth 2
-    "          end do",              -- 9  depth 2
-    "        end subroutine Step",   -- 10 depth 1
-    "      end module physics",      -- 11 depth 0
+    "      module physics", -- 1  depth 0
+    "      contains", -- 2  depth 1
+    "        subroutine Step(t)", -- 3  depth 1
+    "          integer :: i", -- 4  depth 2
+    "          do i = 1, 10", -- 5  depth 2
+    "            if (i > 2) then", -- 6  depth 2
+    "              t = t + 1", -- 7  depth 2
+    "            end if", -- 8  depth 2
+    "          end do", -- 9  depth 2
+    "        end subroutine Step", -- 10 depth 1
+    "      end module physics", -- 11 depth 0
   }
   local r = scan.scan_lines(lines)
-  assert_deep_eq(scan.nesting_depths(r.masked, r.defs),
-    { 0, 1, 1, 2, 2, 2, 2, 2, 2, 1, 0 })
+  assert_deep_eq(scan.nesting_depths(r.masked, r.defs), { 0, 1, 1, 2, 2, 2, 2, 2, 2, 1, 0 })
 end)
 
 test("a bare END closes a unit", function()
   local lines = {
-    "      SUBROUTINE Step()",  -- 1  depth 0
-    "      REAL*8 x",           -- 2  depth 1
-    "      END",                -- 3  depth 0
-    "      SUBROUTINE Next()",  -- 4  depth 0
+    "      SUBROUTINE Step()", -- 1  depth 0
+    "      REAL*8 x", -- 2  depth 1
+    "      END", -- 3  depth 0
+    "      SUBROUTINE Next()", -- 4  depth 0
   }
   local r = scan.scan_lines(lines)
   assert_deep_eq(scan.nesting_depths(r.masked, r.defs), { 0, 1, 0, 0 })
@@ -422,22 +491,30 @@ test("references are found, classified, and skip comments and strings", function
   local root = tmp_project()
   vim.fn.writefile({ "      COMMON/DIFFST/ dift" }, root .. "/code/common.h")
   vim.fn.writefile({
-    "      SUBROUTINE Step()",           -- 1
-    "      INCLUDE 'common.h'",          -- 2
-    "      dift = 1.0d0",                -- 3
-    "!     dift = 2.0d0",                -- 4  comment only
-    "      write(*,*) 'dift'",           -- 5  string only
-    "      dift = dift/4.0d0",           -- 6  twice on one line
-    "      END SUBROUTINE Step",         -- 7
+    "      SUBROUTINE Step()", -- 1
+    "      INCLUDE 'common.h'", -- 2
+    "      dift = 1.0d0", -- 3
+    "!     dift = 2.0d0", -- 4  comment only
+    "      write(*,*) 'dift'", -- 5  string only
+    "      dift = dift/4.0d0", -- 6  twice on one line
+    "      END SUBROUTINE Step", -- 7
   }, root .. "/code/step.f90")
 
   local refs ---@type FortranDeclarationsRef[]?
-  scan.project_references(root, "dift",
+  scan.project_references(
+    root,
+    "dift",
     ---@param result FortranDeclarationsRef[]
     function(result)
       refs = result
-    end)
-  assert_true(vim.wait(10000, function() return refs ~= nil end), "reference scan timed out")
+    end
+  )
+  assert_true(
+    vim.wait(10000, function()
+      return refs ~= nil
+    end),
+    "reference scan timed out"
+  )
   ---@cast refs -nil
 
   local at = {} ---@type table<string, string>
@@ -468,12 +545,20 @@ test("a call statement is labelled among the references", function()
   }, root .. "/code/p.f90")
 
   local refs ---@type FortranDeclarationsRef[]?
-  scan.project_references(root, "Heating",
+  scan.project_references(
+    root,
+    "Heating",
     ---@param result FortranDeclarationsRef[]
     function(result)
       refs = result
-    end)
-  assert_true(vim.wait(10000, function() return refs ~= nil end), "reference scan timed out")
+    end
+  )
+  assert_true(
+    vim.wait(10000, function()
+      return refs ~= nil
+    end),
+    "reference scan timed out"
+  )
   ---@cast refs -nil
 
   local at = {} ---@type table<string, string>
@@ -487,12 +572,20 @@ end)
 
 test("a non-identifier is refused rather than injected into the regex", function()
   local refs ---@type FortranDeclarationsRef[]?
-  scan.project_references(vim.fn.tempname(), "a|b",
+  scan.project_references(
+    vim.fn.tempname(),
+    "a|b",
     ---@param result FortranDeclarationsRef[]
     function(result)
       refs = result
-    end)
-  assert_true(vim.wait(5000, function() return refs ~= nil end), "call did not return")
+    end
+  )
+  assert_true(
+    vim.wait(5000, function()
+      return refs ~= nil
+    end),
+    "call did not return"
+  )
   assert_deep_eq(refs, {})
 end)
 

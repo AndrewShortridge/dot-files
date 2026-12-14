@@ -8,7 +8,7 @@
 -- and none of them is visible to any other test.
 --
 --   1. Byte drift. The design fixes the target output literally (port-design
---      sections A1-A5): the `(kind) ` prefix INSIDE the fence, a bare `---`
+--      sections A1-A5): the `(kind)` line ABOVE the fence, a bare `---`
 --      between fence and prose ONLY when both halves exist, one dummy per
 --      line at four spaces ONLY when there is more than one dummy, the `::`
 --      column aligned across the dummy block. Every one of those is a
@@ -37,9 +37,13 @@
 --     is ignored -- the single most consequential fact about `ierror`.
 --   * "dim attaches to the name" fails if `dim` is dropped or moved onto the
 --     type, which is not Fortran.
---   * "hover A1 is byte-exact" fails on ANY of: losing the `(kind) ` prefix,
---     moving it outside the fence, dropping the `---`, changing the fence
+--   * "hover A1 is byte-exact" fails on ANY of: losing the `(kind)` line,
+--     moving it into the fence, dropping the `---`, changing the fence
 --     language, reordering the body blocks, or changing the trailer join.
+--   * "the kind label stays outside the fence" fails if the label goes back
+--     into the fortran fence, where `(function) f()` is no longer Fortran and
+--     the editor's highlighter colours the label (and `read` inside
+--     `omp_get_thread_num`) as code.
 --   * "no rule without both halves" fails if the `---` is emitted
 --     unconditionally: a keyword hover then opens with a horizontal rule.
 --   * "label replaces the name on the first line only" fails if the override
@@ -75,7 +79,8 @@
 -- Run with: nvim --headless -u NONE -l tests/fortran_render_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
 local test, assert_eq, assert_true = _H.test, _H.assert_eq, _H.assert_true
 local assert_nil, assert_deep_eq = _H.assert_nil, _H.assert_deep_eq
 
@@ -257,16 +262,19 @@ end)
 
 test("format_signature: the :: column is aligned across the dummy block", function()
   local got = render.format_signature(mpi_comm_rank())
-  assert_eq(got, table.concat({
-    "MPI_Comm_rank(",
-    "    comm,",
-    "    rank,",
-    "    ierror",
-    ")",
-    "  integer, intent(in)  :: comm",
-    "  integer, intent(out) :: rank",
-    "  integer, intent(out) :: ierror",
-  }, "\n"))
+  assert_eq(
+    got,
+    table.concat({
+      "MPI_Comm_rank(",
+      "    comm,",
+      "    rank,",
+      "    ierror",
+      ")",
+      "  integer, intent(in)  :: comm",
+      "  integer, intent(out) :: rank",
+      "  integer, intent(out) :: ierror",
+    }, "\n")
+  )
 end)
 
 test("format_signature: optional renders in the attribute column, dim on the name", function()
@@ -278,17 +286,30 @@ test("format_signature: optional renders in the attribute column, dim on the nam
 end)
 
 test("format_signature: a function appends its result declaration", function()
-  assert_eq(render.format_signature(omp_get_wtime()), "omp_get_wtime()\n  double precision :: omp_get_wtime")
+  assert_eq(
+    render.format_signature(omp_get_wtime()),
+    "omp_get_wtime()\n  double precision :: omp_get_wtime"
+  )
 end)
 
 test("format_signature: a constant renders a parameter declaration", function()
-  assert_eq(render.format_signature(mpi_comm_world()), "MPI_COMM_WORLD\n  integer, parameter :: MPI_COMM_WORLD = 0")
+  assert_eq(
+    render.format_signature(mpi_comm_world()),
+    "MPI_COMM_WORLD\n  integer, parameter :: MPI_COMM_WORLD = 0"
+  )
 end)
 
 test("format_signature: clause, keyword and directive render one line", function()
   assert_eq(render.format_signature(private_clause()), "PRIVATE(list)")
   assert_eq(render.format_signature(allocatable_kw()), "allocatable")
-  assert_eq(render.format_signature({ name = "PARALLEL DO", kind = "directive", signature = "!$OMP PARALLEL DO [clauses]" }), "!$OMP PARALLEL DO [clauses]")
+  assert_eq(
+    render.format_signature({
+      name = "PARALLEL DO",
+      kind = "directive",
+      signature = "!$OMP PARALLEL DO [clauses]",
+    }),
+    "!$OMP PARALLEL DO [clauses]"
+  )
 end)
 
 test("format_signature: compact display collapses the call line", function()
@@ -304,7 +325,9 @@ end)
 test("format_signature: vim.g.fortran_signature_display selects the mode", function()
   local saved = vim.g.fortran_signature_display
   vim.g.fortran_signature_display = "compact"
-  assert_true(render.format_signature(mpi_comm_rank()):find("MPI_Comm_rank(comm, rank, ierror)", 1, true) == 1)
+  assert_true(
+    render.format_signature(mpi_comm_rank()):find("MPI_Comm_rank(comm, rank, ierror)", 1, true) == 1
+  )
   vim.g.fortran_signature_display = "formatted"
   assert_true(render.format_signature(mpi_comm_rank()):find("MPI_Comm_rank(\n", 1, true) == 1)
   vim.g.fortran_signature_display = saved
@@ -314,8 +337,9 @@ end)
 
 test("hover: design A1 is byte-exact", function()
   local expected = [==[
+(subroutine)
 ```fortran
-(subroutine) MPI_Comm_rank(
+MPI_Comm_rank(
     comm,
     rank,
     ierror
@@ -340,42 +364,79 @@ Get the calling process's rank within a communicator.
   assert_eq(got.value, expected)
 end)
 
-test("hover: the kind prefix lives inside the fence", function()
+test("hover: the kind label stays outside the fence", function()
   local v = render.hover(private_clause()).value ---@type string
-  assert_eq(v:sub(1, #"```fortran\n(clause) PRIVATE(list)\n```"), "```fortran\n(clause) PRIVATE(list)\n```")
+  assert_eq(
+    v:sub(1, #"(clause)\n```fortran\nPRIVATE(list)\n```"),
+    "(clause)\n```fortran\nPRIVATE(list)\n```"
+  )
 end)
 
 test("hover: the rule appears only when both halves are non-empty", function()
-  assert_eq(render.hover({ name = "allocatable", kind = "keyword" }).value, "```fortran\n(keyword) allocatable\n```")
+  assert_eq(
+    render.hover({ name = "allocatable", kind = "keyword" }).value,
+    "(keyword)\n```fortran\nallocatable\n```"
+  )
   assert_true(render.hover(allocatable_kw()).value:find("\n```\n---\n", 1, true) ~= nil)
 end)
 
 test("hover: label replaces the display name on the first line only", function()
   local v = render.hover(mpi_comm_rank(), "mpi_comm_rank").value ---@type string
-  assert_true(v:find("```fortran\n(subroutine) mpi_comm_rank(\n", 1, true) == 1, v)
+  assert_true(v:find("(subroutine)\n```fortran\nmpi_comm_rank(\n", 1, true) == 1, v)
   assert_true(v:find("  integer, intent(in)  :: comm", 1, true) ~= nil)
   local c = render.hover(mpi_comm_world(), "mpi_comm_world").value ---@type string
-  assert_true(c:find("(constant) mpi_comm_world\n  integer, parameter :: MPI_COMM_WORLD = 0", 1, true) ~= nil, c)
+  assert_true(
+    c:find("```fortran\nmpi_comm_world\n  integer, parameter :: MPI_COMM_WORLD = 0", 1, true) ~= nil,
+    c
+  )
 end)
 
 test("hover: A3 keeps a zero-dummy function on one line", function()
   local v = render.hover(omp_get_wtime()).value ---@type string
-  assert_true(v:find("```fortran\n(function) omp_get_wtime()\n  double precision :: omp_get_wtime\n```\n---\n", 1, true) == 1, v)
+  assert_true(
+    v:find(
+      "(function)\n```fortran\nomp_get_wtime()\n  double precision :: omp_get_wtime\n```\n---\n",
+      1,
+      true
+    ) == 1,
+    v
+  )
   assert_true(v:find("**Returns** Wall-clock seconds", 1, true) ~= nil)
-  assert_true(v:find("**Module** `omp_lib` (`!$ use omp_lib`) · **Standard** OpenMP 2.0 · **See also** `omp_get_wtick`, `MPI_Wtime`", 1, true) ~= nil, v)
+  assert_true(
+    v:find(
+      "**Module** `omp_lib` (`!$ use omp_lib`) · **Standard** OpenMP 2.0 · **See also** `omp_get_wtick`, `MPI_Wtime`",
+      1,
+      true
+    ) ~= nil,
+    v
+  )
 end)
 
 test("hover: A5 renders the constant value and the mpi binding", function()
   local v = render.hover(mpi_comm_world()).value ---@type string
-  assert_true(v:find("```fortran\n(constant) MPI_COMM_WORLD\n  integer, parameter :: MPI_COMM_WORLD = 0\n```\n---\n", 1, true) == 1, v)
-  assert_true(v:find("**Binding** `mpi` (`include 'mpif.h'`); the value is implementation-defined", 1, true) ~= nil, v)
+  assert_true(
+    v:find(
+      "(constant)\n```fortran\nMPI_COMM_WORLD\n  integer, parameter :: MPI_COMM_WORLD = 0\n```\n---\n",
+      1,
+      true
+    ) == 1,
+    v
+  )
+  assert_true(
+    v:find("**Binding** `mpi` (`include 'mpif.h'`); the value is implementation-defined", 1, true)
+      ~= nil,
+    v
+  )
 end)
 
 -- body -----------------------------------------------------------------------
 
 test("body: parameters follow interface order and skip undocumented dummies", function()
   local b = render.body(mpi_bcast())
-  assert_true(b:find("**Parameters**\n- `count` — Number of entries in the buffer.", 1, true) ~= nil, b)
+  assert_true(
+    b:find("**Parameters**\n- `count` — Number of entries in the buffer.", 1, true) ~= nil,
+    b
+  )
   assert_true(b:find("`buffer`", 1, true) == nil, "undocumented dummy must not get a bullet")
   -- order, not hash order
   local e = mpi_comm_rank()
@@ -388,18 +449,31 @@ end)
 
 test("body: valid_on is backticked names separated by single spaces", function()
   local b = render.body(private_clause())
-  assert_true(b:find("**Valid on** `PARALLEL` `DO` `SECTIONS` `SINGLE` `TASK` `SIMD` `TARGET` `TEAMS`", 1, true) ~= nil, b)
+  assert_true(
+    b:find(
+      "**Valid on** `PARALLEL` `DO` `SECTIONS` `SINGLE` `TASK` `SIMD` `TARGET` `TEAMS`",
+      1,
+      true
+    ) ~= nil,
+    b
+  )
 end)
 
 test("body: example is wrapped in a fortran fence under its own header", function()
   local b = render.body(private_clause())
-  assert_true(b:find("**Example**\n```fortran\n!$omp parallel do private(i, tmp)\n```", 1, true) ~= nil, b)
+  assert_true(
+    b:find("**Example**\n```fortran\n!$omp parallel do private(i, tmp)\n```", 1, true) ~= nil,
+    b
+  )
 end)
 
 test("body: the trailer is one paragraph joined with a middle dot", function()
   local b = render.body(private_clause())
   local tail = b:match("\n\n([^\n]+)$")
-  assert_eq(tail, "**Standard** OpenMP 5.2 §5.4.3 · **See also** `FIRSTPRIVATE`, `LASTPRIVATE`, `SHARED`")
+  assert_eq(
+    tail,
+    "**Standard** OpenMP 5.2 §5.4.3 · **See also** `FIRSTPRIVATE`, `LASTPRIVATE`, `SHARED`"
+  )
   -- a module that is neither mpi nor omp_lib contributes no binding line
   assert_true(b:find("**Module**", 1, true) == nil, b)
 end)
@@ -411,11 +485,11 @@ end)
 
 -- completion_doc -------------------------------------------------------------
 
-test("completion_doc: identical to hover minus the kind prefix", function()
+test("completion_doc: identical to hover minus the kind label", function()
   local e = mpi_comm_rank()
   local hover = render.hover(e).value ---@type string
   local doc = render.completion_doc(e).value ---@type string
-  assert_eq(doc, (hover:gsub("^```fortran\n%(subroutine%) ", "```fortran\n")))
+  assert_eq(doc, (hover:gsub("^%(subroutine%)\n", "")))
   assert_true(doc:find("(subroutine)", 1, true) == nil)
   assert_eq(render.completion_doc(e).kind, "markdown")
 end)
@@ -513,10 +587,7 @@ test("doc_to_markdown: @param becomes a bullet, continuations join", function()
     "- `n` — the size continuation"
   )
   -- a line indented no further than the marker ends the field
-  assert_eq(
-    render.doc_to_markdown("!> @param n  the size\n!> after"),
-    "- `n` — the size\nafter"
-  )
+  assert_eq(render.doc_to_markdown("!> @param n  the size\n!> after"), "- `n` — the size\nafter")
 end)
 
 test("doc_to_markdown: a :: literal block becomes a fence", function()

@@ -26,7 +26,8 @@ line; the range covers the sentinel and the directive word after it.
 **What never fires it.**
 
 * **Another vendor's sentinel.** OpenMP 5.2 §3.2.2 requires a space, a tab or the end of
-  the line after the conditional `!$`, and whitespace after `!$omp`. A `$` glued to a
+  the line after the conditional `!$` (fixed form: blanks or a statement label in columns
+  3-5), and whitespace after `!$omp`. A `$` glued to a
   word is somebody else's: `!$acc parallel loop` is OpenACC, `!$dir` is a compiler
   directive, `!$x = 1` is neither. None of them has anything to do with `-fopenmp`, and
   none of them is reported.
@@ -318,6 +319,21 @@ vim.g.fortran_naming = {
 The stdio host (Helix) has no `vim.g`; it takes the same table from the editor's
 `initializationOptions.naming`, which wins over the global when both are present.
 `tests/lsp_server_config_spec.lua` fails when the two tables differ.
+
+### `initializationOptions.semanticTokens`
+
+`true` makes the server advertise semantic tokens and answer
+`textDocument/semanticTokens/full` and `/range` with the colouring Neovim paints itself:
+MPI names (`fortranMpi`: routines and their `PMPI_` profiling names, constants, the
+`mpi_f08` handle types, the `mpi` and `mpi_f08` modules), the `omp_lib` runtime and its
+constants, the `!$` sentinels and the directive and clause names of `!$omp` lines
+(`fortranOpenmp`). A `!$ …` conditional-compilation line is coloured as code. Nothing in
+a comment, a string (continued strings included) or a fixed-form sequence field
+(columns 73-80) is a token, nor is a component (`a%mpi_init`) or a name with a `$` in it
+(`mpi_init$`). Off unless set: Neovim keeps its extmarks and Helix its tree-sitter
+colours. Zed sets it and themes the two types with `semantic_token_rules`. The server never sends
+`workspace/semanticTokens/refresh`; the tokens depend on the text alone, and Zed asks
+again after each edit.
 
 ---
 

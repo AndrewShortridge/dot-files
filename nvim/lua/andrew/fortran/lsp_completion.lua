@@ -71,10 +71,10 @@
 
 local M = {}
 
+local lsp = require("andrew.fortran.lsp")
 local openmp = require("andrew.fortran.openmp")
 local registry = require("andrew.fortran.registry")
 local render = require("andrew.fortran.render")
-local nvim_compat = require("andrew.utils.nvim_compat")
 
 --- LSP CompletionItemKind for each registry kind.
 local KIND = {
@@ -240,12 +240,24 @@ end
 -- ---------------------------------------------------------------------------
 
 --- The identifier being typed, ending at `col` (0-based byte offset).
+---
+--- The prefix must be the WHOLE word before the cursor. A client's word is
+--- wider than a Fortran name: Zed and blink both count digits (and Zed any
+--- letter) as word characters, so they ask on `x = 2|` and match what comes
+--- back against `2`. An empty prefix there used to answer the whole registry,
+--- `MPI_2COMPLEX` matched the `2`, and Zed's Enter-accepts turned `x = 2`⏎
+--- into `x = 2MPI_2COMPLEX`. A number (`2`, `1e5`, `1.0_dp`'s `0_dp`) or a
+--- word with a non-ASCII byte in it names nothing this server knows, so the
+--- answer there is nil: offer nothing.
 ---@param line string
 ---@param col integer
----@return string prefix lowercase, "" when none
+---@return string|nil prefix lowercase, "" at no word, nil at a word that is not a Fortran name
 local function typed_prefix(line, col)
-  local before = line:sub(1, col)
-  return (before:match("([%a_][%w_]*)$") or ""):lower()
+  local word = line:sub(1, col):match("[%w_\128-\255]*$")
+  if word == "" or word:find("^[%a_][%w_]*$") then
+    return word:lower()
+  end
+  return nil
 end
 
 --- Length-preserving comment/string mask of `line`, lowercased.
@@ -281,25 +293,6 @@ local function in_comment(line, col, fixed)
   return m:sub(i, i) ~= line:sub(i, i):lower()
 end
 
---- `line` with a bare `!$` conditional-compilation sentinel blanked out.
----
---- `!$ use omp_lib` is ORDINARY Fortran that only compiles under -fopenmp, so
---- the text after the sentinel must complete like code -- but the masker (and
---- every compiler without the flag) sees a comment and blanks the whole line.
---- Blanking just the two sentinel bytes is length-preserving, so every column
---- still means what it meant. Directive lines never reach here, and neither
---- does `!$acc`: an OpenACC line is a comment to a Fortran compiler and must
---- complete like one.
----@param line string
----@return string
-local function code_view(line)
-  local kind, sentinel = openmp.sentinel(line)
-  if kind ~= "conditional" or not sentinel then
-    return line
-  end
-  return (" "):rep(sentinel) .. line:sub(sentinel + 1)
-end
-
 --- Where the cursor sits on an OpenMP directive line.
 ---
 --- Returns `nil` when `line` is not an `!$OMP` line at all -- a bare `!$`
@@ -314,9 +307,10 @@ end
 ---@param line string
 ---@param col integer 0-based byte offset
 ---@param prefix string the identifier being typed
+---@param fixed boolean|nil fixed-form source
 ---@return { clause: boolean, head: string }|nil
-local function directive_context(line, col, prefix)
-  local kind, sentinel = openmp.sentinel(line)
+local function directive_context(line, col, prefix, fixed)
+  local kind, sentinel = openmp.sentinel(line, fixed)
   if kind ~= "directive" or not sentinel then
     return nil
   end
@@ -341,10 +335,11 @@ end
 --- edit of a line that already has a directive on it, not a fresh sentinel.
 ---@param line string
 ---@param col integer 0-based byte offset of the cursor
+---@param fixed boolean|nil fixed-form source
 ---@return integer|nil send 1-based byte index of the sentinel's `$`
-local function sentinel_window(line, col)
+local function sentinel_window(line, col, fixed)
   local before = line:sub(1, col)
-  local _, send = before:find("^%s*[!cC%*]%$")
+  local send = openmp.sentinel_end(before, fixed)
   if not send then
     return nil
   end
@@ -550,6 +545,331 @@ end
 -- The answer
 -- ---------------------------------------------------------------------------
 
+--- The `$` trigger's own window: every directive, as `omp <directive>`.
+---@param lnum integer 0-based line
+---@param send integer 1-based byte index of the sentinel's `$`
+---@param col integer 0-based byte offset of the cursor
+---@return table[]
+local function sentinel_answer(lnum, send, col)
+  local srange = {
+    start = { line = lnum, character = send },
+    ["end"] = { line = lnum, character = col },
+  }
+  local out = {}
+  for _, c in ipairs((directive_candidates())) do
+    out[#out + 1] = sentinel_item(c.lname, c.entry, srange)
+  end
+  return out
+end
+
+--- Whether the clause `entry` may follow the directive `dir`.
+---
+--- When the directive is identifiable, its own clause list (`allowed`)
+--- decides; `valid_on` is the fallback for the directives that carry no list,
+--- and an unidentifiable head allows everything.
+---@param entry table
+---@param dir table|nil
+---@param allowed table<string, boolean>|nil
+---@return boolean
+local function clause_allowed(entry, dir, allowed)
+  if allowed then
+    return allowed[entry.name:lower()] == true
+  end
+  if not dir or type(entry.valid_on) ~= "table" then
+    return true
+  end
+  local want = (dir.name or ""):lower():gsub(" ", "_")
+  for _, on in ipairs(entry.valid_on) do
+    if on:lower():gsub(" ", "_") == want then
+      return true
+    end
+  end
+  return false
+end
+
+--- The answer on an `!$OMP` line: directives right after the sentinel, the
+--- named directive's clauses after a directive word.
+---@param ctx { clause: boolean, head: string }
+---@param p string lowercase typed prefix
+---@param range table
+---@return table[]
+local function directive_answer(ctx, p, range)
+  local dirs, clauses = directive_candidates()
+  local out = {}
+  if not ctx.clause then
+    for _, c in ipairs(dirs) do
+      if matches(c.lname, p) then
+        out[#out + 1] = directive_item(c.lname, c.entry, range, p)
+      end
+    end
+    return out
+  end
+  local dir = head_directive(ctx.head)
+  local allowed = nil
+  if dir and type(dir.clauses) == "table" then
+    allowed = {}
+    for _, name in ipairs(dir.clauses) do
+      allowed[name:lower()] = true
+    end
+  end
+  for _, c in ipairs(clauses) do
+    if clause_allowed(c.entry, dir, allowed) and matches(c.lname, p) then
+      out[#out + 1] = clause_item(c.lname, c.entry, range)
+    end
+  end
+  return out
+end
+
+--- Statement heads whose next word is the name of the unit they open.
+local OPENS_NAME = { "program", "subroutine", "function", "procedure", "type", "block%s*data" }
+
+--- Units whose `end` statement may repeat their name.
+local ENDS_NAME = {
+  "program",
+  "subroutine",
+  "function",
+  "module",
+  "submodule",
+  "type",
+  "interface",
+  "procedure",
+  "block%s*data",
+}
+
+--- True when the word at the end of `before` is an entity a declaration
+--- declares: after its `::`, outside any parenthesis and before any `=`
+--- (`integer :: i, n|`, but not `integer :: a(MPI_STATUS_S|` or
+--- `integer :: k = MPI_SU|`). A `generic ::` binds `operator(…)` and
+--- `assignment(=)`, keywords both, so it is not a declaration here.
+---@param before string masked, lowercased line up to the cursor
+---@return boolean
+local function declares_name(before)
+  local tail = before:match("::(.*)$")
+  if not tail or before:find("^%s*generic%f[^%w_]") then
+    return false
+  end
+  return not tail:gsub("%b()", ""):find("[(=]")
+end
+
+--- True when the word at the end of `before` names the unit its statement
+--- opens or ends (`program p|`, `end program p|`, `endsubroutine s|`), or an
+--- entity a declaration declares (`integer :: n|`).
+---
+--- That slot holds the user's own name, which no registry entry ever is --
+--- and the keywords that begin with its letters are exactly what Zed's
+--- Enter-accepts used to write there: `end program p`⏎ saved `end program
+--- pointer`. `module` and `interface` OPEN a statement whose next word may be
+--- a keyword (`module procedure`, `interface operator`), so only their `end`
+--- form counts; `type is` is not a word this registry holds.
+---@param before string masked, lowercased line up to the cursor
+---@return boolean
+local function in_name_slot(before)
+  if declares_name(before) then
+    return true
+  end
+  for _, kw in ipairs(OPENS_NAME) do
+    if before:find("%f[%w_]" .. kw .. "%s+[%w_]*$") then
+      return true
+    end
+  end
+  for _, kw in ipairs(ENDS_NAME) do
+    if before:find("%f[%w_]end%s*" .. kw .. "%s+[%w_]*$") then
+      return true
+    end
+  end
+  return false
+end
+
+--- Statements whose closing `)` may be followed by a keyword: a logical `if`
+--- or `where` takes a whole statement, an `if (…)` its `then`.
+local PAREN_HEADS =
+  { ["if"] = true, ["elseif"] = true, ["else"] = true, where = true, forall = true }
+
+--- Statements whose `,` opens an attribute or `only` list of keywords, before
+--- any `::` (`real(dp), alloca|`, `use m, on|`).
+local LIST_HEADS = { type = true, class = true, procedure = true, use = true }
+
+--- What may follow a type keyword in a statement head: a function prefix
+--- (`integer pure function`), never a statement -- `integer n` is a
+--- declaration of `n`.
+local AFTER_TYPE = {
+  ["function"] = true,
+  pure = true,
+  impure = true,
+  elemental = true,
+  recursive = true,
+  module = true,
+}
+
+--- The registry's own keyword set, `{lname = kind}`.
+---@type table<string, string>|nil
+local keyword_kinds = nil
+
+---@return table<string, string>
+local function keywords()
+  if not keyword_kinds then
+    keyword_kinds = {}
+    for _, c in ipairs(ordinary_candidates()) do
+      if c.origin == "keyword" then
+        keyword_kinds[c.lname] = c.entry.kind
+      end
+    end
+  end
+  return keyword_kinds
+end
+
+--- True when `stmt` ends in a keyword list: a declaration's attributes or a
+--- `use`'s `only` before any `::`, or a `generic ::` binding.
+---@param stmt string
+---@param head string the statement's first word
+---@return boolean
+local function list_slot(stmt, head)
+  if head == "generic" then
+    return stmt:find("::%s*$") ~= nil
+  end
+  local listed = LIST_HEADS[head] or keywords()[head] == "type"
+  return listed and stmt:find(",%s*$") ~= nil and not stmt:find("::", 1, true)
+end
+
+--- Which statement keywords may stand where the word being typed starts.
+---
+--- A keyword is a statement head, an attribute in a declaration's list, or
+--- the word after another keyword (`end do`, `select case`, `implicit none`,
+--- `integer function`); it is never an operand. Offered after `=`, `,` or an
+--- operator, the keywords that begin with a variable's letters are what
+--- Zed's Enter-accepts wrote in place of a newline: `x = comm`⏎ became
+--- `x = common`, `do i = 1, n`⏎ `do i = 1, namelist`.
+---@param lead string masked, lowercased line up to the typed word
+---@return table<string, boolean>|boolean allowed true = every keyword, false = none, else that set
+local function keyword_slot(lead)
+  -- The statement this word is in: past any `;`, statement label and
+  -- construct name (`outer: do`, but not a `::`).
+  local stmt = lead:match("[^;]*$"):gsub("^%s*%d+%s", ""):gsub("^%s*[%a_][%w_]*%s*:%f[^:]", "")
+  if not stmt:find("%S") then
+    return true
+  end
+  local head = stmt:match("^%s*([%a_][%w_]*)") or ""
+  if stmt:find("%)%s*$") then
+    return PAREN_HEADS[head] == true
+  end
+  local word = stmt:match("%f[%w_]([%a_][%w_]*)%s+$")
+  if word then
+    local kind = keywords()[word]
+    return kind == "type" and AFTER_TYPE or kind ~= nil
+  end
+  return list_slot(stmt, head)
+end
+
+--- Whether the candidate `c` may stand in a keyword slot answered `kw`.
+---@param c table {lname, entry, origin}
+---@param kw table<string, boolean>|boolean
+---@return boolean
+local function keyword_allowed(c, kw)
+  if c.origin ~= "keyword" or kw == true then
+    return true
+  end
+  return type(kw) == "table" and kw[c.lname] == true
+end
+
+--- The `use mpi` module, which has no registry entry of its own.
+---@param out table[] appended to
+---@param p string lowercase typed prefix
+---@param range table
+local function add_use_extra(out, p, range)
+  for _, extra in ipairs(USE_EXTRA) do
+    if matches(extra.lname, p) then
+      out[#out + 1] = {
+        label = extra.name,
+        kind = KIND.module,
+        detail = "module",
+        labelDetails = { description = extra.name },
+        filterText = extra.name,
+        textEdit = { range = range, newText = extra.name },
+        sortText = sort_text(B_SYMBOL, 9999, extra.lname),
+        data = { k = extra.lname },
+      }
+    end
+  end
+end
+
+--- The masked, lowercased code before the cursor on an ordinary line, or nil
+--- where nothing is completed there: in a comment or string, in the name slot
+--- of a unit, and at an empty prefix on a keystroke.
+---@param line string
+---@param col integer 0-based byte offset of the cursor
+---@param p string lowercase typed prefix
+---@param opts { trigger_kind: integer|nil, fixed: boolean|nil }
+---@return string|nil
+local function ordinary_before(line, col, p, opts)
+  local code = openmp.code_view(line, opts.fixed)
+  if in_comment(code, col, opts.fixed) then
+    return nil
+  end
+  -- An empty prefix on a keystroke would dump the whole registry into the
+  -- menu. Only an explicit invoke (<C-space>) gets that.
+  if p == "" and opts.trigger_kind ~= 1 then
+    return nil
+  end
+  local before = masked(code, opts.fixed):sub(1, col)
+  if in_name_slot(before) then
+    return nil
+  end
+  return before
+end
+
+--- The answer on an ordinary code line: the registry, narrowed after `use`
+--- and `call`.
+---@param line string
+---@param col integer 0-based byte offset of the cursor
+---@param p string lowercase typed prefix
+---@param range table
+---@param opts { trigger_kind: integer|nil, fixed: boolean|nil }
+---@return table[]
+local function ordinary_answer(line, col, p, range, opts)
+  local before = ordinary_before(line, col, p, opts)
+  if not before then
+    return {}
+  end
+  local after_use = before:find("%f[%w_]use%s+[%w_]*$") ~= nil
+  local want = nil
+  if after_use then
+    want = "module"
+  elseif before:find("%f[%w_]call%s+[%w_]*$") then
+    want = "subroutine"
+  end
+  local kw = keyword_slot(before:sub(1, #before - #p))
+  local out = {}
+  for _, c in ipairs(ordinary_candidates()) do
+    if keyword_allowed(c, kw) and (not want or c.entry.kind == want) and matches(c.lname, p) then
+      out[#out + 1] = ordinary_item(c, range)
+    end
+  end
+  if after_use then
+    add_use_extra(out, p, range)
+  end
+  return out
+end
+
+--- True when the typed word already IS one of the `items` (case-insensitive,
+--- as Fortran is).
+---
+--- Then the menu has nothing to complete, and a client whose Enter accepts
+--- the selected item turns the user's newline into an edit: Zed's Enter on
+--- `if (a) then`, `!$omp parallel` or `call MPI_Init` accepted `then`,
+--- `parallel` or a longer `MPI_Init_thread` instead of breaking the line. A
+--- longer name is one more keystroke away, where the word is a prefix again.
+---@param items table[]
+---@param p string lowercase typed prefix
+---@return boolean
+local function completes_word(items, p)
+  for _, it in ipairs(items) do
+    if it.filterText:lower() == p then
+      return true
+    end
+  end
+  return false
+end
+
 --- Completion items for `line` with the cursor at byte `col`.
 ---
 --- Pure: no buffer, no window, no plugin. `opts.line` is the 0-based line
@@ -566,108 +886,28 @@ function M.items(line, col, opts)
   opts = opts or {}
   col = math.max(0, math.min(col or #line, #line))
   local lnum = opts.line or 0
-  local p = typed_prefix(line, col)
-  local range = edit_range(lnum, col, p)
-  local out = {}
 
   -- The `$` trigger's own window, ahead of everything: inside it the line is
   -- not yet a directive line AND not code, so neither branch below answers it.
-  local send = sentinel_window(line, col)
+  local send = sentinel_window(line, col, opts.fixed)
   if send then
-    local dirs = directive_candidates()
-    local srange = {
-      start = { line = lnum, character = send },
-      ["end"] = { line = lnum, character = col },
-    }
-    for _, c in ipairs(dirs) do
-      out[#out + 1] = sentinel_item(c.lname, c.entry, srange)
-    end
-    return out
+    return sentinel_answer(lnum, send, col)
   end
 
-  local ctx = directive_context(line, col, p)
+  local p = typed_prefix(line, col)
+  if not p then
+    return {}
+  end
+  local range = edit_range(lnum, col, p)
+  local ctx = directive_context(line, col, p, opts.fixed)
+  local out
   if ctx then
-    local dirs, clauses = directive_candidates()
-    if not ctx.clause then
-      for _, c in ipairs(dirs) do
-        if matches(c.lname, p) then
-          out[#out + 1] = directive_item(c.lname, c.entry, range, p)
-        end
-      end
-      return out
-    end
-    -- A clause position. When the directive is identifiable, its own clause
-    -- list decides; `valid_on` is the fallback for the directives that carry
-    -- no list, and an unidentifiable head offers everything.
-    local dir = head_directive(ctx.head)
-    local allowed = nil
-    if dir and type(dir.clauses) == "table" then
-      allowed = {}
-      for _, name in ipairs(dir.clauses) do
-        allowed[name:lower()] = true
-      end
-    end
-    for _, c in ipairs(clauses) do
-      local ok = true
-      if allowed then
-        ok = allowed[c.entry.name:lower()] == true
-      elseif dir and type(c.entry.valid_on) == "table" then
-        ok = false
-        for _, on in ipairs(c.entry.valid_on) do
-          ok = ok or on:lower():gsub(" ", "_") == (dir.name or ""):lower():gsub(" ", "_")
-        end
-      end
-      if ok and matches(c.lname, p) then
-        out[#out + 1] = clause_item(c.lname, c.entry, range)
-      end
-    end
-    return out
+    out = directive_answer(ctx, p, range)
+  else
+    out = ordinary_answer(line, col, p, range, opts)
   end
-
-  -- Ordinary code.
-  local code = code_view(line)
-  if in_comment(code, col, opts.fixed) then
+  if completes_word(out, p) then
     return {}
-  end
-  -- An empty prefix on a keystroke would dump the whole registry into the
-  -- menu. Only an explicit invoke (<C-space>) gets that.
-  if p == "" and opts.trigger_kind ~= 1 then
-    return {}
-  end
-
-  local before = masked(code, opts.fixed):sub(1, col)
-  local after_use = before:find("%f[%w_]use%s+[%w_]*$") ~= nil
-  local after_call = before:find("%f[%w_]call%s+[%w_]*$") ~= nil
-
-  for _, c in ipairs(ordinary_candidates()) do
-    local kind = c.entry.kind
-    local want
-    if after_use then
-      want = kind == "module"
-    elseif after_call then
-      want = kind == "subroutine"
-    else
-      want = true
-    end
-    if want and matches(c.lname, p) then
-      out[#out + 1] = ordinary_item(c, range)
-    end
-  end
-  if after_use then
-    for _, extra in ipairs(USE_EXTRA) do
-      if matches(extra.lname, p) then
-        out[#out + 1] = {
-          label = extra.name,
-          kind = KIND.module,
-          detail = "module",
-          labelDetails = { description = extra.name },
-          filterText = extra.name,
-          textEdit = { range = range, newText = extra.name },
-          sortText = sort_text(B_SYMBOL, 9999, extra.lname),
-          data = { k = extra.lname },
-        }
-      end
-    end
   end
   return out
 end
@@ -680,17 +920,13 @@ end
 ---@param params table
 ---@param cb fun(err: table|nil, result: table|nil)
 function M.complete(params, cb)
-  local uri = params and params.textDocument and params.textDocument.uri
   local pos = params and params.position
-  if not (uri and pos) then
-    return cb(nil, nil)
-  end
-  local bufnr = nvim_compat.uri_to_buffer(uri)
-  if not vim.api.nvim_buf_is_loaded(bufnr) then
+  local bufnr = pos and lsp.request_buffer(params)
+  if not bufnr then
     return cb(nil, nil)
   end
   local lnum = pos.line or 0
-  local line = (vim.api.nvim_buf_get_lines(bufnr, lnum, lnum + 1, false) or {})[1]
+  local line = vim.api.nvim_buf_get_lines(bufnr, lnum, lnum + 1, false)[1]
   if not line then
     return cb(nil, nil)
   end
@@ -699,7 +935,13 @@ function M.complete(params, cb)
     trigger_kind = (params.context or {}).triggerKind,
     fixed = require("andrew.fortran.scan").is_fixed(bufnr),
   })
-  return cb(nil, { isIncomplete = false, items = ok and items or {} })
+  -- Incomplete, always: the answer for a longer word is NOT the client-side
+  -- filter of a shorter one's. `th` offers `then`, and `then` must offer
+  -- nothing -- but Zed, given a complete list, filters the `th` menu on
+  -- `e` and `n` without asking again, and its Enter accepted the stale
+  -- `then` instead of breaking the line. Asking again costs one items()
+  -- call, well under a millisecond (fortran_lsp_completion_spec pins 5 ms).
+  return cb(nil, { isIncomplete = true, items = ok and items or {} })
 end
 
 --- completionItem/resolve -- adds exactly one field, `documentation`.

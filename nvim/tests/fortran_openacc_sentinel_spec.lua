@@ -40,7 +40,8 @@
 -- Run with: nvim --headless -u NONE -l tests/fortran_openacc_sentinel_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
 local test, assert_eq, assert_true, assert_false, assert_nil =
   _H.test, _H.assert_eq, _H.assert_true, _H.assert_false, _H.assert_nil
 
@@ -74,33 +75,35 @@ test("an OpenACC or vendor sentinel is not an OpenMP line", function()
 end)
 
 test("the OpenMP directive sentinel is recognised in both forms", function()
-  for _, line in ipairs({
-    "!$omp",
-    "!$OMP PARALLEL",
-    "!$omp parallel do private(i)",
-    "      !$OMP END PARALLEL DO",
-    "!$omp& reduction(+:s)",
-    "c$omp parallel",
-    "C$OMP PARALLEL DO",
-    "*$omp barrier",
+  for _, case in ipairs({
+    { "!$omp", false },
+    { "!$OMP PARALLEL", false },
+    { "!$omp parallel do private(i)", false },
+    { "      !$OMP END PARALLEL DO", false },
+    { "!$omp& reduction(+:s)", false },
+    { "c$omp parallel", true },
+    { "C$OMP PARALLEL DO", true },
+    { "*$omp barrier", true },
   }) do
-    assert_eq(omp.sentinel(line), "directive", "`" .. line .. "` kind:")
-    assert_true(omp.is_directive(line), "`" .. line .. "`:")
+    local line, fixed = case[1], case[2]
+    assert_eq(omp.sentinel(line, fixed), "directive", "`" .. line .. "` kind:")
+    assert_true(omp.is_directive(line, fixed), "`" .. line .. "`:")
   end
 end)
 
-test("the conditional-compilation sentinel still counts as an OpenMP line", function()
+test("the conditional-compilation sentinel is OpenMP, and code", function()
   -- `!$ tid = omp_get_thread_num()` is live code under -fopenmp and a comment
   -- without it. The boundary after `!$` is a space, a tab or end of line.
-  for _, line in ipairs({
-    "!$",
-    "!$ tid = omp_get_thread_num()",
-    "!$\tnthreads = 4",
-    "C$    nthreads = 4",
-    "!$   omp parallel",
+  for _, case in ipairs({
+    { "!$", false },
+    { "!$ tid = omp_get_thread_num()", false },
+    { "!$\tnthreads = 4", false },
+    { "C$    nthreads = 4", true },
+    { "!$   omp parallel", false },
   }) do
-    assert_eq(omp.sentinel(line), "conditional", "`" .. line .. "` kind:")
-    assert_true(omp.is_directive(line), "`" .. line .. "`:")
+    local line, fixed = case[1], case[2]
+    assert_eq(omp.sentinel(line, fixed), "conditional", "`" .. line .. "` kind:")
+    assert_false(omp.is_directive(line, fixed), "`" .. line .. "` is code, no directive:")
   end
 end)
 
@@ -131,8 +134,10 @@ test("completion offers no OpenMP clause on an OpenACC line", function()
   local line = "!$acc parallel loop pri"
   local got = completion.items(line, 23, { trigger_kind = 2 })
   for _, it in ipairs(got) do
-    assert_true(it.detail ~= "clause" and it.detail ~= "directive",
-      "OpenMP syntax leaked onto an OpenACC line as " .. it.label .. ":")
+    assert_true(
+      it.detail ~= "clause" and it.detail ~= "directive",
+      "OpenMP syntax leaked onto an OpenACC line as " .. it.label .. ":"
+    )
   end
   -- An OpenACC line is a comment to a Fortran compiler, so nothing at all.
   assert_eq(#got, 0, "an OpenACC line is a comment and completes like one:")
@@ -160,7 +165,9 @@ test("the highlighter leaves an OpenACC line alone", function()
   highlight.paint(buf, 0, 2)
 
   local acc, omp_row = 0, 0
-  for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, highlight.namespace(), 0, -1, { details = true })) do
+  for _, m in
+    ipairs(vim.api.nvim_buf_get_extmarks(buf, highlight.namespace(), 0, -1, { details = true }))
+  do
     if m[2] == 0 then
       acc = acc + 1
     else

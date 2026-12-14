@@ -72,7 +72,8 @@
 -- Run with: nvim --headless -u NONE -l tests/fortran_lsp_hover_spec.lua
 
 ---@type SpecHelper
-local _H = dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
+local _H =
+  dofile((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\]") .. "/spec_helper.lua")
 local test, assert_eq, assert_true = _H.test, _H.assert_eq, _H.assert_true
 local assert_nil = _H.assert_nil
 
@@ -80,6 +81,7 @@ package.path = vim.fn.stdpath("config") .. "/lua/?.lua;" .. package.path
 
 local hover = require("andrew.fortran.lsp_hover")
 local lsp = require("andrew.fortran.lsp")
+local highlight = require("andrew.fortran.highlight")
 local registry = require("andrew.fortran.registry")
 local render = require("andrew.fortran.render")
 local nvim_compat = require("andrew.utils.nvim_compat")
@@ -163,13 +165,20 @@ test("a clause on a directive line is answered", function()
   local v = value(at(line, "PRIVATE"))
   assert_true(v ~= nil, "PRIVATE is answered:")
   ---@cast v -nil
-  assert_eq(v:sub(1, #"```fortran\n(clause) PRIVATE(list)\n```\n---\n"), "```fortran\n(clause) PRIVATE(list)\n```\n---\n")
+  assert_eq(
+    v:sub(1, #"(clause)\n```fortran\nPRIVATE(list)\n```\n---\n"),
+    "(clause)\n```fortran\nPRIVATE(list)\n```\n---\n"
+  )
   -- PRIVATE is reachable ONLY through registry.directive(). The general index
   -- holds a DIFFERENT `private` -- the Fortran accessibility keyword -- so a
   -- step 2 that called registry.get() would answer the wrong documentation
   -- rather than none, which is the harder bug to notice.
   assert_eq(registry.get("private").kind, "keyword", "the general index holds the Fortran keyword:")
-  assert_eq(registry.directive("private").kind, "clause", "the directive index holds the OpenMP clause:")
+  assert_eq(
+    registry.directive("private").kind,
+    "clause",
+    "the directive index holds the OpenMP clause:"
+  )
 end)
 
 test("a word on a directive line survives masking", function()
@@ -178,22 +187,30 @@ test("a word on a directive line survives masking", function()
   local line = "      !$OMP PARALLEL DO"
   assert_true(at(line, "PARALLEL") ~= nil, "PARALLEL is found on a masked-out line:")
   local v = value(at(line, "DO"))
-  assert_true(v ~= nil and v:find("(directive) !$OMP DO [clauses]", 1, true) ~= nil,
-    "DO is the worksharing construct here, not the Fortran DO statement:")
+  assert_true(
+    v ~= nil and v:find("(directive)\n```fortran\n!$OMP DO [clauses]", 1, true) ~= nil,
+    "DO is the worksharing construct here, not the Fortran DO statement:"
+  )
 end)
 
 test("a directive hover ignores the project oracle", function()
   -- A project variable named `private` must not silence the clause: step 2
   -- returns before step 3 is ever reached.
   local line = "!$OMP PARALLEL DO PRIVATE(i)"
-  assert_true(at(line, "PRIVATE", { locals = { private = true } }) ~= nil, "the clause still answers:")
+  assert_true(
+    at(line, "PRIVATE", { locals = { private = true } }) ~= nil,
+    "the clause still answers:"
+  )
 end)
 
 -- Step 3 -- fortls owns the project -------------------------------------------
 
 test("a name defined in this buffer is fortls's", function()
   local line = "      call heat(t)"
-  assert_nil(at(line, "heat", { locals = { heat = true } }), "the project's own subroutine is not ours:")
+  assert_nil(
+    at(line, "heat", { locals = { heat = true } }),
+    "the project's own subroutine is not ours:"
+  )
 end)
 
 test("a variable declared in this buffer is fortls's", function()
@@ -230,8 +247,14 @@ test("seeded builtins are not project symbols", function()
   -- defines it" would silence every MPI hover this server exists for.
   local line = "      call MPI_Comm_rank(MPI_COMM_WORLD, rank, ierr)"
   local project = { mpi_comm_rank = { name = "MPI_Comm_rank", args = {}, builtin = true } }
-  assert_true(at(line, "MPI_Comm_rank", { project = project }) ~= nil, "a seeded builtin stays ours:")
-  assert_true(hover.is_project_symbol("mpi_comm_rank", nil, project) == false, "and is not a project symbol:")
+  assert_true(
+    at(line, "MPI_Comm_rank", { project = project }) ~= nil,
+    "a seeded builtin stays ours:"
+  )
+  assert_true(
+    hover.is_project_symbol("mpi_comm_rank", nil, project) == false,
+    "and is not a project symbol:"
+  )
 end)
 
 -- Step 4 -- the registry, then the legacy prose -------------------------------
@@ -247,20 +270,26 @@ test("MPI_Comm_rank renders design A1", function()
 
   -- The whole payload is render.hover of the registry entry and nothing else:
   -- no second string builder, no cursor-spelling label.
-  assert_eq(v, render.hover(assert(registry.get("MPI_Comm_rank"))).value, "hover delegates wholly to render:")
+  assert_eq(
+    v,
+    render.hover(assert(registry.get("MPI_Comm_rank"))).value,
+    "hover delegates wholly to render:"
+  )
   assert_eq(res.contents.kind, "markdown", "markdown, not plaintext:")
 
-  -- Design A1, asserted where it is most fragile: the `(kind) ` prefix inside
+  -- Design A1, asserted where it is most fragile: the `(kind)` line above
   -- the fence, the four-space dummy break, the aligned `::` column, the bare
   -- rule, the first prose line, and the ` · `-joined trailer.
-  local head = "```fortran\n(subroutine) MPI_Comm_rank(\n    comm,\n    rank,\n    ierror\n)\n"
+  local head = "(subroutine)\n```fortran\nMPI_Comm_rank(\n    comm,\n    rank,\n    ierror\n)\n"
     .. "  integer, intent(in)  :: comm\n"
     .. "  integer, intent(out) :: rank\n"
     .. "  integer, intent(out) :: ierror\n```\n---\n"
     .. "Get the calling process's rank within a communicator.\n"
   assert_eq(v:sub(1, #head), head, "the A1 fence and first prose line:")
-  assert_true(v:find("**Standard** MPI-1.0 · **See also** `MPI_Comm_size`, `MPI_COMM_WORLD`", 1, true) ~= nil,
-    "the trailer is one ` · `-joined line:")
+  assert_true(
+    v:find("**Standard** MPI-1.0 · **See also** `MPI_Comm_size`, `MPI_COMM_WORLD`", 1, true) ~= nil,
+    "the trailer is one ` · `-joined line:"
+  )
 end)
 
 test("the range covers exactly the word", function()
@@ -272,13 +301,17 @@ test("the range covers exactly the word", function()
   -- `MPI_Comm_rank` starts at byte 12 (1-based) and is 13 bytes long.
   assert_eq(r.start.character, 11, "0-based start byte:")
   assert_eq(r["end"].character, 24, "end is start + length:")
-  assert_eq(line:sub(r.start.character + 1, r["end"].character), "MPI_Comm_rank", "the range slices the word:")
+  assert_eq(
+    line:sub(r.start.character + 1, r["end"].character),
+    "MPI_Comm_rank",
+    "the range slices the word:"
+  )
 end)
 
 test("the cursor spelling does not become the label", function()
   local line = "      call mpi_comm_rank(mpi_comm_world, rank, ierr)"
   local v = assert(value(at(line, "mpi_comm_rank")))
-  assert_true(v:find("(subroutine) MPI_Comm_rank(", 1, true) ~= nil, "the canonical case is shown:")
+  assert_true(v:find("```fortran\nMPI_Comm_rank(", 1, true) ~= nil, "the canonical case is shown:")
 end)
 
 test("a keyword is answered where fortls returns null", function()
@@ -286,7 +319,10 @@ test("a keyword is answered where fortls returns null", function()
   local v = value(at(line, "allocatable"))
   assert_true(v ~= nil, "a keyword is answered:")
   ---@cast v -nil
-  assert_eq(v:sub(1, #"```fortran\n(keyword) allocatable\n```\n---\n"), "```fortran\n(keyword) allocatable\n```\n---\n")
+  assert_eq(
+    v:sub(1, #"(keyword)\n```fortran\nallocatable\n```\n---\n"),
+    "(keyword)\n```fortran\nallocatable\n```\n---\n"
+  )
 end)
 
 test("a constant carries its parameter declaration", function()
@@ -294,8 +330,14 @@ test("a constant carries its parameter declaration", function()
   local v = value(at(line, "MPI_COMM_WORLD"))
   assert_true(v ~= nil, "the constant is answered:")
   ---@cast v -nil
-  assert_true(v:find("```fortran\n(constant) MPI_COMM_WORLD\n  integer, parameter :: MPI_COMM_WORLD = 0\n```", 1, true) == 1,
-    "the value as installed here is in the fence:")
+  assert_true(
+    v:find(
+      "(constant)\n```fortran\nMPI_COMM_WORLD\n  integer, parameter :: MPI_COMM_WORLD = 0\n```",
+      1,
+      true
+    ) == 1,
+    "the value as installed here is in the fence:"
+  )
 end)
 
 test("the legacy prose needs the name to be an intrinsic", function()
@@ -352,7 +394,10 @@ test("no intrinsic is answered while fortls is attached", function()
       assert_true(at(line, name) ~= nil, "`" .. name .. "` still answers with no fortls:")
     end
   end
-  assert_true(checked >= 80, "the JSON's intrinsic overlap is still ~82 names (checked " .. checked .. "):")
+  assert_true(
+    checked >= 80,
+    "the JSON's intrinsic overlap is still ~82 names (checked " .. checked .. "):"
+  )
   assert_eq(#leaked, 0, "intrinsics still answered under fortls: " .. table.concat(leaked, ", "))
 end)
 
@@ -369,7 +414,10 @@ test("what fortls does not know is answered anyway", function()
     { "!$OMP PARALLEL DO PRIVATE(i)", "PRIVATE" },
   }
   for _, c in ipairs(cases) do
-    assert_true(at(c[1], c[2], { fortls = true }) ~= nil, "`" .. c[2] .. "` is answered with fortls attached:")
+    assert_true(
+      at(c[1], c[2], { fortls = true }) ~= nil,
+      "`" .. c[2] .. "` is answered with fortls attached:"
+    )
   end
 end)
 
@@ -389,22 +437,99 @@ test("hover marks fortls from the attached clients", function()
   vim.fn.bufload(buf)
   vim.bo[buf].filetype = "fortran"
   local got, done = nil, false ---@type FortranLspHoverSpecHover|nil, boolean
-  hover.hover({
-    textDocument = { uri = nvim_compat.uri_from_buffer(buf) },
-    position = lsp.to_pos(1, assert(src:find("size", 1, true))),
-  },
-  ---@param _ lsp.ResponseError|nil
-  ---@param result FortranLspHoverSpecHover|nil
-  function(_, result)
-    got, done = result, true
-  end)
-  assert_true(vim.wait(10000, function()
-    return done
-  end, 10), "the handler called back:")
+  hover.hover(
+    {
+      textDocument = { uri = nvim_compat.uri_from_buffer(buf) },
+      position = lsp.to_pos(1, assert(src:find("size", 1, true))),
+    },
+    ---@param _ lsp.ResponseError|nil
+    ---@param result FortranLspHoverSpecHover|nil
+    function(_, result)
+      got, done = result, true
+    end
+  )
+  assert_true(
+    vim.wait(10000, function()
+      return done
+    end, 10),
+    "the handler called back:"
+  )
   assert_true(got ~= nil, "no fortls attached, so the prose is served:")
-  hover.invalidate_locals(buf)
   vim.api.nvim_buf_delete(buf, { force = true })
   vim.fn.delete(dir, "rf")
+end)
+
+-- Agreement with colouring ---------------------------------------------------
+
+--- Does highlight.spans colour 1-based byte `col` of line `lnum` of `lines`?
+---@param lines string[]
+---@param lnum integer
+---@param col integer
+---@return boolean
+local function coloured(lines, lnum, col)
+  for _, s in ipairs((highlight.spans(lines, false))) do
+    if s.line == lnum - 1 and s.start_col < col and col <= s.end_col then
+      return true
+    end
+  end
+  return false
+end
+
+--- The hover answer at (lnum, col) of a real Fortran buffer holding `lines`.
+---@param lines string[]
+---@param lnum integer
+---@param col integer
+---@return FortranLspHoverSpecHover|nil
+local function buffer_hover(lines, lnum, col)
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir .. "/.git", "p")
+  local buf = vim.fn.bufadd(dir .. "/agree.f90")
+  vim.fn.bufload(buf)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].filetype = "fortran"
+  local got, done = nil, false ---@type FortranLspHoverSpecHover|nil, boolean
+  lsp.dispatch(
+    "textDocument/hover",
+    { textDocument = { uri = nvim_compat.uri_from_buffer(buf) }, position = lsp.to_pos(lnum, col) },
+    ---@param _ lsp.ResponseError|nil
+    ---@param result FortranLspHoverSpecHover|nil
+    function(_, result)
+      got, done = result, true
+    end
+  )
+  assert_true(
+    vim.wait(10000, function()
+      return done
+    end, 10),
+    "the handler called back:"
+  )
+  vim.api.nvim_buf_delete(buf, { force = true })
+  vim.fn.delete(dir, "rf")
+  return got
+end
+
+test("hover answers for a library name exactly where it is coloured", function()
+  local continued = { "  print *, 'start &", "  &mpi_init'", "  call mpi_init(ierr)" }
+  -- { what, lines, line, word, coloured and hovered }
+  local cases = {
+    { "a bare call", { "  call mpi_init(ierr)" }, 1, "mpi_init", true },
+    { "a `$` after the name", { "  call mpi_init$(ierr)" }, 1, "mpi_init", false },
+    { "a `$` before the name", { "  x = $mpi_init" }, 1, "mpi_init", false },
+    { "a component", { "  cfg%mpi_init = 1" }, 1, "mpi_init", false },
+    { "a spaced component", { "  cfg % mpi_init = 1" }, 1, "mpi_init", false },
+    { "a directive clause", { "!$omp parallel do private(i)" }, 1, "private", true },
+    { "a directive's trailing comment", { "!$omp parallel do ! private" }, 1, "private", false },
+    { "a directive's string", { "!$omp critical ('private')" }, 1, "private", false },
+    { "a conditional line", { "!$ call omp_set_num_threads(4)" }, 1, "omp_set", true },
+    { "a continued literal", continued, 2, "mpi_init", false },
+    { "the call after it", continued, 3, "mpi_init", true },
+  }
+  for _, c in ipairs(cases) do
+    local what, lines, lnum, word, expect = c[1], c[2], c[3], c[4], c[5]
+    local col = assert(lines[lnum]:find(word, 1, true), what)
+    assert_eq(coloured(lines, lnum, col), expect, what .. ", coloured:")
+    assert_eq(buffer_hover(lines, lnum, col) ~= nil, expect, what .. ", hovered:")
+  end
 end)
 
 -- End to end -----------------------------------------------------------------
@@ -432,18 +557,24 @@ test("hover over the wire answers a real buffer", function()
   ---@return FortranLspHoverSpecHover|nil
   local function request(lnum, col)
     local got, done = nil, false ---@type FortranLspHoverSpecHover|nil, boolean
-    lsp.dispatch("textDocument/hover", {
-      textDocument = { uri = nvim_compat.uri_from_buffer(buf) },
-      position = lsp.to_pos(lnum, col),
-    },
-    ---@param _ lsp.ResponseError|nil
-    ---@param result FortranLspHoverSpecHover|nil
-    function(_, result)
-      got, done = result, true
-    end)
-    assert_true(vim.wait(10000, function()
-      return done
-    end, 10), "the handler called back:")
+    lsp.dispatch(
+      "textDocument/hover",
+      {
+        textDocument = { uri = nvim_compat.uri_from_buffer(buf) },
+        position = lsp.to_pos(lnum, col),
+      },
+      ---@param _ lsp.ResponseError|nil
+      ---@param result FortranLspHoverSpecHover|nil
+      function(_, result)
+        got, done = result, true
+      end
+    )
+    assert_true(
+      vim.wait(10000, function()
+        return done
+      end, 10),
+      "the handler called back:"
+    )
     return got
   end
 
@@ -451,7 +582,11 @@ test("hover over the wire answers a real buffer", function()
   local res = request(5, assert(call_line:find("MPI_Comm_rank", 1, true)))
   assert_true(res ~= nil, "the server answered for MPI_Comm_rank:")
   ---@cast res -nil
-  assert_eq(res.contents.value, render.hover(assert(registry.get("MPI_Comm_rank"))).value, "with design A1:")
+  assert_eq(
+    res.contents.value,
+    render.hover(assert(registry.get("MPI_Comm_rank"))).value,
+    "with design A1:"
+  )
   assert_eq(res.range.start.line, 4, "on the call line:")
 
   -- `rank` is declared on line 3 of this very buffer, so fortls owns it and
@@ -467,15 +602,17 @@ test("hover refuses a non-Fortran buffer", function()
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "real, allocatable :: a(:)" })
   vim.bo[buf].filetype = "python"
   local got, done = nil, false ---@type FortranLspHoverSpecHover|nil, boolean
-  hover.hover({
-    textDocument = { uri = nvim_compat.uri_from_buffer(buf) },
-    position = { line = 0, character = 8 },
-  },
-  ---@param _ lsp.ResponseError|nil
-  ---@param result FortranLspHoverSpecHover|nil
-  function(_, result)
-    got, done = result, true
-  end)
+  hover.hover(
+    {
+      textDocument = { uri = nvim_compat.uri_from_buffer(buf) },
+      position = { line = 0, character = 8 },
+    },
+    ---@param _ lsp.ResponseError|nil
+    ---@param result FortranLspHoverSpecHover|nil
+    function(_, result)
+      got, done = result, true
+    end
+  )
   assert_true(done, "answered synchronously:")
   assert_nil(got, "python is not ours:")
   vim.api.nvim_buf_delete(buf, { force = true })
