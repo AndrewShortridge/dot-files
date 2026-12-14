@@ -12,17 +12,73 @@
   "agent_servers": {
     
   },
+  // Minimal chrome after igorbabko/zed-setup. Panel `button` flags only drop
+  // the status-bar icon; the panels still open from their keybindings.
   "project_panel": {
-    "dock": "left"
+    "dock": "left",
+    "button": false,
+    "default_width": 400,
+    // No root folder row when one folder is open (Babko's setting too).
+    "hide_root": true,
   },
   "outline_panel": {
-    "dock": "left"
+    "dock": "left",
+    "button": false,
   },
   "collaboration_panel": {
-    "dock": "left"
+    "dock": "left",
+    "button": false,
   },
   "git_panel": {
-    "dock": "left"
+    "dock": "left",
+    "button": false,
+  },
+  "terminal": { "button": false },
+  "debugger": { "button": false },
+  "search": { "button": false },
+  "edit_predictions": { "button": false },
+  // Bottom bar keeps only text (vim mode, pending keystrokes). Babko hides the
+  // whole bar with "experimental.show": false, which drops the vim mode too.
+  "status_bar": {
+    "active_language_button": false,
+    "cursor_position_button": false,
+    "line_endings_button": false,
+    "active_encoding_button": "disabled",
+  },
+  // Top bar: git branch only; no project, user or sign-in items.
+  "title_bar": {
+    "show_branch_status_icon": true,
+    "show_worktree_name": false,
+    "show_project_items": false,
+    "show_onboarding_banner": false,
+    "show_user_picture": false,
+    "show_user_menu": false,
+    "show_sign_in": false,
+  },
+  // Tabs stay; their icons, close buttons and the bar's nav/+/split buttons go.
+  "tab_bar": {
+    "show_nav_history_buttons": false,
+    "show_tab_bar_buttons": false,
+  },
+  "tabs": {
+    "file_icons": false,
+    "git_status": false,
+    "show_close_button": "hidden",
+  },
+  // Editor header: breadcrumbs only.
+  "toolbar": {
+    "quick_actions": false,
+    "selections_menu": false,
+    "agent_review": false,
+    "code_actions": false,
+  },
+  // Gutter: line numbers and git diff marks only, sized to the line count.
+  "gutter": {
+    "min_line_number_digits": 0,
+    "runnables": false,
+    "bookmarks": false,
+    "breakpoints": false,
+    "folds": false,
   },
   "language_models": {
     "openai_compatible": {
@@ -60,28 +116,38 @@
     },
   },
   "diagnostics": {
+    "button": false,
     "inline": {
       "enabled": true,
       "max_severity": null,
     },
   },
+  // Window width minus 768px (1152px of a full 1920px window), used only with
+  // the preview hidden. With the preview on, the file finder, outline and
+  // project symbols pickers open at the size saved in Zed's database
+  // (~/.local/share/zed/db/0-stable/db.sqlite, scoped_kv_store namespace
+  // pickers_v2; set to 80% x 80% of the window, preview 50%) or the last size
+  // dragged to. The command palette has no preview and cannot be dragged; its
+  // saved entry `command palette/none` is 80% x 80%. `tab switcher/none` is
+  // 80% high only: its outer box is a fixed 28rem wide, so a wider picker
+  // would spill off-centre; width 0 clamps to that 28rem.
   "file_finder": {
-    "modal_max_width": "medium",
+    "modal_max_width": "large",
   },
-  "tabs": { "file_icons": true },
   "relative_line_numbers": "enabled",
   "agent": {
     "dock": "right",
+    "button": false,
     "default_profile": "write",
     "inline_assistant_model": {
       "provider": "openai",
       "model": "gpt-5.2",
     },
     "default_model": {
-      "effort": "medium",
+      "effort": "high",
       "enable_thinking": true,
-      "provider": "zed.dev",
-      "model": "gpt-6-luna",
+      "provider": "openai",
+      "model": "gpt-6.1-sol",
     },
     "favorite_models": [],
     "model_parameters": [],
@@ -94,6 +160,16 @@
     "enabled": true,
   },
   "show_completion_documentation": true,
+  // Insert-mode `j k` (keymap.json) holds every `j` as a pending key; Zed's
+  // preview of it replaces the selections and drops the auto-closed bracket,
+  // so `a(i,j)` typed `)` again and saved as `a(i,j))`. Skipping any closing
+  // bracket typed before an identical one keeps the escape and the brackets.
+  // The cost: a `)` typed on purpose before another `)` is skipped too. In
+  // `f(g(x|)`, a `)` to close `g(` moves past the existing one instead of
+  // inserting it. Kept for the escape.
+  "always_treat_brackets_as_autoclosed": true,
+  // No info box when the mouse rests on a symbol (Babko's setting too).
+  "hover_popover_enabled": false,
   "show_edit_predictions": true,
   "show_wrap_guides": true,
   "active_pane_modifiers": { "border_size": 2 }, // Sets border thickness of currently viewed "split" int file editor
@@ -101,6 +177,10 @@
   "theme_overrides": {
     "One Dark Pro Extended": {
       "editor.wrap_guide": "#56B6C280",
+      // Zed has no setting to stop highlighting the bracket or quote that
+      // pairs with the one at the cursor; a transparent colour hides it.
+      // themes/soft-paper.json does the same for Soft Paper.
+      "editor.document_highlight.bracket_background": "#00000000",
       "panel.overlay_hover": "#FFFFFF",
       // "border.selected": "#61AFEF", // One Dark Blue
       "border.selected": "#98C379", // One Dark Green
@@ -133,6 +213,9 @@
         "constant.builtin": { "color": "#C678DD" },
         "operator": { "color": "#56B6C2" },
         "punctuation.bracket": { "color": "#C678DD" },
+        // nvim Delimiter. Zed skips a capture with no theme key, so `/` would
+        // keep its earlier @operator capture.
+        "punctuation.delimiter": { "color": "#ABB2BF" },
         "punctuation.list_marker": { "color": "#E06C75" },
         "string.escape": { "color": "#56B6C2" },
         "string.regex": { "color": "#61AFEF" },
@@ -148,10 +231,22 @@
         "emphasis.strong": { "color": "#E5C07B", "font_weight": 700 },
         "link_text": { "color": "#61AFEF" },
         "link_uri": { "color": "#C678DD" },
-        // Capture names only the Fortran extension uses.
-        "conditional": { "color": "#C678DD", "font_style": "italic" },
-        "repeat": { "color": "#C678DD", "font_style": "italic" },
-        "include": { "color": "#C678DD", "font_style": "italic" },
+        // Fortran, from nvim's plugins/colorscheme.lua `highlights` and
+        // queries/fortran/highlights.scm. nvim restyles @attribute (italic)
+        // and @keyword.function (a plain keyword) for Fortran only; Zed has no
+        // per-language style, so the Fortran query captures them with a
+        // `.fortran` suffix.
+        "attribute.fortran": { "color": "#C678DD", "font_style": "italic" },
+        "keyword.function.fortran": { "color": "#C678DD", "font_style": "italic" }, // `subroutine`, `call`
+        "function.builtin.statement": { "color": "#E5C07B", "font_style": "italic" }, // `write`, `allocate`
+        "function.builtin.intrinsic": { "color": "#E5C07B", "font_weight": 700 }, // `sin`, `size`
+        // `call foo`: nvim layers @variable's colour over @function.call's bold.
+        "function.call.fortran": { "color": "#E06C75", "font_weight": 700 },
+        // OpenMP semantic tokens (global_lsp_settings.semantic_token_rules):
+        // nvim's PreProc, which "preproc" (nvim @keyword.directive) is not.
+        // Colour only, so a call keeps the bold of its treesitter capture.
+        "preproc.openmp": { "color": "#E5C07B" },
+        // The Lua extension's name for a parameter.
         "parameter": { "color": "#E06C75", "font_style": "italic" },
       },
     },
@@ -159,6 +254,10 @@
   "wrap_guides": [120],
   "icon_theme": "Material Icon Theme",
   "ui_font_size": 20,
+  // Agent panel: thread text (otherwise ui_font_size) and the message
+  // editor, user messages and code blocks (otherwise 12px).
+  "agent_ui_font_size": 22,
+  "agent_buffer_font_size": 22,
   // Editor font follows ~/.config/kitty/kitty.conf. Zed takes one family and
   // finds bold and italic inside it, so scripts/build-buffer-font.py builds
   // this one from kitty's four faces: JetBrainsMono regular and bold,
@@ -166,7 +265,8 @@
   "buffer_font_family": "JetBrainsVictorMono Nerd Font",
   // kitty `font_size 15.0` is 20px at 96 dpi, and a kitty cell is 12x39px
   // (27px of font plus `modify_font cell_height 12px`): lines are 39/20 high.
-  "buffer_font_size": 20,
+  // The editor runs 2px larger and keeps that cell ratio (22px font, 43px lines).
+  "buffer_font_size": 22,
   "buffer_line_height": { "custom": 1.95 },
   // nvim core/options.lua: scrolloff and sidescrolloff 8, smartcase
   "vertical_scroll_margin": 8,
@@ -178,6 +278,19 @@
   // Language-server semantic highlighting over the treesitter colours, as
   // nvim does it ("off" is Zed's default; "full" drops treesitter).
   "semantic_tokens": "combined",
+  "global_lsp_settings": {
+    "button": false,
+    // fortran-extras' tokens: the MPI and OpenMP names nvim paints with
+    // extmarks, styled as its groups link (~/.config/nvim/lua/andrew/fortran/
+    // highlight.lua M.LINKS: FortranMPIKeyword -> Constant,
+    // FortranOMPKeyword -> PreProc). A style
+    // list is tried in order by exact theme name; "preproc.openmp" is nvim's
+    // PreProc where a theme's "preproc" differs from it.
+    "semantic_token_rules": [
+      { "token_type": "fortranMpi", "style": ["constant"] },
+      { "token_type": "fortranOpenmp", "style": ["preproc.openmp", "preproc", "keyword"] },
+    ],
+  },
   "theme": {
     "mode": "dark",
     // Light = nvim's soft-paper-light (:SoftPaperLight), in themes/soft-paper.json
@@ -186,53 +299,935 @@
   },
   // Automatic tab indentation is 2 spaces instead of default 4
   "tab_size": 2,
-  // Setting to run automatic code formatting when saving code
+  // Setting to run automatic code formatting when saving code. Languages
+  // Helix does not auto-format (Fortran) turn it off below.
   "format_on_save": "on",
+  // Helix file-types Zed's languages lack.
+  "file_types": {
+    // Helix's bash file-types beyond Zed's Shell Script suffixes.
+    "Shell Script": [
+      "ash",
+      "dash",
+      "ksh",
+      "mksh",
+      "eclass",
+      "bashrc_Apple_Terminal",
+      "bash_completion",
+      "**/bash-completion/completions/*",
+      "**/bash_completion.d/*",
+      "xprofile",
+      "xsession",
+      "xsessionrc",
+      "xinitrc",
+      "xserverrc",
+    ],
+  },
+  // Languages and servers mirror ~/.config/helix/languages.toml, the single
+  // source of truth (scripts/check-lsp-mirror.py checks for drift). Each
+  // `language_servers` lists Helix's servers in Helix's order; no "...", so
+  // nothing else starts, and the `!` entries name Zed's defaults that would.
+  // Formatters are Helix's `formatter` with %{file_path_absolute} ->
+  // {buffer_path}; format_on_save is Helix's `auto-format`.
   "languages": {
+    // Not formatted on save, as in Helix and nvim; fprettify runs on a manual
+    // format (Helix :format, nvim <leader>cf).
     "Fortran": {
-      "language_servers": ["fortls"],
-      // nvim's conform.nvim formatter for Fortran, same arguments
-      // (plugins/formatting/conform.lua). fortls has no formatter. A full
-      // path because Zed's PATH lacks conda's bin, as for fortls below.
-      // Runs on save through "format_on_save" above, as nvim does.
+      "language_servers": ["fortls", "fortran-extras", "fortitude", "fortran-compiler"],
       "formatter": {
         "external": {
-          "command": "/home/andrew/miniconda3/bin/fprettify",
-          "arguments": ["--indent=2", "--whitespace=2", "-"],
+          "command": "/home/andrew/.config/helix/servers/fprettify-stdin.py",
+          "arguments": ["{buffer_path}", "--case", "1", "1", "1", "1"],
         },
       },
+      "format_on_save": "off",
+      // Enter after `!$omp ...` (a `!` line) would start the next line with
+      // `! ` and comment out the code typed there.
+      "extend_comment_on_newline": false,
+    },
+    // fprettify and fortitude read free form only: no formatter, so a manual
+    // format leaves fixed-form code as written.
+    "Fortran Fixed": {
+      "language_servers": ["fortls", "fortran-extras", "fortran-compiler"],
+      "formatter": "none",
+      "format_on_save": "off",
+      "extend_comment_on_newline": false, // as Fortran: `!$omp` is a `!` line
+    },
+    // emmet-ls (TSX) is nvim's emmet_ls, not in Helix.
+    "TypeScript": {
+      "language_servers": [
+        "typescript-language-server",
+        "eslint",
+        "!vtsls",
+        "!tailwindcss-language-server",
+      ],
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
+          "arguments": ["{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    "TSX": {
+      "language_servers": [
+        "typescript-language-server",
+        "eslint",
+        "emmet-ls",
+        "!vtsls",
+        "!tailwindcss-language-server",
+      ],
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
+          "arguments": ["{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    // Helix javascript and jsx: one Zed language for .js and .jsx.
+    "JavaScript": {
+      "language_servers": [
+        "typescript-language-server",
+        "eslint",
+        "!vtsls",
+        "!tailwindcss-language-server",
+      ],
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
+          "arguments": ["{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    "Rust": {
+      "language_servers": ["rust-analyzer"],
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.config/helix/servers/rustfmt-stdin.py",
+          "arguments": ["{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    "Python": {
+      // ty before basedpyright: Zed takes single answers from the first.
+      "language_servers": ["ty", "ruff", "basedpyright", "!pyright", "!pylsp", "!pyrefly"],
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.local/share/nvim/mason/bin/ruff",
+          "arguments": ["format", "--force-exclude", "--stdin-filename", "{buffer_path}", "-"],
+        },
+      },
+      "format_on_save": "on",
+      // Zed's default organizes imports on format; neither Helix nor nvim does.
+      // A map merges with the default, so the key is switched off, not omitted.
+      "code_actions_on_format": {
+        "source.organizeImports.ruff": false,
+      },
+    },
+    // ctags-lsp is nvim's ctags_lsp (C/C++ only), not in Helix.
+    "C": {
+      "language_servers": ["clangd", "ctags-lsp"],
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.local/share/nvim/mason/bin/clang-format",
+          "arguments": ["--assume-filename", "{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    "C++": {
+      "language_servers": ["clangd", "ctags-lsp"],
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.local/share/nvim/mason/bin/clang-format",
+          "arguments": ["--assume-filename", "{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    "Shell Script": {
+      "language_servers": ["bash-language-server"],
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.config/helix/servers/shfmt-stdin.sh",
+          "arguments": ["{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    // Helix zsh (andrew-lsp's Zsh, bash grammar): no server, since ShellCheck
+    // stops every zsh file at SC1071, and no formatter.
+    "Zsh": {
+      "language_servers": [],
+      "formatter": "none",
+      "format_on_save": "off",
+    },
+    "Lua": {
+      "language_servers": ["lua-language-server", "luacheck"],
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/miniconda3/bin/stylua",
+          "arguments": [
+            "--search-parent-directories",
+            "--respect-ignores",
+            "--stdin-filepath",
+            "{buffer_path}",
+            "-",
+          ],
+        },
+      },
+      "format_on_save": "on",
+    },
+    // nvim only (conform's prettier on save; Helix leaves these to its
+    // defaults). Zed's own servers for them stay; emmet-ls is nvim's emmet_ls.
+    "HTML": {
+      "language_servers": ["emmet-ls", "..."],
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
+          "arguments": ["{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    "CSS": {
+      "language_servers": ["emmet-ls", "..."],
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
+          "arguments": ["{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    // SCSS and Vue.js need their extensions; the settings wait for them.
+    "SCSS": {
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
+          "arguments": ["{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    "Vue.js": {
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
+          "arguments": ["{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    "JSON": {
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
+          "arguments": ["{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    "YAML": {
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
+          "arguments": ["{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
+    },
+    "Markdown": {
+      "formatter": {
+        "external": {
+          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
+          "arguments": ["{buffer_path}"],
+        },
+      },
+      "format_on_save": "on",
     },
   },
+  // Helix [language-server.*]: `command` -> binary.path, `args` ->
+  // binary.arguments (Zed runs a set path with exactly these arguments,
+  // built-in and extension servers alike), `config` -> both
+  // initialization_options and settings (Helix sends it as both). The
+  // reasons for each flag and option are in languages.toml.
   "lsp": {
+    // fortls ignores initializationOptions and settings: flags only.
     "fortls": {
-      // The Fortran extension looks fortls up on PATH, and Zed's PATH has
-      // conda's condabin but not its bin (conda `auto_activate: false`), so
-      // the extension reported "Fortls not installed". A path here bypasses
-      // that lookup; it also drops the extension's one flag, so the flags
-      // are listed. They are nvim's (plugins/lsp/lspconfig.lua).
-      //
-      // fortls takes no settings from the editor: it reads these flags and a
-      // .fortls / .fortlsrc / .fortls.json file in the project root. Without
-      // --source_dirs it scans every directory under the root.
       "binary": {
-        "path": "/home/andrew/miniconda3/bin/fortls",
+        "path": "/home/andrew/miniconda3/bin/python3",
         "arguments": [
-          // First, and keep: without it fortls asks pypi.org for a newer
-          // version before answering `initialize`, and hangs if that stalls.
+          "/home/andrew/.config/helix/servers/lsp-diagnostic-filter.py",
+          "--keep",
+          "masks variable in parent scope",
+          "--no-complete-after",
+          "(?i)(^|[;\\s])(end\\s*)?(program|subroutine|function|module|submodule|interface|block\\s*data)\\s+\\w*$",
+          "--no-complete-after",
+          "(?i)\\btype\\s+\\w*$",
+          "--no-complete-after",
+          "(?i)(^|[;\\s])end\\s+\\w*$",
+          "--no-complete-after",
+          "(?i)^\\s*(\\d+\\s+)?(\\w+\\s*:\\s*)?do$",
+          "--",
+          "/home/andrew/miniconda3/bin/fortls",
           "--disable_autoupdate",
           "--hover_signature",
+          "--variable_hover",
           "--autocomplete_no_prefix",
           "--use_signature_help",
           "--enable_code_actions",
           "--incremental_sync",
+          "--notify_init",
+          "--lowercase_intrinsics",
+          "--hover_language",
+          "fortran",
           "--max_line_length",
           "132",
           "--max_comment_line_length",
           "132",
           "--pp_suffixes",
           ".h",
-          "--lowercase_intrinsics",
+          "--include_dirs",
+          "/usr/lib/x86_64-linux-gnu/openmpi/include",
         ],
+      },
+    },
+    "fortran-extras": {
+      "binary": {
+        "path": "/home/andrew/.local/bin/nvim",
+        "arguments": [
+          "--headless",
+          "-u",
+          "NONE",
+          "-i",
+          "NONE",
+          "-l",
+          "/home/andrew/.config/nvim/scripts/fortran-extras-stdio.lua",
+        ],
+      },
+      // Helix's config plus semanticTokens, which only Zed sends: Zed paints
+      // the MPI/OpenMP colouring from these tokens, nvim with its own
+      // extmarks (so it must not get them too) and Helix has no semantic
+      // tokens. scripts/check-lsp-mirror.py DEVIATIONS holds it to `true`.
+      "initialization_options": {
+        "semanticTokens": true,
+        "fortls": true,
+        "naming": {
+          "module": ["_mod$"],
+          "type": ["_t$"],
+          "kind": ["^[sdq]p$", "^i[1248]$"],
+        },
+      },
+      "settings": {
+        "fortls": true,
+        "naming": {
+          "module": ["_mod$"],
+          "type": ["_t$"],
+          "kind": ["^[sdq]p$", "^i[1248]$"],
+        },
+      },
+    },
+    "fortran-compiler": {
+      "binary": {
+        "path": "/home/andrew/miniconda3/bin/python3",
+        "arguments": ["/home/andrew/.config/helix/servers/fortran-compiler.py"],
+      },
+      "initialization_options": {
+        "compilers": [
+          "/opt/intel/oneapi/mpi/latest/bin/mpiifx",
+          "/home/andrew/miniconda3/bin/mpifort",
+          "/home/andrew/miniconda3/bin/gfortran",
+        ],
+        "flags": {
+          "gnu": [
+            "-Wall",
+            "-Wextra",
+            "-Wconversion",
+            "-Wconversion-extra",
+            "-Wrealloc-lhs",
+            "-Wimplicit-procedure",
+            "-Wcharacter-truncation",
+            "-Wsurprising",
+            "-Wintrinsic-shadow",
+            "-Wno-tabs",
+            "-Wno-do-subscript",
+            "-fopenmp",
+            "-fallow-argument-mismatch",
+          ],
+          "intel": ["-warn", "all,nodeclarations", "-qopenmp"],
+        },
+      },
+      "settings": {
+        "compilers": [
+          "/opt/intel/oneapi/mpi/latest/bin/mpiifx",
+          "/home/andrew/miniconda3/bin/mpifort",
+          "/home/andrew/miniconda3/bin/gfortran",
+        ],
+        "flags": {
+          "gnu": [
+            "-Wall",
+            "-Wextra",
+            "-Wconversion",
+            "-Wconversion-extra",
+            "-Wrealloc-lhs",
+            "-Wimplicit-procedure",
+            "-Wcharacter-truncation",
+            "-Wsurprising",
+            "-Wintrinsic-shadow",
+            "-Wno-tabs",
+            "-Wno-do-subscript",
+            "-fopenmp",
+            "-fallow-argument-mismatch",
+          ],
+          "intel": ["-warn", "all,nodeclarations", "-qopenmp"],
+        },
+      },
+    },
+    "fortitude": {
+      "binary": {
+        "path": "/home/andrew/miniconda3/bin/fortitude",
+        "arguments": ["server"],
+      },
+      "initialization_options": {
+        "settings": {
+          "configurationPreference": "filesystemFirst",
+          "lineLength": 132,
+          "check": {
+            "preview": true,
+            "extendSelect": [
+              "C",
+              "OB",
+              "MOD",
+              "PORT",
+              "FORT",
+              "S211",
+              "S212",
+              "S221",
+              "S901",
+              "S902",
+              "S251",
+              "S252",
+              "S253",
+              "S254",
+              "S255",
+              "S082",
+              "S263",
+            ],
+            "ignore": ["E001", "C021"],
+          },
+          "configuration": {
+            "check": {
+              "complexity": { "max-complexity": 10, "max-args": 5 },
+              "inconsistent-dimensions": { "prefer-attribute": "never" },
+            },
+          },
+        },
+      },
+      "settings": {
+        "settings": {
+          "configurationPreference": "filesystemFirst",
+          "lineLength": 132,
+          "check": {
+            "preview": true,
+            "extendSelect": [
+              "C",
+              "OB",
+              "MOD",
+              "PORT",
+              "FORT",
+              "S211",
+              "S212",
+              "S221",
+              "S901",
+              "S902",
+              "S251",
+              "S252",
+              "S253",
+              "S254",
+              "S255",
+              "S082",
+              "S263",
+            ],
+            "ignore": ["E001", "C021"],
+          },
+          "configuration": {
+            "check": {
+              "complexity": { "max-complexity": 10, "max-args": 5 },
+              "inconsistent-dimensions": { "prefer-attribute": "never" },
+            },
+          },
+        },
+      },
+    },
+    // Zed adds hostInfo, provideFormatter, tsserver.path (the project's
+    // node_modules/typescript/lib or null) and inlay-hint preferences to
+    // these initialization options; `settings` is sent unchanged.
+    "typescript-language-server": {
+      "binary": {
+        "path": "/home/andrew/miniconda3/bin/typescript-language-server",
+        "arguments": ["--stdio"],
+      },
+      "initialization_options": {
+        "diagnostics": {
+          "ignoredCodes": [2570, 6133, 6138, 6192, 6196, 6198, 6199, 6205, 80007],
+        },
+        "typescript": {
+          "inlayHints": {
+            "includeInlayParameterNameHints": "all",
+            "includeInlayParameterNameHintsWhenArgumentMatchesName": true,
+            "includeInlayFunctionParameterTypeHints": true,
+            "includeInlayVariableTypeHints": true,
+            "includeInlayPropertyDeclarationTypeHints": true,
+            "includeInlayFunctionLikeReturnTypeHints": true,
+            "includeInlayEnumMemberValueHints": true,
+          },
+        },
+        "javascript": {
+          "inlayHints": {
+            "includeInlayParameterNameHints": "all",
+            "includeInlayParameterNameHintsWhenArgumentMatchesName": true,
+            "includeInlayFunctionParameterTypeHints": true,
+            "includeInlayVariableTypeHints": true,
+            "includeInlayPropertyDeclarationTypeHints": true,
+            "includeInlayFunctionLikeReturnTypeHints": true,
+            "includeInlayEnumMemberValueHints": true,
+          },
+        },
+      },
+      "settings": {
+        "diagnostics": {
+          "ignoredCodes": [2570, 6133, 6138, 6192, 6196, 6198, 6199, 6205, 80007],
+        },
+        "typescript": {
+          "inlayHints": {
+            "includeInlayParameterNameHints": "all",
+            "includeInlayParameterNameHintsWhenArgumentMatchesName": true,
+            "includeInlayFunctionParameterTypeHints": true,
+            "includeInlayVariableTypeHints": true,
+            "includeInlayPropertyDeclarationTypeHints": true,
+            "includeInlayFunctionLikeReturnTypeHints": true,
+            "includeInlayEnumMemberValueHints": true,
+          },
+        },
+        "javascript": {
+          "inlayHints": {
+            "includeInlayParameterNameHints": "all",
+            "includeInlayParameterNameHintsWhenArgumentMatchesName": true,
+            "includeInlayFunctionParameterTypeHints": true,
+            "includeInlayVariableTypeHints": true,
+            "includeInlayPropertyDeclarationTypeHints": true,
+            "includeInlayFunctionLikeReturnTypeHints": true,
+            "includeInlayEnumMemberValueHints": true,
+          },
+        },
+      },
+    },
+    // Helix's vscode-eslint-language-server under Zed's id. Zed merges
+    // `settings` over its defaults (adding workspaceFolder and
+    // codeActionOnSave.enable, inert without code_actions_on_format) and
+    // answers the server's section "" with the result.
+    "eslint": {
+      "binary": {
+        "path": "/home/andrew/miniconda3/bin/python3",
+        "arguments": [
+          "/home/andrew/.config/helix/servers/eslint-fallback-config.py",
+          "--config",
+          "/home/andrew/.config/eslint/eslint.config.mjs",
+          "--",
+          "/home/andrew/.local/share/nvim/mason/bin/vscode-eslint-language-server",
+          "--stdio",
+        ],
+      },
+      "initialization_options": {
+        "validate": "on",
+        "experimental": { "useFlatConfig": false },
+        "rulesCustomizations": [],
+        "run": "onType",
+        "problems": { "shortenToSingleLine": false },
+        "nodePath": "",
+        "codeAction": {
+          "disableRuleComment": { "enable": true, "location": "separateLine" },
+          "showDocumentation": { "enable": true },
+        },
+        "workingDirectory": { "mode": "location" },
+      },
+      "settings": {
+        "validate": "on",
+        "experimental": { "useFlatConfig": false },
+        "rulesCustomizations": [],
+        "run": "onType",
+        "problems": { "shortenToSingleLine": false },
+        "nodePath": "",
+        "codeAction": {
+          "disableRuleComment": { "enable": true, "location": "separateLine" },
+          "showDocumentation": { "enable": true },
+        },
+        "workingDirectory": { "mode": "location" },
+      },
+    },
+    // Zed's rust-analyzer adapter answers workspace/configuration with {}, so
+    // the server keeps the initialization options; `settings` is unused.
+    "rust-analyzer": {
+      "binary": {
+        "path": "/home/andrew/.config/helix/servers/filtered/rust-analyzer",
+        "arguments": [
+          "--drop-duplicate-on-line",
+          "*@rust-analyzer=*@rustc",
+          "--drop-duplicate-on-line",
+          "*@rust-analyzer=*@clippy",
+          "--drop-duplicate-on-line",
+          "E0107@rust-analyzer=E0061@rustc",
+          "--drop-duplicate-on-line",
+          "E0107@rust-analyzer=E0057@rustc",
+          "--drop-duplicate-on-line",
+          "E0107@rust-analyzer=E0060@rustc",
+          "--drop-duplicate-on-line",
+          "undeclared-label@rust-analyzer=E0426@rustc",
+          "--drop-duplicate-on-line",
+          "unresolved-extern-crate@rust-analyzer=E0463@rustc",
+          "--drop-duplicate-on-line",
+          "trait-impl-incorrect-safety@rust-analyzer=E0199@rustc",
+          "--drop-duplicate-on-line",
+          "trait-impl-incorrect-safety@rust-analyzer=E0200@rustc",
+          "--drop-duplicate-on-line",
+          "syntax-error@rust-analyzer=@rustc",
+          "--drop-duplicate-on-line",
+          "typed-hole@rust-analyzer=@rustc",
+          "--drop-duplicate-on-line",
+          "macro-error@rust-analyzer=@rustc",
+          "--",
+          "/home/andrew/.cargo/bin/rust-analyzer",
+        ],
+      },
+      "initialization_options": {
+        "check": {
+          "overrideCommand": ["/home/andrew/.config/helix/servers/cargo-clippy-check.sh"],
+        },
+        "cargo": {
+          "allTargets": false,
+          "features": [],
+          "buildScripts": { "enable": true },
+        },
+        "cachePriming": { "enable": true, "numThreads": "physical" },
+        "workspace": {
+          "symbol": { "search": { "scope": "workspace", "kind": "all_symbols" } },
+        },
+      },
+      "settings": {
+        "check": {
+          "overrideCommand": ["/home/andrew/.config/helix/servers/cargo-clippy-check.sh"],
+        },
+        "cargo": {
+          "allTargets": false,
+          "features": [],
+          "buildScripts": { "enable": true },
+        },
+        "cachePriming": { "enable": true, "numThreads": "physical" },
+        "workspace": {
+          "symbol": { "search": { "scope": "workspace", "kind": "all_symbols" } },
+        },
+      },
+    },
+    // Zed answers ty's section "ty" with `settings` (Helix: null); both carry
+    // the same configuration, so ty applies the same rules either way.
+    "ty": {
+      "binary": {
+        "path": "/home/andrew/.local/share/nvim/mason/bin/ty",
+        "arguments": ["server"],
+      },
+      "initialization_options": {
+        "configuration": {
+          "rules": {
+            "blanket-ignore-comment": "error",
+            "dynamic-function-decorator-return": "error",
+            "missing-type-argument": "error",
+            "possibly-unresolved-reference": "warn",
+            "unsound-assignment": "error",
+            "unsound-return": "error",
+            "unsound-yield": "error",
+            "unsupported-dynamic-base": "warn",
+            "missing-override-decorator": "warn",
+            "disjoint-cast": "error",
+          },
+          "analysis": {
+            "strict-equality-semantics": true,
+            "strict-generic-narrowing": true,
+            "return-type-inference": "always",
+          },
+        },
+      },
+      "settings": {
+        "configuration": {
+          "rules": {
+            "blanket-ignore-comment": "error",
+            "dynamic-function-decorator-return": "error",
+            "missing-type-argument": "error",
+            "possibly-unresolved-reference": "warn",
+            "unsound-assignment": "error",
+            "unsound-return": "error",
+            "unsound-yield": "error",
+            "unsupported-dynamic-base": "warn",
+            "missing-override-decorator": "warn",
+            "disjoint-cast": "error",
+          },
+          "analysis": {
+            "strict-equality-semantics": true,
+            "strict-generic-narrowing": true,
+            "return-type-inference": "always",
+          },
+        },
+      },
+    },
+    // ruff reads initialization options only; Zed's adapter never sends
+    // `settings`.
+    "ruff": {
+      "binary": {
+        "path": "/home/andrew/.local/share/nvim/mason/bin/ruff",
+        "arguments": ["server"],
+      },
+      "initialization_options": {
+        "settings": {
+          "configurationPreference": "editorFirst",
+          "showSyntaxErrors": false,
+          "lint": { "ignore": ["F821", "F841"] },
+        },
+      },
+      "settings": {
+        "settings": {
+          "configurationPreference": "editorFirst",
+          "showSyntaxErrors": false,
+          "lint": { "ignore": ["F821", "F841"] },
+        },
+      },
+    },
+    // Zed 1.32 has no per-server feature restriction (Helix only-features)
+    // and merges hover, completion, signature help, goto, references and
+    // inlay hints from every capable server; the --keep-capability filter
+    // keeps nvim's BASEDPYRIGHT_KEPT_CAPABILITIES. Zed mirrors
+    // basedpyright.analysis to the flat "basedpyright.analysis" key it
+    // answers that section with, and keeps typeCheckingMode "off".
+    "basedpyright": {
+      "binary": {
+        "path": "/home/andrew/miniconda3/bin/python3",
+        "arguments": [
+          "/home/andrew/.config/helix/servers/lsp-diagnostic-filter.py",
+          "--keep-code",
+          "^report",
+          "--keep-capability",
+          "positionEncoding",
+          "--keep-capability",
+          "textDocumentSync",
+          "--keep-capability",
+          "codeActionProvider",
+          "--keep-capability",
+          "executeCommandProvider",
+          "--keep-capability",
+          "workspace",
+          "--",
+          "/home/andrew/miniconda3/bin/basedpyright-langserver",
+          "--stdio",
+        ],
+      },
+      "initialization_options": {
+        "basedpyright": {
+          "disableTaggedHints": true,
+          "disableOrganizeImports": true,
+          "analysis": {
+            "typeCheckingMode": "off",
+            "diagnosticMode": "openFilesOnly",
+            "diagnosticSeverityOverrides": {
+              "reportMatchNotExhaustive": "error",
+              "reportUninitializedInstanceVariable": "warning",
+              "reportTypedDictNotRequiredAccess": "error",
+              "reportPropertyTypeMismatch": "error",
+              "reportInconsistentConstructor": "error",
+              "reportUnhashable": "error",
+              "reportOverlappingOverload": "error",
+              "reportInvalidTypeVarUse": "warning",
+              "reportPrivateImportUsage": "error",
+              "reportPrivateLocalImportUsage": "error",
+              "reportImplicitRelativeImport": "error",
+              "reportImplicitAbstractClass": "error",
+              "reportInvalidAbstractMethod": "error",
+              "reportEmptyAbstractUsage": "error",
+              "reportUnusedClass": "warning",
+              "reportUnusedFunction": "warning",
+            },
+          },
+        },
+      },
+      "settings": {
+        "basedpyright": {
+          "disableTaggedHints": true,
+          "disableOrganizeImports": true,
+          "analysis": {
+            "typeCheckingMode": "off",
+            "diagnosticMode": "openFilesOnly",
+            "diagnosticSeverityOverrides": {
+              "reportMatchNotExhaustive": "error",
+              "reportUninitializedInstanceVariable": "warning",
+              "reportTypedDictNotRequiredAccess": "error",
+              "reportPropertyTypeMismatch": "error",
+              "reportInconsistentConstructor": "error",
+              "reportUnhashable": "error",
+              "reportOverlappingOverload": "error",
+              "reportInvalidTypeVarUse": "warning",
+              "reportPrivateImportUsage": "error",
+              "reportPrivateLocalImportUsage": "error",
+              "reportImplicitRelativeImport": "error",
+              "reportImplicitAbstractClass": "error",
+              "reportInvalidAbstractMethod": "error",
+              "reportEmptyAbstractUsage": "error",
+              "reportUnusedClass": "warning",
+              "reportUnusedFunction": "warning",
+            },
+          },
+        },
+      },
+    },
+    "clangd": {
+      "binary": {
+        "path": "/home/andrew/miniconda3/bin/python3",
+        "arguments": [
+          "/home/andrew/.config/helix/servers/lsp-diagnostic-filter.py",
+          "--drop-duplicate",
+          "bugprone-assignment-in-selection-statement=-Wparentheses",
+          "--drop-duplicate",
+          "misc-redundant-expression=-Wtautological-compare",
+          "--drop-duplicate",
+          "bugprone-unused-return-value=-Wunused-result",
+          "--drop-duplicate",
+          "bugprone-standalone-empty=-Wunused-result",
+          "--drop-duplicate",
+          "bugprone-unused-return-value=bugprone-standalone-empty",
+          "--drop-duplicate",
+          "-Wsizeof-pointer-div=bugprone-sizeof-expression",
+          "--drop-duplicate-on-line",
+          "bugprone-suspicious-memset-usage=-Wmemset-transposed-args",
+          "--drop-duplicate",
+          "-Winconsistent-missing-override=modernize-use-override",
+          "--",
+          "/home/andrew/.local/share/nvim/mason/bin/clangd",
+          "--clang-tidy",
+        ],
+      },
+    },
+    "bash-language-server": {
+      "binary": {
+        "path": "/home/andrew/.local/share/nvim/mason/bin/bash-language-server",
+        "arguments": ["start"],
+      },
+      "initialization_options": {
+        "bashIde": {
+          "shellcheckPath": "/home/andrew/.config/helix/servers/shellcheck-in-script-dir.sh",
+        },
+      },
+      "settings": {
+        "bashIde": {
+          "shellcheckPath": "/home/andrew/.config/helix/servers/shellcheck-in-script-dir.sh",
+        },
+      },
+    },
+    "lua-language-server": {
+      "binary": {
+        "path": "/home/andrew/miniconda3/bin/python3",
+        "arguments": [
+          "/home/andrew/.config/helix/servers/luals-diagnostics-done.py",
+          "--",
+          "/home/andrew/.local/share/nvim/mason/bin/lua-language-server",
+          "--preview",
+        ],
+      },
+      "initialization_options": {
+        "Lua": {
+          "runtime": { "version": "LuaJIT" },
+          "diagnostics": {
+            "globals": ["vim"],
+            "disable": ["unbalanced-assignments", "redundant-value"],
+          },
+          "workspace": {
+            "library": ["/home/andrew/.local/opt/nvim/share/nvim/runtime/lua"],
+            "checkThirdParty": false,
+          },
+        },
+      },
+      "settings": {
+        "Lua": {
+          "runtime": { "version": "LuaJIT" },
+          "diagnostics": {
+            "globals": ["vim"],
+            "disable": ["unbalanced-assignments", "redundant-value"],
+          },
+          "workspace": {
+            "library": ["/home/andrew/.local/opt/nvim/share/nvim/runtime/lua"],
+            "checkThirdParty": false,
+          },
+        },
+      },
+    },
+    "luacheck": {
+      "binary": {
+        "path": "/home/andrew/miniconda3/bin/python3",
+        "arguments": [
+          "/home/andrew/.config/helix/servers/cli-lint-server.py",
+          "--source",
+          "luacheck",
+          "--pattern",
+          "^(?P<file>.+?):(?P<line>\\d+):(?P<col>\\d+)-(?P<end_col>\\d+): \\((?P<code>[EW]\\d+)\\) (?P<message>.*)$",
+          "--error-code",
+          "^E",
+          "--skip-code",
+          "^E011$",
+          "--columns",
+          "chars",
+          "--",
+          "/home/andrew/.local/bin/luacheck",
+          "--formatter",
+          "plain",
+          "--codes",
+          "--ranges",
+          "--no-color",
+          "--filename",
+          "{file}",
+          "-",
+        ],
+      },
+    },
+    // nvim-only servers (not in Helix), commands as nvim's lspconfig.lua.
+    // --languages: Zed has no root markers, so a lone C file in $HOME made
+    // ctags-lsp index all of $HOME (~690k files, 24 ctags processes); nvim's
+    // root_markers avoid it. C/C++ only reduces the risk, does not remove it:
+    // ctags still walks the whole root and parses every C/C++ file under it.
+    "ctags-lsp": {
+      "binary": {
+        "path": "/home/andrew/.local/share/nvim/mason/bin/ctags-lsp",
+        "arguments": [
+          "--ctags-bin",
+          "/home/andrew/miniconda3/bin/ctags",
+          "--languages",
+          "C,C++",
+        ],
+      },
+    },
+    "emmet-ls": {
+      "binary": {
+        "path": "/home/andrew/.local/share/nvim/mason/bin/emmet-ls",
+        "arguments": ["--stdio"],
+      },
+    },
+    // The prisma extension would run its own npm copy through Zed's node.
+    // `settings` is lspconfig's stock prismals table; the extension adds
+    // prisma.enableDiagnostics = true (the server's default).
+    "prisma-language-server": {
+      "binary": {
+        "path": "/home/andrew/.local/share/nvim/mason/bin/prisma-language-server",
+        "arguments": ["--stdio"],
+      },
+      "settings": {
+        "prisma": { "prismaFmtBinPath": "" },
       },
     },
   },

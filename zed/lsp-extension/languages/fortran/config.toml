@@ -1,0 +1,59 @@
+# Free-form Fortran, the fortran registry extension's language, taken over so
+# that its grammar and queries are nvim's (see highlights.scm). path_suffixes
+# are Helix's fortran file-types; fixed form is Fortran Fixed.
+name = "Fortran"
+code_fence_block_name = "fortran"
+grammar = "fortran"
+path_suffixes = ["f90", "f95", "f03", "f08", "f18", "F90", "F95", "F03", "F08", "F18"]
+line_comments = ["! "]
+tab_size = 2
+# Indentation for what indents.scm cannot see (it needs the construct's
+# `end`): a block being typed, and the lines that close one part of a
+# construct and open the next, laid out as fprettify does (`else`, `case`,
+# `contains` at the opener's level, their bodies one level in). Both patterns
+# take Fortran's case-insensitivity, a statement label (`10 if (x) then`) and,
+# on openers, a construct name (`outer: do`).
+#
+# - Any line ending in `) then` opens a body, so the last line of a continued
+#   `if (a .and. &` / `b) then` does too. The body lands one level in from
+#   that line: right as typed (Zed keeps a continuation at the `if`'s
+#   indent), too deep under a continuation fprettify has pushed right.
+# - `where (m)` / `forall (...)` open a block only when the line ends at
+#   the matching parenthesis (up to 3 levels nested inside it): a regex
+#   cannot tell `where (m) a = 0` from a block otherwise.
+# - `do, i = 1, n` (the optional comma) opens a body like `do i = 1, n`.
+# - A labelled DO (`do 10 i = ...`) does not indent, and neither its
+#   `10 continue` nor a labelled `10 end do` outdents: loops sharing one
+#   `10 continue` would close only once and leave the rest of the unit too
+#   deep, and `continue` is also a plain jump target. Its body stays at the
+#   loop's level; nothing after it moves.
+# - A bare `end` is left to indents.scm, which outdents it once it parses as
+#   a program unit's end. As a regex it outdented `end_value`, `endpoint`,
+#   `ending` at their third letter, and they stayed there: Zed does not apply
+#   a new suggestion that lies in a parse error when the old one did not.
+#   Half-typed, `end do` and `end if` are `end` too, so they outdent at their
+#   last letter. A name that starts with a whole outdenting line (`enddo_n`,
+#   `elsewhere_n`) still outdents at that word and stays.
+# - `module procedure` is left out: a body in a submodule, a statement in an
+#   interface.
+# - Zed applies an increase only to the very next line (buffer.rs
+#   suggest_autoindents): after a blank line below an opener of a block not
+#   yet closed, the next line gets the opener's indent. Once the `end` parses,
+#   indents.scm indents across blank lines.
+# - Zed recomputes an edited line's indent on every keystroke and applies it
+#   when the suggestion changed (buffer.rs compute_autoindents, lines
+#   2138-2180 at 1.32.0): typing at column 0 of an outdented line (`else`,
+#   `case default`, `contains`), as a `!` to comment it out, makes the regex
+#   miss and re-indents it. An `end` line stays: its construct no longer
+#   parses, and the new suggestion lies in the parse error. The comment keys
+#   (`g c c`, ctrl-/) edit without autoindent.
+increase_indent_pattern = '''(?i)^\s*(\d{1,5}\s+)?(\w+\s*:\s*)?(do((\s+|\s*,\s*)[a-z_].*|\s*(!.*)?)$|[^!\s].*\)\s*then\s*(!.*)?$|else(\s+\w+)?\s*(!.*)?$|else\s*where\b.*$|(where|forall)\s*\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*\)\s*(!.*)?$|select\s*(case|type|rank)\s*\(.*$|(case|rank)\s*(\(|default\b).*$|(class|type)\s+is\s*\(.*$|class\s+default\b.*$|contains\s*(!.*)?$|block\s*(!.*)?$|block\s*data\b.*$|associate\s*\(.*$|critical\b.*$|change\s+team\s*\(.*$|(abstract\s+)?interface\b.*$|type\s*(,[^:]*)?::\s*\w+.*$|type\s+\w+\s*(!.*)?$|enum\s*,.*$|enumeration\s+type\b.*$|(program|module|submodule\s*\([^)]*\))\s+\w+\s*(!.*)?$|((pure|impure|elemental|recursive|non_recursive|module|integer|real|logical|complex|character|double\s+precision|type\s*\(|class\s*\()[^!:"']*?\s)?(subroutine|function)\s+\w+.*$)'''
+decrease_indent_pattern = '''(?i)^\s*((\d{1,5}\s+)?end\s*(if|select|subroutine|function|program|module|submodule|type|interface|block\s*data|block|associate|where|forall|critical|team|enum|enumeration\s+type|procedure)(\s+\w+)?\s*(!.*)?$|end\s*do(\s+\w+)?\s*(!.*)?$|else(\s*where\b.*|\s*if\s*\(.*|\s+\w+)?\s*(!.*)?$|(case|rank)\s*(\(|default\b).*$|(class|type)\s+is\s*\(.*$|class\s+default\b.*$|contains\s*(!.*)?$)'''
+autoclose_before = ";:.,=}])>"
+# Quotes do not auto-close in the comment and string scopes of overrides.scm.
+brackets = [
+  { start = "[", end = "]", close = true, newline = true },
+  { start = "(", end = ")", close = true, newline = true },
+  { start = "\"", end = "\"", close = true, newline = false, not_in = ["string", "comment"] },
+  { start = "'", end = "'", close = true, newline = false, not_in = ["string", "comment"] },
+]

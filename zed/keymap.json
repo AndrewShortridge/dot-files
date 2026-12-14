@@ -10,6 +10,10 @@
 // lsp_keymaps.lua and the plugin specs under lua/andrew/plugins. nvim features
 // with no Zed equivalent (vault, yazi, TeX, ftnchek, ...) are not ported.
 [
+  // A binding whose first key types text (letter, digit, space, punctuation)
+  // goes in a vim normal/visual context, never Workspace: Workspace is also
+  // active in insert mode, the terminal and every text input, where such a
+  // chord fires or holds the key back (`end do` became `endo` via `space d`).
   {
     "context": "Workspace && !menu",
     "bindings": {
@@ -20,38 +24,6 @@
       // "alt-l": "workspace::ActivatePaneRight",
       // Maximize / restore the focused pane or panel (incl. the terminal).
       "ctrl-shift-m": "workspace::ToggleZoom",
-    },
-  },
-  {
-    // Leader chords that also work outside editors (project panel, ...), but
-    // not in the terminal or the agent panel: `!X` holds only when no node of
-    // the focused context stack is X.
-    "context": "Workspace && !menu && !Terminal && !AgentPanel",
-    "bindings": {
-      "space s h": "workspace::ActivatePaneLeft",
-      "space s j": "workspace::ActivatePaneDown",
-      "space s k": "workspace::ActivatePaneUp",
-      "space s l": "workspace::ActivatePaneRight",
-      "space s n": "workspace::ActivateNextPane",
-      "space s p": "workspace::ActivatePreviousPane",
-
-      // ---- nvim <leader>d: debug (plugins/dap) ----
-      "space d c": "debugger::Start", // dap.continue() starts a session when none is running
-      "space d o": "debugger::StepOver",
-      "space d i": "debugger::StepInto",
-      "space d shift-o": "debugger::StepOut",
-      "space d t": "debugger::Stop",
-      "space d r": "debugger::Restart",
-      "space d shift-c": "debugger::RunToCursor",
-      "space d u": "debug_panel::ToggleFocus",
-      "space d shift-r": "debug_panel::ToggleFocus", // REPL lives in the debug panel
-    },
-  },
-  {
-    // Declared after the block above so it wins while a session is paused.
-    "context": "Workspace && debugger_stopped && !Terminal && !AgentPanel",
-    "bindings": {
-      "space d c": "debugger::Continue",
     },
   },
   {
@@ -73,10 +45,16 @@
       "space s |": "pane::SplitVertical",
       "space s -": "pane::SplitHorizontal",
       "space s x": "pane::CloseActiveItem",
-      "space a l": [
-        "task::Spawn",
-        { "task_name": "Lint: Lint entire Fortran workspace" },
-      ],
+      "space s h": "workspace::ActivatePaneLeft",
+      "space s j": "workspace::ActivatePaneDown",
+      "space s k": "workspace::ActivatePaneUp",
+      "space s l": "workspace::ActivatePaneRight",
+      "space s n": "workspace::ActivateNextPane",
+      "space s p": "workspace::ActivatePreviousPane",
+      // The agent panel is the right dock's only panel. agent::ToggleFocus
+      // never closes it (pressed inside the panel it only refocuses the
+      // editor); toggling the dock opens and focuses it, or closes it.
+      "space a a": "workspace::ToggleRightDock",
 
       // <leader>a type check (plugins/type-checker.lua); tasks live in tasks.json
       "space a c": ["task::Spawn", { "task_name": "Type check (dispatch by filetype)" }],
@@ -276,7 +254,16 @@
         },
       ],
 
-      // <leader>d debug (editor-scoped half; session control is in the Workspace block)
+      // <leader>d debug (plugins/dap); `space d c` continues a paused session (next block)
+      "space d c": "debugger::Start", // dap.continue() starts a session when none is running
+      "space d o": "debugger::StepOver",
+      "space d i": "debugger::StepInto",
+      "space d shift-o": "debugger::StepOut",
+      "space d t": "debugger::Stop",
+      "space d r": "debugger::Restart",
+      "space d shift-c": "debugger::RunToCursor",
+      "space d u": "debug_panel::ToggleFocus",
+      "space d shift-r": "debug_panel::ToggleFocus", // REPL lives in the debug panel
       "space d b": "editor::ToggleBreakpoint",
       "space d shift-b": "editor::EditLogBreakpoint",
       "space d e": "debugger::EvaluateSelectedText",
@@ -322,6 +309,24 @@
     },
   },
   {
+    // debugger_stopped is set on the Workspace, so `>` reaches the editor; the
+    // match is as deep as the block above and, declared later, wins over it.
+    "context": "Workspace && debugger_stopped > VimControl && !menu",
+    "bindings": {
+      "space d c": "debugger::Continue",
+    },
+  },
+  {
+    // `space a a` from the agent panel's conversation, history or settings,
+    // where no editor has focus. The message box has its own vim mode and
+    // takes the VimControl binding above in normal mode; `!Editor` keeps
+    // insert mode, and every other text field in the panel, typing spaces.
+    "context": "AgentPanel && !Editor && !Terminal",
+    "bindings": {
+      "space a a": "workspace::ToggleRightDock",
+    },
+  },
+  {
     // Rust-only <leader>r group (plugins/rustaceanvim.lua)
     "context": "VimControl && !menu && extension == rs",
     "bindings": {
@@ -330,12 +335,72 @@
       "space r p": "editor::GoToParentModule",
     },
   },
+  // Fixed-form Fortran (Zed lowercases `extension`, so `f` covers .F too):
+  // comments go in column 1. Zed's default puts `!` at the selection's
+  // smallest indent, column 6 on a continuation line (indent 5), where it is a
+  // continuation mark. These contexts match on the Editor node, as Zed's vim
+  // and editor defaults do, and user bindings outrank defaults at equal depth.
+  // Zed's `gc{motion}` operator takes no options, so the common motions are
+  // replayed as a linewise selection plus the visual `g c` below; other
+  // motions and counts (`gc3j`) still reach the operator.
+  // `.` does not repeat these: Zed's vim records only vim::ToggleComments,
+  // which takes no ignore_indent. Delete the bindings once it does.
   {
-    "context": "Editor && vim_mode == visual && !VimWaiting && !Menu",
+    "context": "Editor && !VimControl && (extension == f || extension == for || extension == ftn || extension == f77)",
+    "bindings": {
+      // VimControl keeps ctrl-/ as the terminal toggle (block above).
+      "ctrl-/": [
+        "editor::ToggleComments",
+        { "advance_downwards": false, "comment_empty_lines": true, "ignore_indent": true },
+      ],
+    },
+  },
+  {
+    "context": "vim_mode == visual && !menu && (extension == f || extension == for || extension == ftn || extension == f77)",
+    "bindings": {
+      // Linewise first: a ctrl-v block is one cursor per row, and the toggle
+      // put `!` at each cursor's column, turning `!$omp` into `$omp`. Back to
+      // normal mode at the selection's start afterwards, as Zed's vim `gc`
+      // does (no action moves there: `` ` < `` jumps to the mark that leaving
+      // visual mode sets, and so adds a jump to the jump list). Blank lines
+      // stay blank, as with Zed's operator: commenting the one after a
+      // paragraph (`gcap`, `gc}`) moved the motion's end on the toggle back.
+      "g c": [
+        "action::Sequence",
+        [
+          "vim::SwitchToVisualLineMode",
+          ["editor::ToggleComments", { "ignore_indent": true, "comment_empty_lines": false }],
+          "vim::SwitchToNormalMode",
+          ["workspace::SendKeystrokes", "` <"],
+        ],
+      ],
+    },
+  },
+  {
+    // !VimCount: a count (`3gcc`, `2gcj`) goes to Zed's operator, which
+    // places `!` at the indent. These cannot pass it on: no action takes
+    // one, and SendKeystrokes's `shift-v` discards it (Zed's `V` takes no count).
+    "context": "vim_mode == normal && !VimCount && !menu && (extension == f || extension == for || extension == ftn || extension == f77)",
+    "bindings": {
+      // Defined after Zed's `g c` operator, so Zed waits for the third key.
+      // A pause over 1s runs the operator, and `c` then indents like the default.
+      "g c c": ["editor::ToggleComments", { "ignore_indent": true }],
+      "g c j": ["workspace::SendKeystrokes", "shift-v j g c"],
+      "g c k": ["workspace::SendKeystrokes", "shift-v k g c"],
+      "g c i p": ["workspace::SendKeystrokes", "shift-v i p g c"],
+      "g c a p": ["workspace::SendKeystrokes", "shift-v a p g c"],
+      "g c g g": ["workspace::SendKeystrokes", "shift-v g g g c"],
+      "g c shift-g": ["workspace::SendKeystrokes", "shift-v shift-g g c"],
+      "g c }": ["workspace::SendKeystrokes", "shift-v } g c"],
+      "g c {": ["workspace::SendKeystrokes", "shift-v { g c"],
+    },
+  },
+  {
+    "context": "vim_mode == visual && !menu",
     "bindings": {
       // Put key bindings here if you want them to work in visual mode.
       "shift-j": "editor::MoveLineDown",
-      "shift-K": "editor::MoveLineUp",
+      "shift-k": "editor::MoveLineUp",
       "space c f": "editor::FormatSelections",
       "g s": ["vim::Paste", { "preserve_clipboard": true }], // substitute.nvim visual
       "space y f": "editor::CopyFileLocation", // `path:10-24`; nvim writes `path#L10-L24`
@@ -357,6 +422,9 @@
       "g shift-s": ["workspace::SendKeystrokes", "g shift-r $"],
       "ctrl-space": "editor::SelectLargerSyntaxNode",
       "shift-s": "vim::SelectLargerSyntaxNode", // flash.nvim S: treesitter node select
+      // igorbabko/zed-setup (keymap branch): select every match of the word
+      // under the cursor as multiple cursors. Replaces Zed's vim `gn`.
+      "g n": "editor::SelectAllMatches",
       // The leader alone does nothing, as in nvim. Zed's default binds it
       // (vim::WrappingRight), and a prefix that is itself bound gets 1s before
       // Zed runs that binding and closes the which-key popup. Unbound, the
@@ -386,6 +454,20 @@
     },
   },
   {
+    // In code buffers Enter always starts a new line and Tab accepts. Zed
+    // filters its previous menu while a new answer is pending, so Enter after
+    // fast typing could accept a stale item and rewrite the word just typed.
+    // Cancel closes the menu first so it does not follow onto the new line.
+    // `Pane >` limits this to editors in a workspace pane: the agent panel's
+    // message editor (also `mode == full`) and other dock or modal editors keep
+    // Zed's default Enter, which confirms an @-mention.
+    "context": "Pane > Editor && mode == full && showing_completions",
+    "bindings": {
+      "enter": ["action::Sequence", ["editor::Cancel", "editor::Newline"]],
+      "tab": "editor::ConfirmCompletion",
+    },
+  },
+  {
     "context": "EmptyPane || SharedScreen",
     "bindings": {
       // Put key bindings here (in addition to the context above) if you want them to
@@ -397,37 +479,11 @@
   {
     "context": "Terminal",
     "bindings": {
+      // Cycle between terminal tabs while the terminal is focused.
+      "ctrl-j": "pane::ActivateNextItem",
+      "ctrl-k": "pane::ActivatePreviousItem",
       // nvim <C-/> toggles the floating terminal from inside it too.
       "ctrl-/": "terminal_panel::Toggle",
-      // Disabled: these space-prefixed chords swallow the space key
-      // while the terminal is focused instead of typing a space.
-      // "space t t": "terminal_panel::Toggle",
-      // "space s m": "workspace::ToggleZoom",
-    },
-  },
-  {
-    // No leader in the agent panel either. The Workspace chords skip it by
-    // context; this covers its editors in normal/visual mode, where the
-    // VimControl chords would arm: `space` is Zed's default again, and a
-    // single-key binding declared after the `space …` chords stops them arming.
-    "context": "AgentPanel > VimControl && !menu",
-    "bindings": {
-      "space": "vim::WrappingRight",
-    },
-  },
-  {
-    // ...and the chords Zed's own vim keymap binds under `!Editor && !Terminal`,
-    // which arm when the panel is focused outside an editor.
-    "context": "AgentPanel",
-    "bindings": {
-      "space f": null,
-      "space /": null,
-      "space shift-s": null,
-      "space w h": null,
-      "space w j": null,
-      "space w k": null,
-      "space w l": null,
-      "space w q": null,
     },
   },
   {
@@ -464,15 +520,7 @@
       "alt-=": "vim::ResetPaneSizes",
       "shift-alt-c": "pane::CloseActiveItem",
       "shift-alt-q": "pane::CloseAllItems",
-    },
-  },
-  {
-    // vim-tmux-navigator: <C-h/j/k/l> move between panes and docks. Everywhere,
-    // the terminal and other panels included, except an editor in insert mode,
-    // where the keys keep their editing meaning. The agent panel's editors take
-    // them in every mode, unless a picker or completion menu is open.
-    "context": "VimControl && !menu || !Editor || (AgentPanel > Editor && !menu && !Picker)",
-    "bindings": {
+      // vim-tmux-navigator: <C-h/j/k/l> move between panes (editor and panels)
       "ctrl-h": "workspace::ActivatePaneLeft",
       "ctrl-j": "workspace::ActivatePaneDown",
       "ctrl-k": "workspace::ActivatePaneUp",
