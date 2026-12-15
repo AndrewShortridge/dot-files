@@ -1,3 +1,7 @@
 .secrets
 # Generated per machine by omp/gen-lsp.py: it holds that machine's paths.
 omp/lsp.json
+# Written by running the code, per machine: Python bytecode, zsh's completion cache.
+__pycache__/
+*.pyc
+.zcompdump
