@@ -14,7 +14,7 @@ This is a Neovim configuration repository targeting **Neovim 0.11+**. Agents sho
 ├── scripts/
 │   ├── generate-header-tags.sh      # Optional ctags for C headers
 │   ├── run-formatter-spec.sh        # The JSON formatter spec of one checkout (needed in a git worktree)
-│   ├── check-formatter-module.sh    # lua_ls on the JSON formatter module by itself
+│   ├── check-formatter-module.sh    # lua_ls on a JSONL module: the JSON formatter alone, or the transcript format with its spec
 │   ├── spec-locals-headroom.sh      # File-level locals the JSON formatter spec can still take
 │   └── fortran-extras-stdio.lua     # fortran-extras as a stdio language server, for an editor that is not Neovim (Helix)
 └── lua/andrew/
@@ -82,7 +82,8 @@ This is a Neovim configuration repository targeting **Neovim 0.11+**. Agents sho
     ├── jsonl/
     │   ├── init.lua                 # Entry module: binds <leader>jr and <leader>jR in a JSONL buffer, builds its record source
     │   ├── record_preview.lua       # The record preview: the record under the cursor, trimmed or in full form, formatted in a worker thread
-    │   └── json_formatter.lua       # One JSON value as indented, trimmed lines; one line as spans (no editor calls)
+    │   ├── json_formatter.lua       # One JSON value as indented, trimmed lines; one line as spans (no editor calls)
+    │   └── transcript_format.lua    # Whether a file is a session transcript, from its first two records (no editor calls)
     └── vault/
         ├── init.lua                 # Obsidian-like note template system
         ├── engine.lua               # Core template engine
@@ -122,6 +123,7 @@ The entry point `init.lua` loads modules in this exact order:
 4. **`andrew.custom.plugins.terminal`** - Floating terminal (loaded as regular module, not a lazy.nvim spec)
 5. **`andrew.vault`** - Note template system
 6. **`vim.opt.termguicolors = true`** - True color support
+7. **kitty's Repo status save hook** - `~/.config/kitty/scripts/repo-status-nvim-hook.lua`, when it exists: inside kitty, each file written (and each git command fugitive runs) tells the kitty Sidebar to re-read that repository's Repo status
 
 ## Build/Lint/Test Commands
 
@@ -546,7 +548,7 @@ Viewing JSONL files, and agent session transcripts in particular. It is being
 built PRD by PRD: the vocabulary is `CONTEXT.md` (a **Record** is one line of
 a JSONL file, never a "line", "row" or "entry"), the decisions are
 `docs/adr/0001` to `0003`, and the 24 PRDs are under `.scratch/jsonl-NN-*/`,
-each with its issues once they are written. PRDs 01 to 06 are implemented.
+each with its issues once they are written. PRDs 01 to 07 are implemented.
 
 What exists:
 
@@ -628,8 +630,24 @@ What exists:
   `DEFAULT_LIMITS` and `TOKEN_KINDS`, the closed list of kinds a caller's
   table of highlight groups is checked against. The record preview calls it.
   Pinned by `tests/jsonl_json_formatter_spec.lua`.
+- **`jsonl/transcript_format.lua`** - PRD 07. Everything this config knows
+  about the agent harness's transcript format. One operation:
+  `recognise(first_record_text, second_record_text)` takes the text of a
+  file's first two records (nil for a record the file lacks) and gives one
+  of three answers, told apart by its `kind`: `recognised` (a session
+  transcript in the supported format version), `unsupported_version` (a
+  session transcript of another version; the answer's `version` is the one
+  its session header declares when that is a number or text, else
+  `"none"`) or `not_a_session_transcript`. A session header is a record
+  that is a JSON object whose `type` is `session`, and the first of the two
+  records that is one decides, so a title record before it changes nothing.
+  It never raises. Also `SUPPORTED_VERSION` (3), the one place the
+  supported version is written, and `ANSWER_KINDS`, the closed list of the
+  three answers' names. Nothing calls it yet: PRD 14's entry module will,
+  with a JSONL buffer's first two records. Pinned by
+  `tests/jsonl_transcript_format_spec.lua`.
 
-The header of each of the three specs, "WHAT THIS IS GUARDING", is a
+The header of each of the four specs, "WHAT THIS IS GUARDING", is a
 numbered list of points; an issue adds its point after the last one.
 
 Things to know before touching the formatter or its spec:
@@ -795,6 +813,53 @@ Things to know before touching the record preview or its specs:
   spec's main chunk is one function too, so the 200-locals rule above
   applies (`scripts/spec-locals-headroom.sh` measures the formatter spec
   only).
+
+Things to know before touching the transcript format or its spec:
+
+- The module makes no editor calls and requires no other module of this
+  config: it is to be loaded by path inside worker threads (PRDs 08 and
+  13), which have a Lua state of their own and no editor to call. The only
+  part of `vim` it uses is the JSON decoder, which a worker thread has too
+  (`:help lua-loop-threading`). The spec pins both: point 33 asks every
+  question again with the editor's entry points guarded, and point 34 asks
+  in a `vim.uv.new_work` thread.
+- The decoder, `vim.json.decode`, raises on text that is not JSON, empty
+  and blank text included, so it runs under `pcall`. It returns `vim.NIL`
+  for JSON null, not nil: a userdata, which is truthy, so a session
+  header's `"version": null` is neither nil nor a number nor text, and its
+  answer carries `"none"`. It also raises when its options argument is
+  passed as an explicit nil, though `:help vim.json.decode()` types it
+  `table?`: call it with the text alone, never `decode(text, nil)`.
+- The spec tests its own checkout: it loads the module and its fixtures
+  file, `tests/jsonl_transcript_format_fixtures.lua`, by path from beside
+  itself, never through `stdpath("config")`, so unlike the formatter's spec
+  it needs no script, in a git worktree too. Run it as
+  `nvim --headless -u NONE -l tests/jsonl_transcript_format_spec.lua`, by
+  any path to it, or with the other specs through `tests/run_all.lua`. A
+  scratch copy under `/tmp` holding only the module,
+  `tests/spec_helper.lua`, the fixtures file and the spec, each in its
+  place, runs as well, which is how to see a case fail against a
+  deliberately broken module.
+- Every record in the spec is written by the builder of the fixtures file,
+  `TranscriptRecordBuilder`, which the spec loads as `records`, with
+  made-up ids, times and directories. The fixtures file is not a spec: its
+  name does not end in `_spec.lua`, so `tests/run_all.lua` does not run it.
+  Real transcripts are never copied into the repository, not a record nor
+  a part of one: they hold prompts, file contents and credential records.
+- `scripts/check-formatter-module.sh [checkout] transcript_format` runs
+  lua_ls on the module, `tests/spec_helper.lua`, the fixtures file and the
+  spec as one workspace, with the Lua settings of
+  `~/.config/helix/languages.toml` plus the test files' `no-unknown`
+  check, and must print "no problems found"; it exits 1 when it finds a
+  problem. An agent's `lsp` diagnostics do answer on this module and spec,
+  unlike on the formatter, but without `no-unknown`, so they never stand
+  in for the script.
+- Cases reach the module through the spec's stand-in `transcript_format`,
+  which checks that every answer is named in `ANSWER_KINDS` and keeps each
+  question in `questions_asked`. The case named "the same texts always get
+  the same answer: ..." (point 32) asks every kept question again, so it
+  must stay the LAST case of the spec, directly before `_H.finish()`. Add
+  new cases above it.
 
 ## Code Style Guidelines
 
