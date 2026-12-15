@@ -34,15 +34,16 @@ from pickers.commands import (
 )
 from pickers.launcher import SOURCES
 from pickers.protocol import Field, Row
+from which_key_live import LIVE_CONFIG
 
 KITTY_MOD: Final = 5
 """ctrl+shift, as kitty holds it (shift=1, alt=2, ctrl=4, super=8)."""
-SAVE_SESSION: Final = "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/ksession-save-prompt.sh"
-PICKER_KITTEN: Final = "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py"
+SAVE_SESSION: Final = f"launch --type=overlay --cwd=current {LIVE_CONFIG}/scripts/ksession-save-prompt.sh"
+PICKER_KITTEN: Final = f"kitten {LIVE_CONFIG}/scripts/picker_kitten.py"
 """How a Chord spec leaf opens a Picker: this, then the Picker source's name."""
-SCROLLBACK: Final = "kitten /home/andrew/.local/share/nvim/lazy/kitty-scrollback.nvim/python/kitty_scrollback_nvim.py"
+SCROLLBACK: Final = f"kitten {Path.home()}/.local/share/nvim/lazy/kitty-scrollback.nvim/python/kitty_scrollback_nvim.py"
 LAUNCH_HELP: Final = "Launch the specified program in a new window/tab/etc."
-WORKSPACE_PICKER: Final = "kitten  /home/andrew/.config/kitty/scripts/picker_kitten.py workspaces"
+WORKSPACE_PICKER: Final = f"kitten  {LIVE_CONFIG}/scripts/picker_kitten.py workspaces"
 """The Chord spec's `g o`, written with two spaces where kitty's map has one: they merge by normalised string."""
 
 BINDINGS: Final = (
@@ -121,9 +122,7 @@ class BuildTest(unittest.TestCase):
     def test_actions_merge_by_normalised_string(self) -> None:
         go_to = command("go to workspace", self.commands)
         self.assertEqual(go_to.action, WORKSPACE_PICKER)
-        bindings = (
-            Binding("Miscellaneous", "f5", "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py workspaces", ""),
-        )
+        bindings = (Binding("Miscellaneous", "f5", f"{PICKER_KITTEN} workspaces", ""),)
         merged = build(kitty_keys(bindings), LEAVES)
         self.assertEqual(command("go to workspace", merged).keys, ("f5", "␣ g o"))
 

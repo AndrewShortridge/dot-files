@@ -36,16 +36,23 @@
 # action_alias: a leftover from dispatching through `kitty @ action`, which
 # did not expand aliases. combine does, so either form runs.
 
+# Absolute paths are built from the running user's home (os.path.expanduser)
+# rather than hardcoded, so the spec works on every machine the dot-files are
+# synced to. kitty @ action receives the expanded string verbatim.
+import os
+
+_HOME = os.path.expanduser("~")
+
 # Pre-expanded form of the `kitty_scrollback_nvim` action_alias (kitty.conf):
 #   action_alias kitty_scrollback_nvim kitten <path>
-_SCROLLBACK_NVIM = "kitten /home/andrew/.local/share/nvim/lazy/kitty-scrollback.nvim/python/kitty_scrollback_nvim.py"
+_SCROLLBACK_NVIM = f"kitten {_HOME}/.local/share/nvim/lazy/kitty-scrollback.nvim/python/kitty_scrollback_nvim.py"
 
 # Copy mode (scripts/copy-mode.sh), the same launch as kitty.conf's
 # ctrl+shift+f3: the window's scrollback + screen go to the script on stdin.
 _COPY_MODE = (
     "launch --type=overlay --stdin-source=@screen_scrollback "
     "--stdin-add-formatting --stdin-add-line-wrap-markers "
-    "/home/andrew/.config/kitty/scripts/copy-mode.sh"
+    f"{_HOME}/.config/kitty/scripts/copy-mode.sh"
 )
 
 # The Command palette, the Workspace picker, the Window picker, the Tab picker
@@ -53,7 +60,7 @@ _COPY_MODE = (
 # palette's and the Window picker's are the same kittens as kitty.conf's
 # ctrl+shift+; and ctrl+shift+i, so the palette lists each pair as one
 # Command. The Tab picker and the Session picker have no direct key.
-_PICKER_KITTEN = "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py"
+_PICKER_KITTEN = f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py"
 _COMMAND_PALETTE = _PICKER_KITTEN + " commands"
 _WORKSPACE_PICKER = _PICKER_KITTEN + " workspaces"
 _WINDOW_PICKER = _PICKER_KITTEN + " windows"
@@ -83,8 +90,8 @@ _SIDEBAR = "Sidebar"
 # scripts/tests/workspaces/test_spec_kitten_actions.py checks the kitten
 # accepts every action here that runs it (the `g` group and the tab moves
 # `shift+n`/`shift+p`), and the overlay program.
-_WORKSPACE_CREATE = "/home/andrew/.config/kitty/scripts/workspace_create.py"
-_WORKSPACE_KITTEN = "kitten /home/andrew/.config/kitty/scripts/workspace_kitten.py"
+_WORKSPACE_CREATE = f"{_HOME}/.config/kitty/scripts/workspace_create.py"
+_WORKSPACE_KITTEN = f"kitten {_HOME}/.config/kitty/scripts/workspace_kitten.py"
 
 SPEC = [
     # -- Windows: splits / close / maximize / pick / resize -------------------
@@ -155,7 +162,7 @@ SPEC = [
     },
     {
         "key": "shift+s",
-        "action": "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/ksession-save-prompt.sh",
+        "action": f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/ksession-save-prompt.sh",
         "desc": "save session",
         "section": _SESSIONS,
     },
@@ -173,7 +180,7 @@ SPEC = [
     },
     {
         "key": "v",
-        "action": "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/scrollback-viewer.sh",
+        "action": f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/scrollback-viewer.sh",
         "desc": "view saved scrollback",
         "section": _SESSIONS,
     },
@@ -195,7 +202,7 @@ SPEC = [
     # toggle open in this window's cwd; --type=background creates no window.
     {
         "key": "d",
-        "action": "launch --type=background --cwd=current /home/andrew/.config/kitty/scripts/drawer.py toggle",
+        "action": f"launch --type=background --cwd=current {_HOME}/.config/kitty/scripts/drawer.py toggle",
         "desc": "toggle drawer",
         "section": _TOOLS,
     },

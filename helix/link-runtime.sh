@@ -10,7 +10,7 @@
 # Run: ~/.config/helix/link-runtime.sh (again after the fork gains a language or runtime folder)
 set -euo pipefail
 
-fork=/home/andrew/Desktop/Personal-Projects/Helix-Editor-Minimax/helix/runtime
+fork=$HOME/Desktop/Personal-Projects/Helix-Editor-Minimax/helix/runtime
 conf=$HOME/.config/helix
 overrides=$conf/query-overrides
 target=$conf/runtime

@@ -9,7 +9,7 @@
 # right. The shell has focus.
 
 layout splits
-cd /home/andrew/.config/kitty
+cd ~/.config/kitty
 launch
 focus
 launch --location=vsplit nvim kitty.conf

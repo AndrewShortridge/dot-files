@@ -9,7 +9,7 @@
 
 set -euo pipefail
 
-export PATH="${PATH}:/usr/local/bin:/usr/bin:/home/andrew/miniconda3/bin:/home/andrew/.local/bin"
+export PATH="${PATH}:/usr/local/bin:/usr/bin:$HOME/miniconda3/bin:$HOME/.local/bin"
 
 SESSIONS_DIR="${KITTY_PROJECT_SESSIONS_DIR:-$HOME/.config/kitty/sessions}"
 # KSESSION_IMPL can point at an alternate ksession binary (kitty.conf pins

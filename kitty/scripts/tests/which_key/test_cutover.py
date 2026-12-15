@@ -22,6 +22,8 @@ import os
 import sys
 import unittest
 
+_HOME = os.path.expanduser("~")
+
 # repo root on sys.path so `from kittens.* import ...` works, and scripts/ for
 # the Workspace kitten's command names (kitty_workspaces.kitten_command) and
 # the key name <-> glyph table (chord_keys).
@@ -117,7 +119,7 @@ class ResolveKey(unittest.TestCase):
 # walk from the root (flat migration -> every path is a single key). The
 # scrollback action is the EXPANDED kitten form (NOT the kitty_scrollback_nvim
 # alias), as it was when kitty @ action ran the chords and did not expand it.
-_SCROLLBACK = "kitten /home/andrew/.local/share/nvim/lazy/kitty-scrollback.nvim/python/kitty_scrollback_nvim.py"
+_SCROLLBACK = f"kitten {_HOME}/.local/share/nvim/lazy/kitty-scrollback.nvim/python/kitty_scrollback_nvim.py"
 
 CONF_CHORDS = [
     (["bar"], "launch --location=vsplit --cwd=current"),
@@ -157,21 +159,21 @@ CONF_CHORDS = [
         ["left_bracket"],
         "launch --type=overlay --stdin-source=@screen_scrollback "
         "--stdin-add-formatting --stdin-add-line-wrap-markers "
-        "/home/andrew/.config/kitty/scripts/copy-mode.sh",
+        f"{_HOME}/.config/kitty/scripts/copy-mode.sh",
     ),
     # the Command palette Picker (issue 03 of the Command palette), not kitty's built-in one
-    (["shift+slash"], "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py commands"),
+    (["shift+slash"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py commands"),
     # added post-cutover (Drawer, workspaces-drawer issue 01)
-    (["d"], "launch --type=background --cwd=current /home/andrew/.config/kitty/scripts/drawer.py toggle"),
+    (["d"], f"launch --type=background --cwd=current {_HOME}/.config/kitty/scripts/drawer.py toggle"),
     # the Session picker (issue 09 of the Command palette)
-    (["s"], "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py sessions"),
-    (["shift+s"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/ksession-save-prompt.sh"),
-    (["f"], "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py windows"),
+    (["s"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py sessions"),
+    (["shift+s"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/ksession-save-prompt.sh"),
+    (["f"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py windows"),
     # the Tab picker (issue 07 of the Command palette)
-    (["shift+f"], "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py tabs"),
-    (["v"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/scrollback-viewer.sh"),
+    (["shift+f"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py tabs"),
+    (["v"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/scrollback-viewer.sh"),
     # the Session picker's load mode (issue 11 of the Command palette)
-    (["o"], "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py load-session"),
+    (["o"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py load-session"),
 ]
 
 
@@ -182,8 +184,8 @@ def _kitten(*subcommand):
 
 
 WORKSPACE_CHORDS = [
-    (["g", "o"], "kitten /home/andrew/.config/kitty/scripts/picker_kitten.py workspaces"),
-    (["g", "c"], "launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/workspace_create.py"),
+    (["g", "o"], f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py workspaces"),
+    (["g", "c"], f"launch --type=overlay --cwd=current {_HOME}/.config/kitty/scripts/workspace_create.py"),
     (["g", "s"], _kitten(SAVE_RECIPE)),
     (["g", "0"], _kitten(LAST)),
     (["g", "x"], _kitten(CLOSE)),

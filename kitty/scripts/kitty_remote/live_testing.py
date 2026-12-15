@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -111,9 +112,14 @@ def type_text(address: str, text: str) -> None:
 
 
 def real_conf_line(option: str) -> str:
-    """The line setting `option` in this repo's kitty.conf, so a private kitty runs the user's setting."""
+    """The line setting `option` in this repo's kitty.conf, so a private kitty runs the user's setting.
+
+    kitty.conf writes the home directory `~/`, which kitty expands at the start of a word of an action or of a path
+    option. The line is returned as kitty reads it, with that expanded.
+    """
     lines = (REPO / "kitty.conf").read_text().splitlines()
-    return next(line for line in lines if line.startswith(f"{option} "))
+    line = next(line for line in lines if line.startswith(f"{option} "))
+    return re.sub(r"(?<!\S)~/", lambda _: f"{Path.home()}/", line)
 
 
 def columns(window: Window) -> int:

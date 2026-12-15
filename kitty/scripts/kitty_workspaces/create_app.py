@@ -1,6 +1,6 @@
 """Create overlay: the composition root of `g c`, asking for a new Workspace's name in a kitty overlay.
 
-  launch --type=overlay --cwd=current /home/andrew/.config/kitty/scripts/workspace_create.py
+  launch --type=overlay --cwd=current ~/.config/kitty/scripts/workspace_create.py
 
 `--cwd=current` starts it in the directory of the window it covers, which is
 where the new Workspace opens. It reaches kitty as prompt_overlay says.

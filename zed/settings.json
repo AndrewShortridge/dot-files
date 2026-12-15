@@ -328,7 +328,10 @@
   // `language_servers` lists Helix's servers in Helix's order; no "...", so
   // nothing else starts, and the `!` entries name Zed's defaults that would.
   // Formatters are Helix's `formatter` with %{file_path_absolute} ->
-  // {buffer_path}; format_on_save is Helix's `auto-format`.
+  // {buffer_path}; format_on_save is Helix's `auto-format`. Zed runs a
+  // formatter's command as written, expanding neither ~ nor $HOME, so one
+  // under the home directory runs through /bin/sh, which has $HOME; the word
+  // after the script is sh's $0, the rest reach the formatter as "$@".
   "languages": {
     // Not formatted on save, as in Helix and nvim; fprettify runs on a manual
     // format (Helix :format, nvim <leader>cf).
@@ -336,8 +339,18 @@
       "language_servers": ["fortls", "fortran-extras", "fortitude", "fortran-compiler"],
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/fprettify-stdin.py",
-          "arguments": ["{buffer_path}", "--case", "1", "1", "1", "1"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/fprettify-stdin.py\" \"$@\"",
+            "fprettify-stdin.py",
+            "{buffer_path}",
+            "--case",
+            "1",
+            "1",
+            "1",
+            "1",
+          ],
         },
       },
       "format_on_save": "off",
@@ -363,8 +376,13 @@
       ],
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
-          "arguments": ["{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/prettier-stdin.sh\" \"$@\"",
+            "prettier-stdin.sh",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -379,8 +397,13 @@
       ],
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
-          "arguments": ["{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/prettier-stdin.sh\" \"$@\"",
+            "prettier-stdin.sh",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -395,8 +418,13 @@
       ],
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
-          "arguments": ["{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/prettier-stdin.sh\" \"$@\"",
+            "prettier-stdin.sh",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -405,8 +433,13 @@
       "language_servers": ["rust-analyzer"],
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/rustfmt-stdin.py",
-          "arguments": ["{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/rustfmt-stdin.py\" \"$@\"",
+            "rustfmt-stdin.py",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -416,8 +449,17 @@
       "language_servers": ["ty", "ruff", "basedpyright", "!pyright", "!pylsp", "!pyrefly"],
       "formatter": {
         "external": {
-          "command": "/home/andrew/.local/share/nvim/mason/bin/ruff",
-          "arguments": ["format", "--force-exclude", "--stdin-filename", "{buffer_path}", "-"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.local/share/nvim/mason/bin/ruff\" \"$@\"",
+            "ruff",
+            "format",
+            "--force-exclude",
+            "--stdin-filename",
+            "{buffer_path}",
+            "-",
+          ],
         },
       },
       "format_on_save": "on",
@@ -432,8 +474,14 @@
       "language_servers": ["clangd", "ctags-lsp"],
       "formatter": {
         "external": {
-          "command": "/home/andrew/.local/share/nvim/mason/bin/clang-format",
-          "arguments": ["--assume-filename", "{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.local/share/nvim/mason/bin/clang-format\" \"$@\"",
+            "clang-format",
+            "--assume-filename",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -442,8 +490,14 @@
       "language_servers": ["clangd", "ctags-lsp"],
       "formatter": {
         "external": {
-          "command": "/home/andrew/.local/share/nvim/mason/bin/clang-format",
-          "arguments": ["--assume-filename", "{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.local/share/nvim/mason/bin/clang-format\" \"$@\"",
+            "clang-format",
+            "--assume-filename",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -452,8 +506,13 @@
       "language_servers": ["bash-language-server"],
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/shfmt-stdin.sh",
-          "arguments": ["{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/shfmt-stdin.sh\" \"$@\"",
+            "shfmt-stdin.sh",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -469,8 +528,11 @@
       "language_servers": ["lua-language-server", "luacheck"],
       "formatter": {
         "external": {
-          "command": "/home/andrew/miniconda3/bin/stylua",
+          "command": "/bin/sh",
           "arguments": [
+            "-c",
+            "exec \"$HOME/miniconda3/bin/stylua\" \"$@\"",
+            "stylua",
             "--search-parent-directories",
             "--respect-ignores",
             "--stdin-filepath",
@@ -487,8 +549,13 @@
       "language_servers": ["emmet-ls", "..."],
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
-          "arguments": ["{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/prettier-stdin.sh\" \"$@\"",
+            "prettier-stdin.sh",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -497,8 +564,13 @@
       "language_servers": ["emmet-ls", "..."],
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
-          "arguments": ["{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/prettier-stdin.sh\" \"$@\"",
+            "prettier-stdin.sh",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -507,8 +579,13 @@
     "SCSS": {
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
-          "arguments": ["{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/prettier-stdin.sh\" \"$@\"",
+            "prettier-stdin.sh",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -516,8 +593,13 @@
     "Vue.js": {
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
-          "arguments": ["{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/prettier-stdin.sh\" \"$@\"",
+            "prettier-stdin.sh",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -525,8 +607,13 @@
     "JSON": {
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
-          "arguments": ["{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/prettier-stdin.sh\" \"$@\"",
+            "prettier-stdin.sh",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -534,8 +621,13 @@
     "YAML": {
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
-          "arguments": ["{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/prettier-stdin.sh\" \"$@\"",
+            "prettier-stdin.sh",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -543,8 +635,13 @@
     "Markdown": {
       "formatter": {
         "external": {
-          "command": "/home/andrew/.config/helix/servers/prettier-stdin.sh",
-          "arguments": ["{buffer_path}"],
+          "command": "/bin/sh",
+          "arguments": [
+            "-c",
+            "exec \"$HOME/.config/helix/servers/prettier-stdin.sh\" \"$@\"",
+            "prettier-stdin.sh",
+            "{buffer_path}",
+          ],
         },
       },
       "format_on_save": "on",
@@ -555,13 +652,28 @@
   // built-in and extension servers alike), `config` -> both
   // initialization_options and settings (Helix sends it as both). The
   // reasons for each flag and option are in languages.toml.
+  //
+  // The home directory is written ~/ here, each place in the form its reader
+  // expands (languages.toml has its own forms, for Helix expands less; they
+  // are listed in Helix's resolve-languages.py):
+  // - binary.path: Zed expands a leading ~/ there and nowhere else.
+  // - binary.arguments: a server whose arguments name files under ~ runs
+  //   through Helix's servers/expand-home.sh, which puts $HOME for the ~/
+  //   that starts an argument and runs the result.
+  // - an option a server expands itself (lua-language-server's library,
+  //   fortran-compiler's compilers): ~/.
+  // - a command line a server runs as written (rust-analyzer's
+  //   check.overrideCommand): /bin/sh, as for the formatters above.
+  // - a program a server runs as written (bash-language-server's
+  //   shellcheckPath): its bare name, with its directory on the server's PATH.
   "lsp": {
     // fortls ignores initializationOptions and settings: flags only.
     "fortls": {
       "binary": {
-        "path": "/home/andrew/miniconda3/bin/python3",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
-          "/home/andrew/.config/helix/servers/lsp-diagnostic-filter.py",
+          "~/miniconda3/bin/python3",
+          "~/.config/helix/servers/lsp-diagnostic-filter.py",
           "--keep",
           "masks variable in parent scope",
           "--no-complete-after",
@@ -573,7 +685,7 @@
           "--no-complete-after",
           "(?i)^\\s*(\\d+\\s+)?(\\w+\\s*:\\s*)?do$",
           "--",
-          "/home/andrew/miniconda3/bin/fortls",
+          "~/miniconda3/bin/fortls",
           "--disable_autoupdate",
           "--hover_signature",
           "--variable_hover",
@@ -598,15 +710,16 @@
     },
     "fortran-extras": {
       "binary": {
-        "path": "/home/andrew/.local/bin/nvim",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
+          "~/.local/bin/nvim",
           "--headless",
           "-u",
           "NONE",
           "-i",
           "NONE",
           "-l",
-          "/home/andrew/.config/nvim/scripts/fortran-extras-stdio.lua",
+          "~/.config/nvim/scripts/fortran-extras-stdio.lua",
         ],
       },
       // Helix's config plus semanticTokens, which only Zed sends: Zed paints
@@ -633,14 +746,14 @@
     },
     "fortran-compiler": {
       "binary": {
-        "path": "/home/andrew/miniconda3/bin/python3",
-        "arguments": ["/home/andrew/.config/helix/servers/fortran-compiler.py"],
+        "path": "~/.config/helix/servers/expand-home.sh",
+        "arguments": ["~/miniconda3/bin/python3", "~/.config/helix/servers/fortran-compiler.py"],
       },
       "initialization_options": {
         "compilers": [
           "/opt/intel/oneapi/mpi/latest/bin/mpiifx",
-          "/home/andrew/miniconda3/bin/mpifort",
-          "/home/andrew/miniconda3/bin/gfortran",
+          "~/miniconda3/bin/mpifort",
+          "~/miniconda3/bin/gfortran",
         ],
         "flags": {
           "gnu": [
@@ -664,8 +777,8 @@
       "settings": {
         "compilers": [
           "/opt/intel/oneapi/mpi/latest/bin/mpiifx",
-          "/home/andrew/miniconda3/bin/mpifort",
-          "/home/andrew/miniconda3/bin/gfortran",
+          "~/miniconda3/bin/mpifort",
+          "~/miniconda3/bin/gfortran",
         ],
         "flags": {
           "gnu": [
@@ -689,7 +802,7 @@
     },
     "fortitude": {
       "binary": {
-        "path": "/home/andrew/miniconda3/bin/fortitude",
+        "path": "~/miniconda3/bin/fortitude",
         "arguments": ["server"],
       },
       "initialization_options": {
@@ -768,7 +881,7 @@
     // these initialization options; `settings` is sent unchanged.
     "typescript-language-server": {
       "binary": {
-        "path": "/home/andrew/miniconda3/bin/typescript-language-server",
+        "path": "~/miniconda3/bin/typescript-language-server",
         "arguments": ["--stdio"],
       },
       "initialization_options": {
@@ -832,13 +945,14 @@
     // answers the server's section "" with the result.
     "eslint": {
       "binary": {
-        "path": "/home/andrew/miniconda3/bin/python3",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
-          "/home/andrew/.config/helix/servers/eslint-fallback-config.py",
+          "~/miniconda3/bin/python3",
+          "~/.config/helix/servers/eslint-fallback-config.py",
           "--config",
-          "/home/andrew/.config/eslint/eslint.config.mjs",
+          "~/.config/eslint/eslint.config.mjs",
           "--",
-          "/home/andrew/.local/share/nvim/mason/bin/vscode-eslint-language-server",
+          "~/.local/share/nvim/mason/bin/vscode-eslint-language-server",
           "--stdio",
         ],
       },
@@ -873,8 +987,9 @@
     // the server keeps the initialization options; `settings` is unused.
     "rust-analyzer": {
       "binary": {
-        "path": "/home/andrew/.config/helix/servers/filtered/rust-analyzer",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
+          "~/.config/helix/servers/filtered/rust-analyzer",
           "--drop-duplicate-on-line",
           "*@rust-analyzer=*@rustc",
           "--drop-duplicate-on-line",
@@ -900,12 +1015,17 @@
           "--drop-duplicate-on-line",
           "macro-error@rust-analyzer=@rustc",
           "--",
-          "/home/andrew/.cargo/bin/rust-analyzer",
+          "~/.cargo/bin/rust-analyzer",
         ],
       },
       "initialization_options": {
         "check": {
-          "overrideCommand": ["/home/andrew/.config/helix/servers/cargo-clippy-check.sh"],
+          "overrideCommand": [
+            "/bin/sh",
+            "-c",
+            "exec \"$HOME/.config/helix/servers/cargo-clippy-check.sh\" \"$@\"",
+            "cargo-clippy-check.sh",
+          ],
         },
         "cargo": {
           "allTargets": false,
@@ -919,7 +1039,12 @@
       },
       "settings": {
         "check": {
-          "overrideCommand": ["/home/andrew/.config/helix/servers/cargo-clippy-check.sh"],
+          "overrideCommand": [
+            "/bin/sh",
+            "-c",
+            "exec \"$HOME/.config/helix/servers/cargo-clippy-check.sh\" \"$@\"",
+            "cargo-clippy-check.sh",
+          ],
         },
         "cargo": {
           "allTargets": false,
@@ -936,7 +1061,7 @@
     // the same configuration, so ty applies the same rules either way.
     "ty": {
       "binary": {
-        "path": "/home/andrew/.local/share/nvim/mason/bin/ty",
+        "path": "~/.local/share/nvim/mason/bin/ty",
         "arguments": ["server"],
       },
       "initialization_options": {
@@ -986,7 +1111,7 @@
     // `settings`.
     "ruff": {
       "binary": {
-        "path": "/home/andrew/.local/share/nvim/mason/bin/ruff",
+        "path": "~/.local/share/nvim/mason/bin/ruff",
         "arguments": ["server"],
       },
       "initialization_options": {
@@ -1012,9 +1137,10 @@
     // answers that section with, and keeps typeCheckingMode "off".
     "basedpyright": {
       "binary": {
-        "path": "/home/andrew/miniconda3/bin/python3",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
-          "/home/andrew/.config/helix/servers/lsp-diagnostic-filter.py",
+          "~/miniconda3/bin/python3",
+          "~/.config/helix/servers/lsp-diagnostic-filter.py",
           "--keep-code",
           "^report",
           "--keep-capability",
@@ -1028,7 +1154,7 @@
           "--keep-capability",
           "workspace",
           "--",
-          "/home/andrew/miniconda3/bin/basedpyright-langserver",
+          "~/miniconda3/bin/basedpyright-langserver",
           "--stdio",
         ],
       },
@@ -1091,9 +1217,10 @@
     },
     "clangd": {
       "binary": {
-        "path": "/home/andrew/miniconda3/bin/python3",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
-          "/home/andrew/.config/helix/servers/lsp-diagnostic-filter.py",
+          "~/miniconda3/bin/python3",
+          "~/.config/helix/servers/lsp-diagnostic-filter.py",
           "--drop-duplicate",
           "bugprone-assignment-in-selection-statement=-Wparentheses",
           "--drop-duplicate",
@@ -1111,34 +1238,40 @@
           "--drop-duplicate",
           "-Winconsistent-missing-override=modernize-use-override",
           "--",
-          "/home/andrew/.local/share/nvim/mason/bin/clangd",
+          "~/.local/share/nvim/mason/bin/clangd",
           "--clang-tidy",
         ],
       },
     },
     "bash-language-server": {
       "binary": {
-        "path": "/home/andrew/.local/share/nvim/mason/bin/bash-language-server",
-        "arguments": ["start"],
+        "path": "/bin/sh",
+        "arguments": [
+          "-c",
+          "PATH=\"$HOME/.config/helix/servers:$PATH\" exec \"$HOME/.local/share/nvim/mason/bin/bash-language-server\" \"$@\"",
+          "bash-language-server",
+          "start",
+        ],
       },
       "initialization_options": {
         "bashIde": {
-          "shellcheckPath": "/home/andrew/.config/helix/servers/shellcheck-in-script-dir.sh",
+          "shellcheckPath": "shellcheck-in-script-dir.sh",
         },
       },
       "settings": {
         "bashIde": {
-          "shellcheckPath": "/home/andrew/.config/helix/servers/shellcheck-in-script-dir.sh",
+          "shellcheckPath": "shellcheck-in-script-dir.sh",
         },
       },
     },
     "lua-language-server": {
       "binary": {
-        "path": "/home/andrew/miniconda3/bin/python3",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
-          "/home/andrew/.config/helix/servers/luals-diagnostics-done.py",
+          "~/miniconda3/bin/python3",
+          "~/.config/helix/servers/luals-diagnostics-done.py",
           "--",
-          "/home/andrew/.local/share/nvim/mason/bin/lua-language-server",
+          "~/.local/share/nvim/mason/bin/lua-language-server",
           "--preview",
         ],
       },
@@ -1150,7 +1283,7 @@
             "disable": ["unbalanced-assignments", "redundant-value"],
           },
           "workspace": {
-            "library": ["/home/andrew/.local/opt/nvim/share/nvim/runtime/lua"],
+            "library": ["~/.local/opt/nvim/share/nvim/runtime/lua"],
             "checkThirdParty": false,
           },
         },
@@ -1163,7 +1296,7 @@
             "disable": ["unbalanced-assignments", "redundant-value"],
           },
           "workspace": {
-            "library": ["/home/andrew/.local/opt/nvim/share/nvim/runtime/lua"],
+            "library": ["~/.local/opt/nvim/share/nvim/runtime/lua"],
             "checkThirdParty": false,
           },
         },
@@ -1171,9 +1304,10 @@
     },
     "luacheck": {
       "binary": {
-        "path": "/home/andrew/miniconda3/bin/python3",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
-          "/home/andrew/.config/helix/servers/cli-lint-server.py",
+          "~/miniconda3/bin/python3",
+          "~/.config/helix/servers/cli-lint-server.py",
           "--source",
           "luacheck",
           "--pattern",
@@ -1185,7 +1319,7 @@
           "--columns",
           "chars",
           "--",
-          "/home/andrew/.local/bin/luacheck",
+          "~/.local/bin/luacheck",
           "--formatter",
           "plain",
           "--codes",
@@ -1204,10 +1338,11 @@
     // ctags still walks the whole root and parses every C/C++ file under it.
     "ctags-lsp": {
       "binary": {
-        "path": "/home/andrew/.local/share/nvim/mason/bin/ctags-lsp",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
+          "~/.local/share/nvim/mason/bin/ctags-lsp",
           "--ctags-bin",
-          "/home/andrew/miniconda3/bin/ctags",
+          "~/miniconda3/bin/ctags",
           "--languages",
           "C,C++",
         ],
@@ -1215,7 +1350,7 @@
     },
     "emmet-ls": {
       "binary": {
-        "path": "/home/andrew/.local/share/nvim/mason/bin/emmet-ls",
+        "path": "~/.local/share/nvim/mason/bin/emmet-ls",
         "arguments": ["--stdio"],
       },
     },
@@ -1224,7 +1359,7 @@
     // prisma.enableDiagnostics = true (the server's default).
     "prisma-language-server": {
       "binary": {
-        "path": "/home/andrew/.local/share/nvim/mason/bin/prisma-language-server",
+        "path": "~/.local/share/nvim/mason/bin/prisma-language-server",
         "arguments": ["--stdio"],
       },
       "settings": {

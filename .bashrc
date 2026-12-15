@@ -123,7 +123,7 @@ fi
 
 alias aptup='sudo apt update && sudo apt upgrade -y && sudo apt full-upgrade -y && sudo apt autoremove -y && flatpak update -y'
 alias vpn-connect='/opt/cisco/anyconnect/bin/vpnui &'
-alias ovito='/home/andrew/Software/ovito-basic-3.7.12-x86_64/bin/ovito'
+alias ovito="$HOME/Software/ovito-basic-3.7.12-x86_64/bin/ovito"
 alias python='python3'
 alias uconn-login='ssh ans18010@hpc2.storrs.hpc.uconn.edu'
 alias uconn-login6='ssh ans18010@login6.storrs.hpc.uconn.edu'
@@ -172,14 +172,14 @@ export COLORTERM=truecolor
 
 # >>> conda initialize >>>
 # !! Contents within this block are managed by 'conda init' !!
-__conda_setup="$('/home/andrew/miniconda3/bin/conda' 'shell.bash' 'hook' 2> /dev/null)"
+__conda_setup="$("$HOME/miniconda3/bin/conda" 'shell.bash' 'hook' 2> /dev/null)"
 if [ $? -eq 0 ]; then
     eval "$__conda_setup"
 else
-    if [ -f "/home/andrew/miniconda3/etc/profile.d/conda.sh" ]; then
-        . "/home/andrew/miniconda3/etc/profile.d/conda.sh"
+    if [ -f "$HOME/miniconda3/etc/profile.d/conda.sh" ]; then
+        . "$HOME/miniconda3/etc/profile.d/conda.sh"
     else
-        export PATH="/home/andrew/miniconda3/bin:$PATH"
+        export PATH="$HOME/miniconda3/bin:$PATH"
     fi
 fi
 unset __conda_setup
@@ -196,7 +196,7 @@ export BUN_INSTALL="$HOME/.bun"
 export PATH="$BUN_INSTALL/bin:$PATH"
 
 # opencode
-export PATH=/home/andrew/.opencode/bin:$PATH
+export PATH="$HOME/.opencode/bin:$PATH"
 export PATH="$PATH:/opt/nvim-linux-x86_64/bin"
 export PATH="/opt/nvim-linux-x86_64/bin:$PATH"
 # Same order as ~/.zshrc: ~/.local/bin/nvim is the Neovim that runs (0.13-dev

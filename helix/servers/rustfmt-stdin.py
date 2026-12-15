@@ -1,4 +1,4 @@
-#!/home/andrew/miniconda3/bin/python3
+#!/usr/bin/env -S /bin/sh -c 'exec "$HOME/miniconda3/bin/python3" "$0" "$@"'
 """rustfmt for an editor buffer: stdin -> stdout, configured as for FILE.
 
   rustfmt-stdin.py FILE < buffer > formatted
@@ -22,7 +22,7 @@ import sys
 import tomllib
 from typing import Any
 
-RUSTFMT = "/home/andrew/.cargo/bin/rustfmt"
+RUSTFMT = os.path.expanduser("~/.cargo/bin/rustfmt")
 DETACHED_EDITION = "2024"
 
 

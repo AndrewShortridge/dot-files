@@ -1,4 +1,4 @@
-#!/home/andrew/miniconda3/bin/python3
+#!/usr/bin/env -S /bin/sh -c 'exec "$HOME/miniconda3/bin/python3" "$0" "$@"'
 """fprettify for an editor buffer: stdin -> stdout, configured as for FILE.
 
   fprettify-stdin.py FILE [FPRETTIFY-OPTION...] < buffer > formatted

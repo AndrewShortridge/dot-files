@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """gen-lsp.py -- generate omp's LSP config (lsp.json) from Helix's languages.toml.
 
+lsp.json is written per machine and not tracked: omp expands neither ~ nor
+$HOME in a command, and tells rust-analyzer by its command's file name, which
+a /bin/sh wrapper would hide. So it holds this machine's absolute paths.
+
 ~/.config/helix/languages.toml is the one source of truth for language servers.
 This script turns it into the user-level LSP config of the omp coding agent
 (omp://lsp-config.md), so the agent checks its edits with exactly the servers
@@ -8,6 +12,11 @@ and settings the editor runs:
 
   * languages.toml is read the way Helix reads it: the user file merged over
     Helix's built-in languages.toml (helix-loader's merge_toml_values, depth 3).
+    The built-in file is read out of the hx binary it is compiled into, so
+    what omp runs follows the Helix this machine runs.
+    The user file names no home directory; it is read through
+    helix/resolve-languages.py, which gives this machine's absolute commands
+    and paths for the forms Helix needs.
     Every language of the user file that sets `language-servers` contributes
     all its servers; every other language contributes those of its servers the
     user file defines (gjs/gts run typescript-language-server, PKGBUILD
@@ -73,6 +82,8 @@ import fnmatch
 import json
 import mmap
 import re
+import shutil
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -81,12 +92,23 @@ from typing import Any, NamedTuple
 HOME = Path.home()
 HERE = Path(__file__).resolve().parent
 USER_LANGUAGES = HOME / ".config/helix/languages.toml"
-# The built-in languages.toml compiled into ~/.cargo/bin/hx (the helix fork).
-BUILTIN_LANGUAGES = (
-  HOME / "Desktop/Personal-Projects/Helix-Editor-Minimax/helix/languages.toml"
-)
-OMP_BINARY = HOME / ".bun/bin/omp"
+RESOLVER = HERE.parent / "helix/resolve-languages.py"
+# The hx and omp this machine runs: the first on PATH, else where dot-files
+# and omp's installer put them. Helix's built-in languages.toml and omp's
+# built-in servers are read out of them.
+BUILTIN_LANGUAGES = Path(shutil.which("hx") or HOME / ".config/helix/bin/hx")
+OMP_BINARY = Path(shutil.which("omp") or HOME / ".bun/bin/omp")
 OUTPUT = HERE / "lsp.json"
+
+# hx holds its built-in languages.toml as written (helix-loader's
+# include_bytes!), from this first line of the file on. No length or
+# terminator marks its end: the text of the next constant follows directly.
+HELIX_LANGUAGES_START = b"# Language support configuration"
+# Every top-level key of Helix's languages.toml.
+HELIX_LANGUAGES_KEYS = frozenset(
+  {"use-grammars", "language-server", "language", "grammar"}
+)
+TOML_ERROR_LINE = re.compile(r"\(at line (\d+), column \d+\)")
 
 # Helix merges the user file over its built-in one at this depth
 # (helix-loader/src/config.rs).
@@ -157,6 +179,51 @@ def merge_toml_tables(
       merge_toml_values(merged.pop(key), rvalue, depth - 1) if key in merged else rvalue
     )
   return merged
+
+
+def leading_toml(text: str) -> dict[str, Any]:
+  """The TOML document `text` starts with: its lines before the first one that
+  is not TOML."""
+  try:
+    return tomllib.loads(text)
+  except tomllib.TOMLDecodeError as error:
+    line = TOML_ERROR_LINE.search(str(error))
+    if line is None:
+      raise
+    return tomllib.loads("\n".join(text.split("\n")[: int(line[1]) - 1]))
+
+
+def builtin_languages(path: Path) -> dict[str, Any]:
+  """Helix's built-in languages.toml, from `path`: that file, or an hx binary.
+
+  In hx the document ends where the bytes after it stop being TOML. Bytes that
+  go on as TOML would be read too; they would bring other top-level tables,
+  which is refused.
+  """
+  with (
+    path.open("rb") as handle,
+    mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data,
+  ):
+    start = data.find(HELIX_LANGUAGES_START)
+    if start < 0:
+      raise ConfigError(
+        f"{path}: Helix's built-in languages.toml not found (no line"
+        f" {HELIX_LANGUAGES_START.decode()!r})"
+      )
+    end = data.find(b"\0", start)
+    embedded = end >= 0
+    text = data[start : end if embedded else len(data)].decode(errors="replace")
+  try:
+    languages = leading_toml(text) if embedded else tomllib.loads(text)
+  except tomllib.TOMLDecodeError as error:
+    raise ConfigError(f"{path}: built-in languages.toml: {error}") from error
+  unknown = sorted(languages.keys() - HELIX_LANGUAGES_KEYS)
+  if unknown:
+    raise ConfigError(
+      f"{path}: built-in languages.toml has top-level {unknown}: not Helix's"
+      " languages.toml, or text read past its end"
+    )
+  return languages
 
 
 def omp_tables(binary: Path) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
@@ -401,11 +468,16 @@ def language_groups(
   return groups
 
 
+def user_languages(path: Path) -> dict[str, Any]:
+  """The user languages.toml with its home-directory forms resolved."""
+  command = [sys.executable, str(RESOLVER), str(path)]
+  result = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
+  return json.loads(result.stdout)
+
+
 def generate(user_path: Path, builtin_path: Path, omp_binary: Path) -> dict[str, Any]:
-  user = tomllib.loads(user_path.read_text())
-  merged = merge_toml_tables(
-    tomllib.loads(builtin_path.read_text()), user, HELIX_MERGE_DEPTH
-  )
+  user = user_languages(user_path)
+  merged = merge_toml_tables(builtin_languages(builtin_path), user, HELIX_MERGE_DEPTH)
   languages: list[dict[str, Any]] = merged.get("language", [])
   by_name = {language["name"]: language for language in languages}
   definitions = merged.get("language-server", {})
@@ -490,7 +562,7 @@ def main() -> int:
     "--builtin",
     type=Path,
     default=BUILTIN_LANGUAGES,
-    help="Helix built-in languages.toml",
+    help="hx binary holding Helix's built-in languages.toml, or that file",
   )
   parser.add_argument(
     "--omp",

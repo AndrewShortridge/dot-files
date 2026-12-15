@@ -3,8 +3,10 @@
 # (config.yml: model roles, per-agent model overrides, theme, status line, LSP,
 # task and TTSR settings; skills/). agent/config.yml is a copy of the live
 # ~/.omp/agent/config.yml: `pull` refreshes it, so `apply` never drops a key set
-# live. `apply` also runs link.sh, which links the strict-checking layers
-# (lsp.json, RULES.md, rules/, hooks/; see README.md) into ~/.omp/agent.
+# live. `apply` also writes this machine's lsp.json with gen-lsp.py (it is not
+# tracked: it holds absolute paths) and runs link.sh, which links the
+# strict-checking layers (lsp.json, RULES.md, rules/, hooks/; see README.md)
+# into ~/.omp/agent.
 #
 #   ./omp/install.sh          # new machine: install omp if missing, then apply
 #   ./omp/install.sh apply    # copy agent/ into ~/.omp/agent
@@ -32,6 +34,7 @@ apply() {
   mkdir -p "$dst/skills"
   cp -r "$src/skills/." "$dst/skills/"
   echo "omp: config and skills applied to $dst; log in with /login inside omp"
+  python3 "$here/gen-lsp.py"
   "$here/link.sh"
 }
 

@@ -297,7 +297,9 @@ test("basedpyright keeps only diagnostics and code actions", function()
   )
 end)
 
---- Helix's languages.toml, decoded once.
+--- Helix's languages.toml, decoded once. It names no home directory; Helix's
+--- resolve-languages.py prints it with this machine's absolute commands and
+--- paths for the forms Helix needs, which is what nvim's config holds.
 ---@type table?
 local helix_toml
 ---@return table
@@ -305,14 +307,8 @@ local function helix()
   if not helix_toml then
     local toml = vim.fn.expand("~/.config/helix/languages.toml")
     assert_true(vim.fn.filereadable(toml) == 1, "Helix config not found at " .. toml)
-    local res = vim
-      .system({
-        "python3",
-        "-c",
-        "import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], 'rb'))))",
-        toml,
-      }, { text = true })
-      :wait()
+    local resolver = vim.fn.expand("~/.config/helix/resolve-languages.py")
+    local res = vim.system({ "python3", resolver, toml }, { text = true }):wait()
     assert_true(res.code == 0, "could not read " .. toml .. ": " .. tostring(res.stderr))
     helix_toml = vim.json.decode(res.stdout)
   end
