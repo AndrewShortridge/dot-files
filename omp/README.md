@@ -26,7 +26,8 @@ was only set live (it also keeps a `config.yml.bak-<time>` of what it replaces).
 | 2 | Diagnostics on edit | `lsp.*`, `task.enableLsp` in `agent/config.yml` | every `edit`/`write` result, the main agent's and its subagents', carries those servers' diagnostics |
 | 3 | Format on edit | `hooks/post/format.ts` | the language's formatter from languages.toml runs on every edit/write |
 | 4 | Enforced rules | `rules/*.md` | unambiguous violations are stopped before they land |
-| 5 | Principles | `RULES.md` | the user's checking and architecture principles, as rules for the agent |
+| 5 | Principles | `RULES.md` | the user's rules for every coding task, sent with every request |
+| 6 | On-demand principles | `rules/*.md` with only a `description` | conditional principles (hot path and shared state, checker authoring, system boundaries), read when the work matches |
 
 ## Layer 1: language servers (`gen-lsp.py` → `lsp.json`)
 
@@ -129,8 +130,10 @@ every such file. The project roots Helix uses are lost; see the upstream list.
 | `task.enableLsp` | `true` | without it omp switches diagnostics on edit off for every subagent, and the implementer/validator subagents do most of the edits |
 | `lsp.diagnosticsDeduplicate` | `false` | the dedupe ledger keys a diagnostic on its message text without `path:line:col`, so a diagnostic that only moved (after a format or an edit above it), a second identical finding on another line, or one from a late batch omp dropped as stale was never shown again |
 | `lsp.shared` | `false` | the shared broker keys a server on command, args, cwd and init options and keeps a released one warm for 5 min, so a changed wrapper script (`~/.config/helix/servers/*.py`) or a binary upgraded in place kept running old code across `lsp reload` and new sessions |
-| `ttsr.disabledRules` | `[ts-no-any]` | omp's built-in TTSR rule repeats ESLint's `@typescript-eslint/no-explicit-any`, which layer 1 reports (one job per tool) |
+| `ttsr.builtinRules` | `false` | omp's built-in TTSR rules repeat what layer 1 reports (`ts-no-any` is ESLint's `@typescript-eslint/no-explicit-any`; one job per tool) |
 | `lsp.formatOnWrite` | off (default) | it would format a second time, through a language server, with possibly different settings; layer 3 formats |
+| `bashInterceptor` | `enabled: true`; `patterns`: the built-ins minus the `cat`/`head`/`tail`, `grep`/`rg` and `find` routes | only `edit`/`write` are formatted, rule-checked and diagnosed, so bash must not write source: the patterns refuse `cat <<`, `echo`/`printf`/`cat` redirected into a file (not `/dev/null`), `sed -i`, `perl -i` and `awk -i inplace` (naming `write`/`edit`), and keep the built-in routing of dev servers and watch modes to named `bash` services. Reading and searching from bash stays allowed. Setting `patterns` replaces omp's built-in list, so an omp upgrade that adds a built-in pattern does not reach this config |
+| `toolInterceptor.rules` | one pattern rule for `eval` | eval's prelude `write()` is a host-bridge call that no hook or TTSR rule sees (tried: a file it wrote stayed unformatted, while `await tool.write(...)` came back formatted with diagnostics). The rule refuses `write(` (not `tool.write(`, not to `local://`/`out://`/`agent://`), `open(..., "w"/"a"/"x"/"+")`, `.write_text(`/`.write_bytes(`, `Bun.write(`, `writeFile(`/`appendFile(`. Pattern-only, because judge-backed rules let everything through without a native `judge` model; the built-in judge rules it replaces did nothing here for that reason |
 
 omp waits about 500 ms for diagnostics inside an edit result; what comes later
 (rust-analyzer's clippy check, bash-language-server's 500 ms debounce, a cold
@@ -175,6 +178,32 @@ formatter finds the project's own config and ignore files itself
   wrote it and the formatter's first stderr lines go to the model. Each run is
   capped at 10 s + 1 ms per line, at most 25 s (omp blocks a `tool_call`
   handler after 30 s). A UTF-8 BOM, CRLF line ends and symlinks are kept.
+- `bash`, `eval` and `resolve` (which applies an `ast_edit` preview) change
+  files without naming them, and no TTSR rule or diagnostics-on-edit sees what
+  they write; the interceptors (layer 2) refuse the common ways first. What
+  gets through (a script, a generator, `cp`) is found when the call ends:
+  git's modified and untracked files of the repository (`git
+  --no-optional-locks status`, so an agent's concurrent `git add` never meets
+  a held index lock), or a sweep of at most 20 000 entries outside git, whose
+  mtime or ctime is not older than the call's start. The start is the mtime of
+  a stamp file written then: the kernel stamps files from a coarse clock that
+  lags `Date.now()` by up to a tick. A leading `cd <dir> &&` adds that
+  directory. Each source file (a language with a formatter or language
+  servers in languages.toml, not a lockfile; at most 20 per call, 4 formatter
+  runs at a time, none started after 12 s) is formatted as above, and the
+  model is told which files changed unchecked and to run `lsp diagnostics` on
+  them: omp gives a hook no access to its language servers. Skipped: a file
+  an edit/write or an earlier check handled at its current version (keyed by
+  inode, so a symlinked path is the same file), a file another call still
+  running may have written (the last overlapping call reports it; a nested
+  eval → bash reports at the eval), omp's own directories, and files under
+  `node_modules`, `target`, `venv`, `dist`, `build` or a dot-directory outside
+  git. Files changed by a git command that puts content back (`git stash
+  pop`, `checkout`, `restore`, `reset`, `merge`, `rebase`, `pull`, ...) are
+  reported, never reformatted. Gaps: a background job writing after its call
+  returned, writes outside the cwd and its `cd` target, a gitignored file, and
+  a directory outside git larger than the sweep limit (named once, then
+  skipped).
 
 ## Layer 4: enforced rules (`rules/*.md`)
 
@@ -198,6 +227,7 @@ case-sensitive.
 | `no-tab-indent-python` | the same for Python, outside strings |
 | `no-tab-indent-lua` | the same for `.lua`/`.rockspec`, outside strings and long strings |
 | `fortran-lowercase-keywords` | what fortitude S233 flags: any keyword, attribute, `intent(IN)` value or `.TRUE.`/`.FALSE.` not in lowercase (Title case too, after `;` too) in free-form Fortran, outside strings; user names such as `TYPE = 3` pass |
+| `hot-path-shared-state-trigger` | nothing wrong: the first edit that adds a lock, atomic, thread, channel, worker, parallel loop, `#[bench]` or `#[inline(always)]` (Rust, C/C++, Go, Python, JS/TS, Fortran, Zig) is stopped once and the agent told to read `rule://hot-path-shared-state` (layer 6) and redo it; `repeatMode: after-gap` re-arms it after `ttsr.repeatGap` turns so it returns after compaction |
 
 What the rules see: omp matches the source snapshot of the call, not the raw
 arguments: for a hashline `edit` the added `+` lines, for `write` the whole
@@ -222,11 +252,36 @@ Try a rule: `omp ttsr test --rule rules/python-bare-suppression.md --source tool
 
 ## Layer 5: principles (`RULES.md`)
 
-The user's principles as short imperative rules, in three sections: strict
-checking, writing code the strict checks accept, and architecture (learned
-from the Ghostty and Zed sources, stated for any language). omp loads
-`~/.omp/agent/RULES.md` as the sticky rule `RULES` into every session's system
-prompt (always-apply; readable as `rule://RULES`), subagents included.
+The user's rules for every coding task, in three sections: checking, writing
+code the strict checks accept, and design. omp loads `~/.omp/agent/RULES.md`
+as the sticky rule `RULES` into every session's system prompt (always-apply;
+readable as `rule://RULES`), subagents included, so its full text is paid on
+every request: it holds only what applies to nearly every task. A rule a TTSR
+rule already enforces (layer 4) or a formatter already applies (layer 3) is not
+restated, and its maintainer notes sit in YAML frontmatter comments, which omp
+strips before the model sees the rule.
+
+## Layer 6: on-demand principles (`rules/*.md`, description only)
+
+Rulebook rules (`omp://rulebook-matching-pipeline.md`): a rule file with a
+`description` and no `alwaysApply`, `condition`, `astCondition` or `question`.
+Every turn the model sees one line, `- <name>: <description>`, under
+`<domain-rules>`, and reads the body through `rule://<name>` when the work
+matches. Subagents get them too (unlike `AGENTS.md`). The description is the
+trigger, so it names concrete situations. `globs` would be advisory only: omp
+never activates a rulebook rule by path or content, which is why
+`hot-path-shared-state` has a TTSR trigger (layer 4) that sends the agent to it.
+
+| Rule | Read before |
+| --- | --- |
+| `hot-path-shared-state` | a loop over large or per-frame data, a cache, a lock, atomic, channel, worker or thread, or state several threads or components share (data design, hot paths, shared state, invariant checkers, model-based tests, benchmarks; from Ghostty and Zed) |
+| `strict-tooling` | changing lint, LSP or formatter config, languages.toml, lsp.json or a rule file, or writing a checker |
+| `system-boundaries` | designing a library's public API, a plugin or extension host, a generated CLI, or a multi-transport store |
+
+A repository that is hot-path code throughout can make the first one always on
+with a one-line project `.omp/RULES.md`: "This repo is hot-path and
+shared-state code: read `rule://hot-path-shared-state` before any design
+change."
 
 ## Upstream limits (omp 19.4.5)
 
@@ -250,7 +305,7 @@ Found by the LSP test agents (reports `omp-lsp-test-*.md`, evidence in
 | parallel didOpen during bash-language-server's start | one document never linted (bash-ls keeps a single pending document) | open documents after `initialized` settles, or serially for a cold server |
 | fileTypes match only the last extension and the whole name | no shebang, directory or multi-dot file types | accept globs and shebangs |
 | `code_actions` sends only cached diagnostics as context | no quick fix for a file not yet diagnosed | pull diagnostics first |
-| only `edit`/`write` reach hooks and TTSR rules | `ast_edit`, `lsp rename`/code actions and bash edits are neither formatted nor rule-checked | run tool_result hooks for every file-changing tool |
+| only `edit`/`write` carry the paths they changed and get TTSR rules and diagnostics-on-edit | bash, eval, `resolve` (ast_edit), `lsp rename`/code actions: TTSR and diagnostics never run on what they write; layer 3 finds bash/eval/resolve changes on disk afterwards, but `lsp rename`/code actions stay unchecked | report changed paths in every file-changing tool's result and run diagnostics-on-edit for them |
 | every write resends every open document | analysis cost grows with files touched | resend only changed documents |
 | a TTSR interrupt's own retry is exempt from the rule | a violation repeated verbatim on that retry lands | check the retry too, and stop after a bounded number of repeats |
 
