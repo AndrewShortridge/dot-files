@@ -3,32 +3,12 @@
 from __future__ import annotations
 
 import unittest
-from collections.abc import Iterable
-from dataclasses import dataclass, field
 
 from kitty_workspaces.create import NAME_QUESTION, create
-from kitty_workspaces.fakes import FakeWorkspaces, snapshot
+from kitty_workspaces.fakes import FakePrompt, FakeWorkspaces, snapshot
 
 CWD = "/home/user/proj"
 OVERLAY_ID = 5
-
-
-@dataclass
-class FakePrompt:
-    """A user giving `answers` in turn (None: cancelling); records the conversation."""
-
-    answers: Iterable[str | None]
-    said: list[str] = field(default_factory=list[str])
-
-    def __post_init__(self) -> None:
-        self._answers = iter(self.answers)
-
-    def ask(self, question: str) -> str | None:
-        self.said.append(question)
-        return next(self._answers)
-
-    def tell(self, message: str) -> None:
-        self.said.append(message)
 
 
 def workspaces_with(*names: str) -> FakeWorkspaces:

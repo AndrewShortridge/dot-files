@@ -10,15 +10,15 @@ grouped by the display-only `"section"` label (same label merges, first-
 appearance order, `None` for unsectioned, never affects `navigate()`). Only
 the pure, kitty-free core is
 automated here; the overlay launch, raw-tty key read in `main()`, and
-`boss.call_remote_control` dispatch are terminal-interactive and verified
+running the chosen action are terminal-interactive and verified
 manually (press the scratch trigger, then `|`/`-`/`c`/`w h`).
 
 `test_nav.py` covers the pure STICKY navigation reducer (`nav_step`:
 Descend/Dispatch/Pop/CANCEL/STAY, root-aware Backspace, stack purity) and the
 minimal single-column `layout_block` (groups-after-plain, declared order
 preserved, aligned key column) plus the `char_to_key`/`display_key` maps for
-issue 03. The overlay render/anchor, raw key reads, and `kitty @ action`
-dispatch remain terminal-interactive and are verified manually: trigger
+issue 03. The overlay render/anchor, raw key reads, and running the chosen
+action remain terminal-interactive and are verified manually: trigger
 `ctrl+shift+f3`, then descend `w`->`h`, `w`->Backspace->`c`, an unbound key
 like `z` (ignored), and Esc.
 
@@ -35,7 +35,7 @@ clock helpers (`is_expired`/`deadline_at`, `DELAY_S == 0.100`), and
 `remaining_delay` (the live driver's `BUDGET_S` is measured from the kitten's
 process start, so spawn time counts against it and the result is never
 negative), and `run()` stack purity. The real timer deferral feel, the overlay
-render/anchor, raw-tty key reads, and `kitty @ action` dispatch remain manual:
+render/anchor, raw-tty key reads, and running the chosen action remain manual:
 press `ctrl+space` and type a known key fast (within ~200ms of the leader) for
 no popup flash vs. wait longer for the popup, then descend with no second delay.
 
@@ -134,7 +134,7 @@ and asserts the terminal `Leaf.action` equals the OLD action string exactly
 (the data-level regression guard for "matching today's behavior exactly").
 A dedicated case asserts the `slash` chord stores the **expanded** `kitten …`
 scrollback invocation, NOT the `kitty_scrollback_nvim` action_alias (which
-`kitty @ action` would not expand), another asserts every migrated chord is
+`kitty @ action` did not expand), another asserts every migrated chord is
 still a top-level leaf and `g` (Workspaces) is the only prefix (no synthetic
 group that would change a migrated keystroke), and a round-trip case asserts
 `char_to_key(display_key(key)) == key` for every
@@ -142,8 +142,8 @@ spec key: a key that produces text reaches the driver only through `on_text`
 -> `char_to_key`, so a named key missing from that map can never be typed
 (`slash` was dead this way; `resolve_key`'s `matches` path only sees text-less
 events).
-The live rebind, overlay launch, raw-tty key reads, and `kitty @ action`
-dispatch are terminal-interactive / HITL — a human must trigger `ctrl+space`
+The live rebind, overlay launch, raw-tty key reads, and running the chosen
+action are terminal-interactive / HITL — a human must trigger `ctrl+space`
 and confirm every chord still fires: splits `|`/`-`, close `c`, focus
 `h`/`j`/`k`, swaps `H`/`J`/`K`/`L`, maximize `m`, resize `r`, tabs
 `t`/`x`/`n`/`p`/`N`/`P`/`R`, scrollback `/`, palette `?`, pickers
@@ -167,12 +167,17 @@ _popup_types`), built on stand-ins for the parts of kitty's tui it uses
 focus reports are turned on and a focus-out (`CSI O`) cancels the chord with
 no action, before or after the box shows, while other reports still reach
 kitty's loop; each size request goes out in one write with a screen clear in
-front, so the box never shows a stale frame at its new size; and the redraw
+front, so the box never shows a stale frame at its new size; the redraw
 after the host's resize is one synchronized update filling the box from its
-top-left cell.
+top-left cell; and a leaf, before or after the box shows, writes its action as
+the float host's run request (`kitty_float.protocol.run_request`) and quits,
+while Esc and a focus-out write none. The run request's way from the float
+host to kitty (`kitty_float.runner`) is covered by the float suite
+(`scripts/tests/float/test_runner.py`).
 
-Placement, the hidden-until-delay box, resizes and the box per level run live
-on a private kitty: `WHICH_KEY_LIVE=1 bash scripts/tests/float/run.sh`
+Placement, the hidden-until-delay box, resizes, the box per level and leaves
+run against the Target window live on a private kitty:
+`WHICH_KEY_LIVE=1 bash scripts/tests/float/run.sh`
 (`scripts/tests/float/test_live_float.py`,
 `scripts/tests/float/test_live_which_key_popup.py`). The `g s` recipe chord
 stays with the Workspaces live suite:

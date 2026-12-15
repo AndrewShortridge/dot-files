@@ -2,11 +2,20 @@
 new_tab
 layout splits
 enabled_layouts splits,stack
-set_layout_state {"pairs": {"one": 4, "two": 5}, "opts": {"split_axis": "horizontal", "equalize_on_window_close": "n", "proportional": "n"}, "class": "Splits", "all_windows": {"active_group_idx": 1, "active_group_history": [4], "window_groups": [{"id": 4, "window_ids": [10]}, {"id": 5, "window_ids": [20]}]}}
+set_layout_state {"pairs": {"one": 3, "two": 4}, "opts": {"split_axis": "horizontal", "equalize_on_window_close": "n", "proportional": "n"}, "class": "Splits", "all_windows": {"active_group_idx": 0, "active_group_history": [4, 3, 7], "window_groups": [{"id": 3, "window_ids": [6]}, {"id": 4, "window_ids": [7]}]}}
 cd /home/andrew/.config/nvim
 
-launch 'kitty-unserialize-data={"id": 10}'
-launch 'kitty-unserialize-data={"id": 20}'
+launch 'kitty-unserialize-data={"id": 6}'
+focus
+launch 'kitty-unserialize-data={"id": 7}'
+
+new_tab
+layout splits
+enabled_layouts splits,stack
+set_layout_state {"pairs": {"one": 8}, "opts": {"split_axis": "horizontal", "equalize_on_window_close": "n", "proportional": "n"}, "class": "Splits", "all_windows": {"active_group_idx": 0, "active_group_history": [], "window_groups": [{"id": 8, "window_ids": [30]}]}}
+cd /home/andrew/.config/nvim
+
+launch 'kitty-unserialize-data={"id": 30}'
 focus
 
 focus_tab 0

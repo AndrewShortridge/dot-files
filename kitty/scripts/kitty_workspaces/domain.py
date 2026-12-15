@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Container, Iterable
+from dataclasses import dataclass, replace
 from typing import Final
+
+from kitty_workspaces.repo_status import RepoStatus
 
 _NEW_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
 
@@ -34,12 +36,25 @@ class OSWindowSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class OpenWorkspaces:
+    """The Workspaces open in any OS window of one kitty, read at one moment."""
+
+    names: frozenset[str]
+    active: str | None
+    """The Workspace of the active tab of the OS window kitty acts on; None when it belongs to none."""
+
+
+@dataclass(frozen=True, slots=True)
 class WorkspaceRow:
     name: str
     index: int
     """1-based position in Workspace order."""
     is_active: bool
     tab_count: int
+    is_ad_hoc: bool = False
+    """The Workspace has no Workspace recipe; False also when that is not known."""
+    repo: RepoStatus | None = None
+    """The Repo status of its Workspace repo; None when it has none, or when it is not known."""
 
 
 def workspace_rows(snapshot: OSWindowSnapshot) -> tuple[WorkspaceRow, ...]:
@@ -49,6 +64,13 @@ def workspace_rows(snapshot: OSWindowSnapshot) -> tuple[WorkspaceRow, ...]:
         WorkspaceRow(name=name, index=index, is_active=name == snapshot.active_workspace, tab_count=count)
         for index, (name, count) in enumerate(tab_counts.items(), start=1)
     )
+
+
+def ad_hoc_marked(rows: Iterable[WorkspaceRow], recipe_names: Container[str] | None) -> tuple[WorkspaceRow, ...]:
+    """`rows` with each Workspace that has no name in `recipe_names` marked Ad-hoc; none marked when that is unknown."""
+    if recipe_names is None:
+        return tuple(rows)
+    return tuple(replace(row, is_ad_hoc=row.name not in recipe_names) for row in rows)
 
 
 def active_row(rows: Iterable[WorkspaceRow]) -> WorkspaceRow | None:

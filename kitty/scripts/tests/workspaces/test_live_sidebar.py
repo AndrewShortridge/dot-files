@@ -9,12 +9,14 @@ focus). Runs only with WORKSPACES_LIVE=1 in a Wayland session.
 
 from __future__ import annotations
 
+import os
 import re
 import time
 import unittest
 from collections.abc import Callable
 from typing import Final
 
+import drawer_live
 from kitty_remote.live_testing import QUIET_S, KittyInstance, poll, settled, type_text, wait_until
 from kitty_remote.tree import dock_window_ids
 from kitty_workspaces.domain import WorkspaceRow
@@ -25,14 +27,19 @@ from live_support import (
     BETA,
     GAMMA,
     LiveWorkspaceTestCase,
+    WorkspaceKitty,
     active_tab,
-    private_drawer,
     private_kitty,
     skip_unless_live_workspaces,
 )
 
 REFRESH_BOUND_S: Final = 0.5
-"""How soon a change must show in the Sidebar: the target is ~100 ms; measured 48-87 ms, the action included."""
+"""How soon a change must show in the Sidebar, the action included.
+
+Rows are pushed once per burst of tab-bar changes, 30 ms after its last change or 100 ms after its first
+(sidebar_push): measured 35-63 ms, median 48 ms (2026-12-06, 27 steps). The nudged Sidebar that read kitty
+itself after the same quiet time took 48-87 ms. test_live_sidebar_push holds pushes to 0.15 s.
+"""
 _NEVER_S: Final = 3.0
 _TEXT_POLL_S: Final = 0.005
 _SGR: Final = re.compile(r"\x1b\[([\d;]*)m")
@@ -276,7 +283,7 @@ class SidebarAutostartTest(unittest.TestCase):
         self.assertEqual(dock_window_ids(active_tab(first_os_window)), set(sidebars))
 
         # The Drawer answering remote control proves it loaded the private kitty.conf (allow_remote_control).
-        with private_drawer(kitty) as drawer:
+        with drawer_live.private_drawer(kitty, WorkspaceKitty, f"ws-live-drawer-{os.getpid()}") as drawer:
             self.assertEqual(settled(drawer.workspaces.sidebar_window_ids, QUIET_S), ())
             log = drawer.quiet_log()
             drawer.action("new_tab")

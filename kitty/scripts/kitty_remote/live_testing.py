@@ -365,11 +365,23 @@ def _kitty_conf(conf_lines: Sequence[str]) -> str:
 
 
 def _isolated_env(config_dir: Path) -> dict[str, str]:
-    """The caller's environment without its kitty's variables; config and caches (kitty's, XDG's) in `config_dir`."""
+    """The caller's environment without its kitty's variables; config, caches, state and runtime dir in `config_dir`.
+
+    The private runtime and state dirs keep a private kitty off the user's Main kitty lock and Workspace snapshots.
+    It still reaches the caller's Wayland and D-Bus sockets, by their absolute paths.
+    """
     env = {key: value for key, value in os.environ.items() if not key.startswith("KITTY_")}
     env["KITTY_CONFIG_DIRECTORY"] = str(config_dir)
     env["KITTY_CACHE_DIRECTORY"] = str(config_dir / "cache")
     env["XDG_CACHE_HOME"] = str(config_dir / "cache")
+    env["XDG_STATE_HOME"] = str(config_dir / "state")
+    if real_runtime := os.environ.get("XDG_RUNTIME_DIR"):
+        if (display := env.get("WAYLAND_DISPLAY")) and not os.path.isabs(display):
+            env["WAYLAND_DISPLAY"] = os.path.join(real_runtime, display)
+        env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={os.path.join(real_runtime, 'bus')}")
+    runtime = config_dir / "runtime"
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    env["XDG_RUNTIME_DIR"] = str(runtime)
     return env
 
 

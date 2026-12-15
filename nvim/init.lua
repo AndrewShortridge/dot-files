@@ -20,4 +20,10 @@ require("andrew.utils.markdown_renderer").setup()
 
 vim.opt.termguicolors = true
 
-
+-- kitty's Repo status save hook (in the kitty config): each file written tells
+-- the kitty Sidebar to re-read that file's repository. Skipped where the kitty
+-- config is not checked out or has no hook yet.
+local repo_status_hook = vim.fn.expand("~/.config/kitty/scripts/repo-status-nvim-hook.lua")
+if vim.uv.fs_stat(repo_status_hook) then
+  dofile(repo_status_hook)
+end

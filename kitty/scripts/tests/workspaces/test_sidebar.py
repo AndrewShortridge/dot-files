@@ -5,8 +5,9 @@ from __future__ import annotations
 import unittest
 from dataclasses import dataclass
 
-from kitty_workspaces.domain import OSWindowSnapshot
+from kitty_workspaces.domain import OSWindowSnapshot, WorkspaceRow
 from kitty_workspaces.fakes import FakeWorkspaces, snapshot
+from kitty_workspaces.repo_status import RepoStatus
 from kitty_workspaces.sidebar import Sidebar
 from kitty_workspaces.sidebar_view import LineStyle, SidebarView
 from kitty_workspaces.terminal_input import DOWN, ENTER, ESCAPE, LEFT_BUTTON, UP, Focus, InputEvent, Key, Mouse
@@ -59,9 +60,14 @@ def switch(name: str) -> tuple[str, ...]:
     return ("switch_to", name)
 
 
+def every_recipe() -> frozenset[str]:
+    """The recipes of these tests: every Workspace has one, so none is Ad-hoc (test_ad_hoc_marker covers those)."""
+    return frozenset(("alpha", "beta", "gamma"))
+
+
 def started(workspaces: FakeWorkspaces, *events: InputEvent) -> Sidebar:
     """A started Sidebar, on screen, after `events`."""
-    sidebar = Sidebar(workspaces, SIDEBAR_ID, transient_errors=(Unreachable,))
+    sidebar = Sidebar(workspaces, SIDEBAR_ID, transient_errors=(Unreachable,), recipe_names=every_recipe)
     sidebar.start()
     sidebar.view(WIDTH, HEIGHT)
     for event in events:
@@ -292,9 +298,48 @@ class UnreachableKittyTest(unittest.TestCase):
     def test_other_errors_are_not_caught(self) -> None:
         workspaces = kitty()
         workspaces.unreachable = True
-        sidebar = Sidebar(workspaces, SIDEBAR_ID, transient_errors=(KeyError,))
+        sidebar = Sidebar(workspaces, SIDEBAR_ID, transient_errors=(KeyError,), recipe_names=every_recipe)
         with self.assertRaises(Unreachable):
             sidebar.start()
+
+
+REPO_ROWS = tuple(
+    WorkspaceRow(name, index, name == "alpha", 1, repo=RepoStatus(f"{name}-branch"))
+    for index, name in enumerate(("alpha", "beta", "gamma"), start=1)
+)
+"""The rows of own_os_window as kitty pushes them, each Workspace in a repository: two lines each."""
+
+
+class RepoStatusRowsTest(unittest.TestCase):
+    def test_pushed_rows_take_two_lines_and_a_read_of_kitty_one(self) -> None:
+        sidebar = started(kitty())
+        sidebar.pushed(REPO_ROWS)
+        self.assertEqual(names(sidebar), ["alpha", "alpha", "beta", "beta", "gamma", "gamma"])
+        sidebar.refresh()
+        self.assertEqual(names(sidebar), ["alpha", "beta", "gamma"])
+        self.assertNotIn(LineStyle.REPO_STATUS, [line.style for line in view(sidebar).lines])
+
+    def test_a_click_on_either_line_of_a_workspace_switches_to_it(self) -> None:
+        for y, name in ((3, "beta"), (4, "beta"), (6, "gamma")):
+            with self.subTest(y=y):
+                workspaces = kitty()
+                sidebar = started(workspaces)
+                sidebar.pushed(REPO_ROWS)
+                view(sidebar)
+                sidebar.handle(left_click(y=y))
+                self.assertEqual(workspaces.calls, [switch(name)])
+
+    def test_keys_move_and_switch_by_workspace(self) -> None:
+        workspaces = kitty()
+        sidebar = started(workspaces)
+        sidebar.pushed(REPO_ROWS)
+        sidebar.handle(FOCUS_IN)
+        moves = ((Key("j"), "beta"), (Key("j"), "gamma"), (Key("j"), "gamma"), (Key("k"), "beta"))
+        for key, expected in moves:
+            sidebar.handle(key)
+            self.assertEqual(selected(sidebar), expected)
+        sidebar.handle(Key("3"))
+        self.assertEqual(workspaces.calls, [RELEASE, switch("gamma")])
 
 
 if __name__ == "__main__":

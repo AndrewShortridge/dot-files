@@ -1,4 +1,4 @@
-"""Line prompt: the create use case's Prompt on a tty in canonical mode, where Esc cancels the line.
+"""Line prompt: the create and close use cases' Prompt on a tty in canonical mode, where Esc cancels the line.
 
 The kernel's line discipline edits the line (Backspace, Ctrl+U, Ctrl+W) and
 echoes it. Esc is made an extra end-of-line character (VEOL), so it hands

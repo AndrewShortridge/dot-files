@@ -1,7 +1,12 @@
 """Sidebar use case: the open Workspaces of the Sidebar's OS window, switched on click or key.
 
-The Sidebar re-reads the Workspaces when told to (start, then once per burst
-of nudges); a switch needs no re-read of its own, as it nudges too.
+The Sidebar reads the Workspaces from kitty at start and after kitty could
+not be asked; in between, kitty pushes it the rows after each burst of
+changes (sidebar_push), switches made from the Sidebar included. Only pushed
+rows carry a Repo status (a second line, sidebar_view): a row the Sidebar
+read itself has none, so it is one line until the next push. Clicks map
+through the lines on screen, so either line of a row selects it; keys move
+by Workspace.
 
 A click on a row switches to that Workspace and leaves keyboard focus where it
 was (the dock is skip-focus). Keys only arrive while the dock has focus, given
@@ -12,7 +17,11 @@ window or tab switch, another OS window) hands it back too, so the dock never
 stays focusable.
 
 When kitty cannot be asked (`transient_errors` of the Workspaces port), the
-Sidebar keeps the rows it has and shows the error until a read succeeds.
+Sidebar keeps the rows it has and shows the error until a read or a push succeeds.
+
+A read marks each Ad-hoc Workspace as kitty's pushes do, from the recipes
+directory the Sidebar lists itself on each read (`recipe_names`); when that
+cannot be listed, no row is marked.
 """
 
 from __future__ import annotations
@@ -22,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from kitty_workspaces import terminal_input
-from kitty_workspaces.domain import OSWindowSnapshot, WorkspaceRow, active_row, workspace_rows
+from kitty_workspaces.domain import OSWindowSnapshot, WorkspaceRow, active_row, ad_hoc_marked, workspace_rows
 from kitty_workspaces.ports import Workspaces
 from kitty_workspaces.sidebar_view import SidebarView, render
 from kitty_workspaces.terminal_input import Focus, InputEvent, Key, Mouse
@@ -47,6 +56,8 @@ class Sidebar:
     """The Sidebar dock's own window: its OS window's Workspaces are the ones shown."""
     transient_errors: tuple[type[Exception], ...]
     """What the Workspaces port raises when kitty cannot be asked right now."""
+    recipe_names: Callable[[], frozenset[str]]
+    """The Workspace names with a recipe; OSError when they cannot be listed."""
     _rows: tuple[WorkspaceRow, ...] = field(default=(), init=False)
     _focused: bool = field(default=False, init=False)
     _selection: int | None = field(default=None, init=False)
@@ -67,6 +78,16 @@ class Sidebar:
     def refresh(self) -> None:
         """Re-read the Workspaces from kitty."""
         self._read()
+
+    def pushed(self, rows: tuple[WorkspaceRow, ...]) -> None:
+        """Take over the rows kitty pushed: kitty is reachable, so any error shown is over."""
+        self._error = None
+        self._take(rows)
+
+    @property
+    def failed(self) -> bool:
+        """Kitty could not be asked last time: the error shows until the Workspaces are read or pushed again."""
+        return self._error is not None
 
     def view(self, width: int, height: int) -> SidebarView:
         """Lay out the Sidebar; clicks map to rows of the view laid out last, the one on screen."""
@@ -93,10 +114,19 @@ class Sidebar:
             self._show(error)
             return None
         self._error = None
-        self._rows = () if snapshot is None else workspace_rows(snapshot)
+        self._take(() if snapshot is None else ad_hoc_marked(workspace_rows(snapshot), self._recipe_names()))
+        return snapshot
+
+    def _recipe_names(self) -> frozenset[str] | None:
+        try:
+            return self.recipe_names()
+        except OSError:
+            return None
+
+    def _take(self, rows: tuple[WorkspaceRow, ...]) -> None:
+        self._rows = rows
         if self._selection is not None:
             self._selection = min(self._selection, len(self._rows)) or None
-        return snapshot
 
     def _focus(self, focused: bool) -> None:
         """Gaining focus starts the selection on the active Workspace; losing it hands focus back for good."""

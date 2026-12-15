@@ -19,7 +19,7 @@ One line of a JSONL file, holding one JSON value. A **Session transcript** has t
 _Avoid_: Line, row, entry
 
 **Transcript format**:
-The shape the agent harness gives the **Records** of a **Session transcript**. It has a version, and a file is a **Session transcript** only if it declares a version that is understood.
+The shape the agent harness gives the **Records** of a **Session transcript**. A **Session transcript** declares the version of its format, and one version is understood: a **Session transcript** of another version gets the **Record preview** only.
 _Avoid_: Schema, session format, log format
 
 **Conversation**:
@@ -31,11 +31,11 @@ What one **Record** adds to the **Conversation**: the start of a **Turn**, text 
 _Avoid_: Event, fragment, entry, description
 
 **Transcript view**:
-The whole conversation of one **Session transcript** as a single continuous, read-only text: what was said and the tool traffic, in order. It exists only for a **Session transcript**.
+The whole conversation of one **Session transcript** as a single continuous, read-only text: what was said and the tool traffic, in order. It exists only for a **Session transcript** whose version is understood.
 _Avoid_: Rendered view (that is the markdown renderer's view of a **Note**), chat view, conversation buffer
 
 **Record preview**:
-One **Record** shown by itself as formatted JSON, beside the file it came from. It works on any JSONL file and is what a file that is not a **Session transcript** gets.
+One **Record** shown by itself as formatted JSON, beside the file it came from. It works on any JSONL file, and is all a file gets when it is not a **Session transcript**.
 _Avoid_: Pretty view, JSON view, detail pane
 
 **Turn**:
@@ -51,8 +51,20 @@ Everything the assistant produced in one **Turn**, in order: its thinking, its t
 _Avoid_: Assistant turn, reply, assistant message, output
 
 **Step**:
-One thing the assistant did in a **Response** other than speak: a thought, or a tool call together with its result. A **Response** is a sequence of steps and text.
+One thing the assistant did in a **Response** other than speak: a thought, or a tool call, with its **Label** and **Arguments**, together with its result. A **Response** is a sequence of steps and text.
 _Avoid_: Action, tool use, operation, event
+
+**Piece**:
+One part of what a **Prompt**, a **Response** or a tool's result holds, in order: text or an image. An image is reported by its type and, when its **Record** holds it, its size, and is never shown; the **Steps** of a **Response** are not pieces.
+_Avoid_: Block, content block, part, chunk
+
+**Label**:
+The one line the harness stored to say what a tool call is for, shown on its **Step**'s line. A tool call may have none.
+_Avoid_: Intent, description, title
+
+**Argument**:
+One named value a tool call was given, such as the command a shell tool runs. The **Label** is never one of them.
+_Avoid_: Parameter, input, field
 
 **Notice**:
 Something the harness itself put into the conversation and showed the user, such as a background job's result or a message from another agent. It sits inside a **Turn** but belongs to neither the **Prompt** nor the **Response**.
@@ -401,7 +413,7 @@ _Avoid_: Export, feedback, report
 > **Dev:** So one record is not one turn.
 > **Expert:** No. A record makes a contribution: my prompt starts a turn, an assistant record adds text and steps to the response, a tool-result record finishes a step. A bookkeeping record contributes nothing and is only counted.
 > **Dev:** And if the harness starts writing a kind of record we have never seen?
-> **Expert:** Then it is an unrecognised record, and the transcript view says so where it happened. If the transcript format's version changes, the file is not treated as a session transcript at all and I get the record preview.
+> **Expert:** Then it is an unrecognised record, and the transcript view says so where it happened. If the transcript format's version changes, the file is still a session transcript, but of a version that is not understood: there is no transcript view for it, and I get the record preview.
 > **Dev:** This step started three subagents. Where is their work?
 > **Expert:** In three subagent transcripts. The step has a transcript link to each, and each of them has one back.
 > **Dev:** The session is still running. Will I see the next turn?

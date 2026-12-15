@@ -8,20 +8,31 @@ import select
 import signal
 import termios
 import unittest
+from dataclasses import replace
 
 from kitty_workspaces.domain import WorkspaceRow
-from kitty_workspaces.sidebar_view import LineStyle, SidebarView, render
+from kitty_workspaces.repo_status import Dirty, Operation, RepoStatus
+from kitty_workspaces.sidebar_view import GIT_BRANCH, LineStyle, MarkStyle, SidebarView, render
 from kitty_workspaces.terminal import RESTORE, SETUP, open_terminal, screen_frame
+from text_cells import strip_sgr
 
 SYNC_START, SYNC_END, CLEAR = "\x1b[?2026h", "\x1b[?2026l", "\x1b[2J"
 # A line: cursor to the start of screen line y, an SGR, the text, then every attribute reset.
 LINE = re.compile(r"\x1b\[(\d+);1H\x1b\[([\d;]*)m([^\x1b]*)\x1b\[0m")
-ROWS = (WorkspaceRow("alpha", 1, is_active=True, tab_count=2), WorkspaceRow("beta", 2, is_active=False, tab_count=1))
+ROWS = (
+    WorkspaceRow("alpha", 1, is_active=True, tab_count=2),
+    WorkspaceRow("beta", 2, is_active=False, tab_count=1, repo=RepoStatus("main")),
+)
 
 
 def drawn_lines(view: SidebarView) -> list[tuple[int, str, str]]:
     """(screen line, SGR parameters, text) of every line the frame of `view` draws."""
     return [(int(y), sgr, text) for y, sgr, text in LINE.findall(screen_frame(view).decode())]
+
+
+def unmarked(view: SidebarView) -> SidebarView:
+    """`view` with no marks on any line: the same text, drawn in each line's style alone."""
+    return SidebarView(tuple(replace(line, marks=()) for line in view.lines), view.line_rows)
 
 
 class ScreenFrameTest(unittest.TestCase):
@@ -49,6 +60,50 @@ class ScreenFrameTest(unittest.TestCase):
         }
         self.assertEqual(set(looks), set(LineStyle))
         self.assertEqual(len(set(looks.values())), len(LineStyle))
+
+    def test_an_operation_word_is_drawn_in_the_error_colour_on_the_faint_line(self) -> None:
+        repo = RepoStatus("main", operation=Operation.REBASE)
+        view = render(
+            (WorkspaceRow("alpha", 1, is_active=True, tab_count=1, repo=repo),), width=16, height=3, selected=None
+        )
+        frame = screen_frame(view).decode()
+        self.assertIn(f"\x1b[3;1H\x1b[2m   {GIT_BRANCH} main \x1b[22;31mREBASE\x1b[0;2m\x1b[0m", frame)
+        plain = unmarked(view)
+        self.assertEqual(strip_sgr(frame), strip_sgr(screen_frame(plain).decode()))
+
+    def test_the_dirty_mark_is_drawn_in_the_warning_colour_after_the_word(self) -> None:
+        repo = RepoStatus("main", operation=Operation.REBASE, dirty=Dirty.DIRTY)
+        view = render(
+            (WorkspaceRow("alpha", 1, is_active=True, tab_count=1, repo=repo),), width=18, height=3, selected=None
+        )
+        frame = screen_frame(view).decode()
+        word, mark = "\x1b[22;31mREBASE\x1b[0;2m", "\x1b[22;33m●\x1b[0;2m"
+        self.assertIn(f"\x1b[3;1H\x1b[2m   {GIT_BRANCH} main {word} {mark}\x1b[0m", frame)
+        self.assertEqual(strip_sgr(frame), strip_sgr(screen_frame(unmarked(view)).decode()))
+
+    def test_the_unknown_mark_is_drawn_muted_where_the_dirty_mark_goes(self) -> None:
+        repo = RepoStatus("main", dirty=Dirty.UNKNOWN)
+        view = render(
+            (WorkspaceRow("alpha", 1, is_active=True, tab_count=1, repo=repo),), width=11, height=3, selected=None
+        )
+        frame = screen_frame(view).decode()
+        self.assertIn(f"\x1b[3;1H\x1b[2m   {GIT_BRANCH} main \x1b[22;2m?\x1b[0;2m\x1b[0m", frame)
+        self.assertEqual(strip_sgr(frame), strip_sgr(screen_frame(unmarked(view)).decode()))
+
+    def test_the_colour_marks_look_different_and_the_muted_ones_alike(self) -> None:
+        dirty = RepoStatus("main", operation=Operation.REBASE, dirty=Dirty.DIRTY)
+        rows = (
+            WorkspaceRow("a", 1, True, 1, is_ad_hoc=True, repo=dirty),
+            WorkspaceRow("b", 2, False, 1, repo=RepoStatus("main", dirty=Dirty.UNKNOWN)),
+        )
+        view = render(rows, width=18, height=5, selected=None)
+        styles = [mark.style for line in view.lines for mark in line.marks]
+        mark_sgrs = re.findall(r"\x1b\[(22;[\d;]*)m", screen_frame(view).decode())
+        looks = dict(zip(styles, mark_sgrs, strict=True))
+        self.assertEqual(set(looks), set(MarkStyle))
+        colours = {looks[MarkStyle.OPERATION], looks[MarkStyle.DIRTY], looks[MarkStyle.AD_HOC]}
+        self.assertEqual(len(colours), 3, "error colour, warning colour and muted differ")
+        self.assertEqual(looks[MarkStyle.UNKNOWN], looks[MarkStyle.AD_HOC], "the unknown mark is muted like the `+`")
 
 
 class OpenTerminalTest(unittest.TestCase):

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # Unit tests for the popup's terminal behaviour (kittens/which_key.py
-# _popup_types): losing focus cancels the chord, and what it writes around a
-# size request to the float host.
+# _popup_types): losing focus cancels the chord, what it writes around a
+# size request to the float host, and the run request a leaf writes.
 #
 # kitty's tui modules import only inside kitty, and the repo's own `kittens`
 # package shadows kitty's here, so the popup's classes are built on stand-ins
 # that copy the parts of kitty 0.51's tui it uses: escape helpers from
 # kittens/tui/operations.py, Handler.write / quit_loop / atomic_update from
 # kittens/tui/handler.py, and a Loop whose _on_csi gets every CSI body.
+import base64
 import contextlib
 import enum
 import importlib
@@ -21,8 +22,8 @@ from unittest import mock
 _REPO = os.path.join(os.path.dirname(__file__), "..", "..", "..")
 sys.path.insert(0, _REPO)
 
-# As in test_dispatch: keep the trie cache, the path and which_key's top-level
-# sibling imports out of the user's cache and the other suites.
+# Keep the trie cache, the path and which_key's top-level sibling imports out
+# of the user's cache and the other suites.
 with (
     tempfile.TemporaryDirectory() as _cache,
     mock.patch.dict(os.environ, {"XDG_CACHE_HOME": _cache}),
@@ -30,7 +31,7 @@ with (
     mock.patch.object(sys, "path", list(sys.path)),
 ):
     wk = importlib.import_module("kittens.which_key")
-    from kitty_float.protocol import AREA_ENV, BoxSize, request
+    from kitty_float.protocol import AREA_ENV, RUN_VAR, BoxSize, request, run_request
 
 
 class Mode(enum.Enum):
@@ -148,7 +149,7 @@ class PopupTest(unittest.TestCase):
         self.show()
         self.loop._on_csi(wk.FOCUS_OUT)
         self.assertEqual(self.popup.quit_code, 0)
-        self.assertEqual(self.popup.action, "")
+        self.assertNotIn(RUN_VAR, "".join(self.popup.output))
         self.assertEqual(self.loop.kitty_got, [])
 
     def test_losing_focus_before_the_deadline_cancels_too(self):
@@ -182,6 +183,32 @@ class PopupTest(unittest.TestCase):
         self.assertTrue(body.startswith(CLEAR))
         self.assertIn("\x1b[1;1H", body)  # the box fills the resized screen from its top-left cell
         self.assertIn("which-key", body)
+
+    def test_a_leaf_before_the_deadline_asks_for_its_action_unseen_and_quits(self):
+        self.popup._apply("c")
+        self.assertEqual(self.popup.output, [run_request("close_window")])
+        self.assertEqual(self.popup.quit_code, 0)
+
+    def test_a_leaf_in_the_box_asks_for_its_action_and_quits(self):
+        self.show()
+        self.popup._apply("g")
+        self.popup.output.clear()
+        self.popup._apply("s")
+        (written,) = self.popup.output
+        payload = written.removeprefix(f"\x1b]1337;SetUserVar={RUN_VAR}=").removesuffix("\x07")
+        action = base64.b64decode(payload).decode()
+        self.assertTrue(action.endswith(" save-recipe"), action)
+        self.assertEqual(written, run_request(action))
+        self.assertEqual(self.popup.quit_code, 0)
+
+    def test_cancelling_asks_for_no_action(self):
+        for cancel in (lambda: self.popup._apply(wk.KEY_ESC), lambda: self.loop._on_csi(wk.FOCUS_OUT)):
+            with self.subTest(cancel=cancel):
+                self.setUp()
+                self.show()
+                cancel()
+                self.assertEqual(self.popup.quit_code, 0)
+                self.assertNotIn(RUN_VAR, "".join(self.popup.output))
 
 
 if __name__ == "__main__":

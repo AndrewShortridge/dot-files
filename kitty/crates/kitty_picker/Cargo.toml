@@ -1,0 +1,19 @@
+[package]
+name = "kitty_picker"
+description = "The thin terminal shell of the Picker: reads keys, draws the `picker` library's lines, replies to kitty."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kitty-picker"
+path = "src/main.rs"
+
+[dependencies]
+crossterm.workspace = true
+picker.workspace = true
+rustix.workspace = true
+
+[lints]
+workspace = true

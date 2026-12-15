@@ -26,14 +26,14 @@ this port is destructive.
   dumps), less/man (fdinfo `pos:`), shell context (venv/conda/oldpwd), tmux (session
   structure + per-pane program), scrollback ANSI.
 - Restore via kitty's native `--session` mechanism — generate a `.conf` that the
-  existing `session-picker.sh` / `project-loader.sh` can consume.
+  existing Session picker (`scripts/pickers/sessions.py`) and its load mode can consume.
 - Same on-disk sidecar layout (see §6 for the exact paths).
 
 **Explicitly out of scope:**
 
 - macOS / Windows. Linux-only via `/proc`.
 - A custom restore launcher. We keep using `kitty --session`.
-- Replacing `session-picker.sh` / `project-loader.sh`. Those are happy as-is.
+- Replacing the Session picker or its load mode. Those are happy as-is.
 - Migrating data forward — preserve existing `.state/` directories byte-for-byte.
 
 ---
@@ -2250,9 +2250,10 @@ Step 2 — phases:
 | 3. Default | ≥ 1 month | **Second edit to the wrapper:** flip line 1 of Step 1's snippet from `${KSESSION_IMPL:-$(dirname "$0")/ksession.sh}` to `${KSESSION_IMPL:-$HOME/.local/bin/ksession-rs}`. Rename `ksession.sh` → `ksession-legacy.sh`; users wanting to revert set `KSESSION_IMPL=$(dirname …)/ksession-legacy.sh`. |
 | 4. Retire | after a clean quarter | Delete `ksession-legacy.sh` (still in git history). |
 
-`session-picker.sh`, `project-loader.sh`, `project-launcher.sh` never need touching —
-they read `.conf` files and shell into `kitty --session`. Whoever wrote the `.conf` is
-opaque to them.
+The Session picker (`scripts/pickers/sessions.py`, which runs `ksession restore`)
+and its load mode (`scripts/pickers/session_load.py`, which hands the `.conf` to
+kitty's own session parser) never need touching — they read `.conf` files; whoever
+wrote the `.conf` is opaque to them.
 
 ---
 

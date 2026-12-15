@@ -157,17 +157,12 @@ still kept inside the tab area.
 
 The box is placed by `scripts/which_key_float.py`, which relies on kitty
 internals (`scripts/kitty_float`); if a kitty upgrade removes one,
-`ctrl+space` shows an error naming it. To go back to the plain popup (a
-full-pane overlay with the box at its bottom-right), replace the
-`map ctrl+space` line in `kitty.conf` with:
+`ctrl+space` shows an error naming it. The same kitten runs the chosen
+chord's action inside kitty against the window `ctrl+space` was pressed in,
+once the popup has closed, so the popup only works through it: a plain
+`launch --type=overlay` of `kittens/which_key.py` would draw but run nothing.
 
-```
-map ctrl+space launch --type=overlay --cwd=current kitten /home/andrew/.config/kitty/kittens/which_key.py
-```
-
-If a chord's action fails, a `which-key: action failed` window shows the
-error until `Enter`, and the error is appended to
-`~/.cache/which_key/dispatch.log`.
+If a chord's action fails, kitty's error window shows why.
 
 | Chord | Action |
 |---|---|
@@ -183,25 +178,25 @@ error until `Enter`, and the error is appended to
 | `ctrl+space > x` | Close tab |
 | `ctrl+space > n` | Next tab |
 | `ctrl+space > p` | Previous tab |
-| `ctrl+space > N` | Move tab forward |
-| `ctrl+space > P` | Move tab backward |
+| `ctrl+space > N` / `P` | Move tab forward / backward among the tabs the tab bar shows, as kitty's own move, but never changing Workspace order (`scripts/workspace_kitten.py`, see Workspaces below) |
 | `ctrl+space > R` | Rename current tab |
 | `ctrl+space > 1` … `9` | Go to tab N among the tabs the tab bar shows (tab titles are prefixed `N:`); the popup lists only reachable tabs, except on a tab of no Workspace, where it lists them all (see Workspaces below) |
 | `ctrl+space > 0` | Go to last-visited tab (toggle between two tabs) |
 | `ctrl+space > /` | Scrollback in nvim (kitty-scrollback.nvim) |
 | `ctrl+space > [` | Copy mode: scrollback + screen in nvim, hybrid line numbers (`copy-mode.sh`) |
-| `ctrl+space > ?` (`shift+/`) | Command palette |
+| `ctrl+space > ?` (`shift+/`) | Command palette (the same as `ctrl+shift+;`) |
 | `ctrl+space > d` | Toggle the Drawer: bottom-edge throwaway terminal (`scripts/drawer.py` → `kitten quick-access-terminal`); hide closes it while the Drawer backend (tmux for now, private server) keeps its processes for the next show; exit its shell to discard. Look: `quick-access-terminal.conf`; failures: `~/.cache/kitty-drawer/drawer.log` |
-| `ctrl+space > s` | Fuzzy session picker (fzf across all OS windows) |
+| `ctrl+space > s` | Session picker: go to an OS window of this kitty, restore a ksession Session, or open an ssh host or project folder (see "Session picker" below) |
 | `ctrl+space > S` | Save current OS window as a named session (ksession) |
-| `ctrl+space > f` | Fuzzy tab/split picker (fzf inside current OS window) |
+| `ctrl+space > f` | Window picker: go to any window of this kitty, across all Workspaces (the same as `ctrl+shift+i`; see "Window picker" below) |
+| `ctrl+space > F` | Tab picker: go to any tab of this kitty, across all Workspaces (see "Tab picker" below) |
 | `ctrl+space > v` | View this window's saved scrollback (ksession `.ansi` dump) in `less` |
-| `ctrl+space > o` | Load a project's ksession Session into the current kitty (not a Workspace recipe: that is `g o`) |
-| `ctrl+space > g o` | Open a Workspace recipe: kitty's picker over `workspaces/` (`goto_session`); an already-open Workspace is switched to, not duplicated |
+| `ctrl+space > o` | Session picker in load mode: load a ksession Session into this OS window, closing its other tabs (not a Workspace recipe: that is `g o`; see "Session picker" below) |
+| `ctrl+space > g o` | Workspace picker: go to an open Workspace, or open a Workspace recipe as one (see "Workspace picker" below) |
 | `ctrl+space > g c` | Create a Workspace: asks for a name in an overlay (Esc or an empty name cancels) and opens one tab in this window's directory as the new, active Workspace; an already-open name offers a switch to it instead |
-| `ctrl+space > g s` | Save the active Workspace as its Workspace recipe `workspaces/<name>.kitty-session`, replacing an older one (shells only, never the programs running in them) |
-| `ctrl+space > g 0` | Last Workspace: flip back to the previously active one (`goto_session -1`) |
-| `ctrl+space > g x` | Close the active Workspace and all of its tabs (`close_session .`; asks first if a window is busy) |
+| `ctrl+space > g s` | Save the active Workspace as its Workspace recipe `workspaces/<name>.kitty-session`, replacing an older one: its tabs, layouts and split sizes, each window in its directory, and each Resumable program (`nvim` on the same files, a coding agent resuming its conversation) started again; every other window becomes a shell. Saving does not stall kitty |
+| `ctrl+space > g 0` | Last Workspace: go to the most recent Workspace other than the active one that is still open, by Workspace recency, which counts every switch (keys, Sidebar, Workspace picker, `goto_session`) but not window switches inside one Workspace, and which the Main kitty keeps across a restart. Does nothing when no other Workspace is open (`scripts/workspace_kitten.py last`) |
+| `ctrl+space > g x` | Close the active Workspace and all of its tabs (asks first if a window is busy). An Ad-hoc Workspace (no recipe) first asks in an overlay "save recipe first? [y/N/Esc]": `y` saves its recipe (as `g s`) then closes, `N` or Enter closes, Esc keeps it open. On a tab of no Workspace it only rings the bell (`close_session .`) |
 | `ctrl+space > g n` / `g p` | Next / previous Workspace in Workspace order (`scripts/workspace_kitten.py`) |
 | `ctrl+space > g 1` … `9` | Go to Workspace N in Workspace order; the popup lists only open Workspaces |
 | `ctrl+space > g b` | Toggle the Sidebar (Workspace list docked on the left): hide it in the OS window that has it; in any other OS window, move it here |
@@ -212,10 +207,10 @@ tmux equivalents of `s` / `S` / `f`, backed by `ksession tmux …` (needs
 `~/.local/bin/ksession` has the `tmux` subcommand): `C-a s` session picker
 (running + saved sessions; Enter switches/restores, `d` in normal mode
 kills/removes after y/N and is refused on the current session), `C-a S`
-save prompt, `C-a f` pane picker. Same modal keys as the kitty pickers
-(type to filter; Esc → normal: `j`/`k`, `g`/`G`, `ctrl-d`/`ctrl-u`, `d`,
-`i`, `q`/Esc). Bound and documented in `~/.config/tmux/tmux.conf`; full
-key table in `scripts/ksession-rs/README.md` ("tmux session manager").
+save prompt, `C-a f` pane picker. Modal keys: type to filter; Esc → normal:
+`j`/`k`, `g`/`G`, `ctrl-d`/`ctrl-u`, `d`, `i`, `q`/Esc. Bound and documented
+in `~/.config/tmux/tmux.conf`; full key table in
+`scripts/ksession-rs/README.md` ("tmux session manager").
 
 Pausing ~0.4 s after `C-a` (or `C-a Space`) opens a which-key panel for
 tmux that mirrors the kitty kitten: a borderless popup across the bottom
@@ -237,8 +232,8 @@ Keep the two session ideas apart:
 |---|---|---|
 | Lives in | `sessions/*.conf` (+ `.state` dumps) | `workspaces/*.kitty-session` |
 | Written by | `ctrl+space > S` (ksession save) | hand, or `ctrl+space > g s` (saves the active Workspace) |
-| Opened by | `ctrl+space > o` / `s` (ksession restore) | `ctrl+space > g o` (`goto_session`) |
-| Result | tabs restored into the current kitty | a Workspace: tabs tagged with its name |
+| Opened by | `ctrl+space > s` (ksession restore) / `ctrl+space > o` (load mode) | `ctrl+space > g o` (the Workspace picker) |
+| Result | a new kitty (`s`), or tabs loaded into this OS window (`o`) | a Workspace: tabs tagged with its name |
 
 `tab_bar_filter session:~ or session:^$` (kitty.conf) shows the active
 Workspace's tabs plus tabs that belong to no Workspace (the active tab
@@ -249,19 +244,75 @@ visible tabs. New tabs and splits (`ctrl+space > t`, `|`, `-`,
 `ctrl+shift+t`, `ctrl+shift+enter`, …) inherit the cwd and so join the
 active Workspace.
 
+`ctrl+space > N` / `P` end with the tab bar exactly as kitty's own
+`move_tab_forward`/`move_tab_backward` would leave it. kitty's own move
+carries the tab past every hidden tab between it and its visible
+neighbour, which can renumber the Workspaces (a one-tab Workspace moved
+past a tab of no Workspace jumps over every hidden Workspace). When it
+would carry a Workspace's tab past hidden tabs, the neighbour of no
+Workspace moves the other way instead, so `g 1`–`g 9` and the Sidebar
+keep their numbers. Dragging a tab with the mouse is kitty's own and may
+still change Workspace order.
+
 To start a project that has no recipe yet, `g c` in a window of its
 directory: name it (1–64 of `A-Z a-z 0-9 . _ -`, starting with a letter,
-digit or `_`) and its first tab opens there. Such a Workspace is
-temporary: closing it (`g x`, or its last tab) forgets it. `g s` on any of
-its tabs saves it as a recipe, after which `g o` reopens it; `g s` again
-updates the recipe with the Workspace's current tabs and directories.
+digit or `_`) and its first tab opens there. Such a Workspace is an
+Ad-hoc Workspace: closing it forgets it. `g x` on it first offers to save
+its recipe; closing its last tab by hand does not ask. `g s` on any of
+its tabs saves it as a recipe, after which the Workspace picker (`g o`)
+lists it; `g s` again updates the recipe with the Workspace's current tabs,
+directories and Resumable programs. A recipe never carries a tab's Lasting
+tab id and never takes in a Workspace snapshot: opening it starts the
+Workspace fresh.
 
 #### Sidebar
 
 The **Sidebar** lists the open Workspaces of its OS window in Workspace
-order: number, name and tab count, `▸` on the active one. kitty has one
-Sidebar at most, docked on the left of the first OS window at startup;
-`g b` or `g f` in another OS window moves it there. It never takes
+order: number, name and tab count, `▸` on the active one, and a muted `+`
+right after the number of each Ad-hoc Workspace, one with no recipe
+(`▸2+scratch-api 3`); saving its recipe (`g s`, or "y" at `g x`) takes the
+`+` away at once. A recipe added or removed outside kitty shows the next
+time a Workspace opens in the Sidebar's OS window.
+
+A Workspace whose active window (the one focused last) is in a git
+repository gets a second, muted line under its name: the branch glyph
+(nf-dev-git_branch) and the branch name, or the commit glyph
+(nf-oct-git_commit) and a 7-character commit hash when no branch is checked
+out. In a linked worktree (one made with `git worktree add`) the worktree
+glyph (nf-oct-repo_forked) takes the branch glyph's place, and the commit
+glyph still wins when no branch is checked out; a submodule shows its own
+branch or commit, as a repository of its own. A name too long for the line
+is cut with `…`. While a rebase, merge, cherry-pick, revert or bisect is in
+progress the line ends in `REBASE`, `MERGE`, `PICK`, `REVERT` or `BISECT`
+in red; while the repository has uncommitted changes (staged, unstaged or
+untracked files, not ignored ones; an edit inside a submodule's own tree
+does not count, nor does a stash alone) it ends in a yellow `●`, after the
+word when both show. Neither is ever cut: the branch name is cut first.
+Whether there are
+changes comes from `git status`, which kitty runs in the background after
+each of the events below and never waits on, so `●` shows a moment after
+the command that changed it; it never takes the lock a `git commit` needs.
+When git cannot tell (`git status` still running after 2 seconds, failing,
+or no `git` on kitty's `PATH`) a faint `?` takes the `●`'s place; nothing
+shows before the first answer. A repository whose `git status` took over 2
+seconds is not checked again for 30 seconds, whatever happens in it and
+wherever its windows go meanwhile; the first of the events below after
+that checks it again.
+The line follows a directory change the shell reports, a finished command
+(`git switch`, `git checkout`, `git rebase --abort`, `git commit`), focus
+moving between windows, a file saved in nvim with the save hook loaded
+(`scripts/repo-status-nvim-hook.lua`, which the nvim config loads; it
+updates the row of whichever Workspace has that file's repository) and a git
+command fugitive runs from nvim, such as `:Git commit`; a window running
+ssh, and one outside any repository, shows none. Either line of a Workspace
+is part of its row: a click on it switches, and `j`/`k` and the numbers count
+Workspaces, not lines. The line comes only from kitty's pushes: while the
+Sidebar reads kitty itself (at start, or after a message it cannot read),
+every row is one line until the next push. kitty has one
+Sidebar at most, docked on the left of the first OS window at a first
+start; after a restart that resumes the Workspaces it is back in the OS
+window that had it (or stays hidden if it was). `g b` or `g f` in another
+OS window moves it there. It never takes
 keyboard focus by itself: a click on a row switches Workspace and leaves
 focus where it was. Keys reach it only after `g f`, which selects the
 active Workspace:
@@ -272,7 +323,7 @@ active Workspace:
 | `Enter` (keypad `Enter` too) | Switch to the selected Workspace and hand focus back |
 | `1` … `9` | Switch to Workspace N and hand focus back |
 | `q` / `Esc` | Hand focus back without switching |
-| click a row | Switch to that Workspace; a click on a focused Sidebar hands focus back first |
+| click a row (either line) | Switch to that Workspace; a click on a focused Sidebar hands focus back first |
 
 When focus leaves the Sidebar any other way (a click in another window,
 `alt+h`/`l`, a tab or Workspace switch), it becomes unfocusable again
@@ -280,6 +331,246 @@ until the next `g f`. Failures: a `g` chord that fails
 opens kitty's error window; the Sidebar keeps its rows and shows an error
 line while kitty cannot be reached, and logs a fatal error to
 `~/.cache/kitty-workspaces/sidebar.log` before it closes.
+
+### Direct bindings — Command palette
+
+| Key | Action |
+|---|---|
+| `ctrl+shift+;` | Command palette: every kitty action, mapped or not, and every `ctrl+space` chord; press again to close it |
+| `ctrl+space > ?` | The same Command palette |
+
+The Command palette floats as a box at the top-centre of the tab, over the
+panes, and shrinks to fit a small tab (such as the Drawer's). It lists one row
+per Command: every kitty action, every `action_alias` and every leaf of the
+`ctrl+space` chord spec, including the launches that are not kitty actions. A
+Command bound both directly and through `ctrl+space` is one row. Typing
+`go to` finds the three "go to" Commands, "go to window", "go to tab" and
+"go to workspace", each opening its Picker over the same window. Each row
+shows:
+
+- its **title**: the chord's description from the which-key spec ("session
+  picker"), else the action made readable ("copy and clear or interrupt",
+  "neighboring window left");
+- its **keys** in glyphs: `⌃` ctrl, `⇧` shift, `⌥` alt, `⌘` super, `␣` the
+  `ctrl+space` leader (`␣ s` is `ctrl+space > s`, `␣ g o` is
+  `ctrl+space > g > o`), sequences separated by spaces (`⌥x ⌃⇧w ␣ c`), `—` when
+  nothing is bound;
+- its **category**: the chord's which-key section, else kitty's group
+  ("Copy/paste").
+
+The footer under the rows describes the selected Command: kitty's short help,
+and the raw action string it runs. A long title is cut with `…` before its
+keys and category are.
+
+With nothing typed, the 8 Commands you run most often and most recently come
+first, then every other Command grouped by category, the which-key sections
+first in their order, then kitty's groups. Recent runs weigh more: a run within
+the hour counts 4, within the day 2, within the week ½, older ¼, the same
+weights as the session picker. The runs are kept in
+`~/.cache/kitty/picker-usage/commands.json`; deleting it forgets them, and a
+damaged file is ignored and written anew on the next run.
+
+Type to filter (words ANDed in any order; fzf's `'exact`, `^prefix`,
+`suffix$` and `!not`; smart case) over each Command's title, category and
+action, so `sessions` narrows to the Sessions category; keys are not searched.
+The best match comes first; between equally good matches the one you run more
+comes first, then the shorter title. The matched characters are highlighted in
+green, in the footer when they are in the action. The box uses your Neovim
+pickers' One Dark colours (`scripts/pickers/theme.py`). The input line shows
+`Run a command…` until you type, and how many rows match (`12/206`); "No
+matches" when none do.
+
+| Key | In the palette |
+|---|---|
+| `↑`/`↓`, `ctrl+k`/`ctrl+j`, `ctrl+p`/`ctrl+n` | Move the selection (wrapping) |
+| `PgUp`/`PgDn` | Move the selection a page (stopping at the ends) |
+| `Backspace` | Delete a character |
+| `ctrl+w` | Delete the last word |
+| `ctrl+u` | Clear the query |
+| `Enter`, or a click on a row | Run the Command against the window the palette was opened over |
+| Mouse wheel | Scroll the rows |
+| `ctrl+d` | Delete the selected row, in a picker that deletes rows (the Session picker): the footer asks `press ctrl+d again to delete <row>`, a second `ctrl+d` deletes it and the picker stays open (it closes once no row is left), any other key cancels and acts as usual. Elsewhere (the palette included) the footer says `nothing to delete here` |
+| `Esc`, `ctrl+shift+;`, or a click outside the box | Close |
+
+Switching between the palette, the Workspace picker, the Window picker, the
+Tab picker, the Session picker and which-key follows the one-Picker-per-tab rule under
+[Workspace picker](#workspace-picker).
+
+The box follows the theme: its frame and the selection marker `▌` in the
+theme's blue, the box a step lighter than the panes and the selected row a
+step lighter again, both worked out from the theme's background and
+foreground each time the palette opens.
+
+The box is drawn by the `kitty-picker` binary (Rust, `crates/`). If kitty's
+error window says it is not installed, or names a protocol version mismatch
+(the installed binary is older than the launcher), install it with:
+
+```sh
+cargo install --path /home/andrew/.config/kitty/crates/kitty_picker --root ~/.local
+```
+
+kitty builds the Command table once as it starts (the
+`picker_warmup_watcher.py` watcher in `kitty.conf`, Drawers included), so the
+first open is as quick as the later ones; a failure there shows in kitty's
+error window as "Command palette warm-up failed".
+
+To see where an open's time goes, start kitty with `KITTY_PICKER_TRACE=1` in
+its environment (`KITTY_PICKER_TRACE=1 kitty`; kitty.conf's `env` does not
+reach kitty itself). Each open then appends one JSON line to
+`$XDG_RUNTIME_DIR/kitty-picker.trace`: the launcher's build and total time,
+kitty starting the box, the binary waiting for kitty to size the box, the
+binary's start to its first frame, the handler's start to the first frame,
+and each keystroke to its frame, in microseconds.
+The binary's error output goes to that file too. Without the variable nothing
+is timed and nothing is written.
+
+### Workspace picker
+
+| Key | Action |
+|---|---|
+| `ctrl+space > g o` | Workspace picker: go to a Workspace, or open a Workspace recipe; `ctrl+space > g o` in it closes it |
+
+The Workspace picker is the Command palette's box over Workspaces instead of
+Commands, with the same keys. It lists the open Workspaces of the OS window,
+in Workspace order (the Sidebar's), then the Workspace recipes in
+`workspaces/` that are not open, marked `recipe` on the right. The footer says
+how many tabs an open Workspace has (and which one is active), or which recipe
+file a recipe row opens. Type to filter by name; typing `recipe` narrows to
+the recipes. `Enter` (or a click) goes to an open Workspace, or opens a recipe
+as its Workspace; the Sidebar shows the switch as it does any other.
+
+With nothing typed, the Workspaces you go to most often and most recently come
+first (the palette's weights), then the rest in the order above. The runs are
+kept by Workspace name in `~/.cache/kitty/picker-usage/workspaces.json`.
+
+One Picker floats per tab: pressing a Picker's key while it is open closes it,
+and pressing another Picker's key (or `ctrl+space`) while one is open closes
+that one and opens the other over the same window. A Picker's `ctrl+space`
+chord closes it too: `ctrl+space` in it opens which-key in its place, and its
+own chord there (`g o` for the Workspace picker, `f` for the Window picker,
+`F` for the Tab picker, `s` for the Session picker, `?` for the Command
+palette) closes which-key and
+opens nothing. Any other
+chord runs against the window the Picker was opened over.
+
+### Window picker
+
+| Key | Action |
+|---|---|
+| `ctrl+shift+i` | Window picker: go to any window of this kitty, across all Workspaces and OS windows; press again to close it |
+| `ctrl+space > f` | The same Window picker |
+
+The Window picker is the Command palette's box over windows, with the same
+keys. Each row reads `tab › window title · cwd` (`~` for your home, `?` when
+kitty cannot read it), with the window's Workspace on the right; the footer
+shows the window's id and its full directory. Docks such as the Sidebar are
+not listed.
+
+With nothing typed, the windows come in kitty's last-focused order, most
+recent first, except the window the picker was opened over, which comes last:
+the top row is the window you were in before, so `Enter` goes straight back.
+Nothing is stored, since window ids do not survive a restart. Type to filter
+over the row and the Workspace name; between equally good matches the more
+recently focused window comes first.
+
+`Enter` (or a click) focuses the window, raising its tab and OS window, and
+switches to its Workspace when that is not the one shown, so `ctrl+space > g 0`
+flips back. A window closed while the picker was open shows
+`window <id> is gone` in kitty's error window, and nothing else is focused.
+
+### Tab picker
+
+| Key | Action |
+|---|---|
+| `ctrl+space > F` (`shift+f`) | Tab picker: go to any tab of this kitty, across all Workspaces and OS windows; `ctrl+space > F` in it closes it |
+
+The Tab picker is the Command palette's box over tabs, with the same keys.
+Each row is the tab's title (the name you gave it, else its active window's
+title), with the tab's Workspace on the right; the footer shows the tab's id
+and how many windows it has. Docks such as the Sidebar are not counted.
+
+With nothing typed, the tabs come in last-focused order (a tab was focused
+when one of its windows was; focusing the Sidebar does not count), most
+recent first, except the tab the picker was opened over, which comes last:
+the top row is the tab you were in before, so `Enter` goes straight back.
+Nothing is stored, since tab ids do not survive a restart. Type to filter
+over the title and the Workspace name.
+
+`Enter` (or a click) focuses the tab's active window (its most recently
+focused other window when that is the Sidebar), raising the tab and its OS
+window, and switches to its Workspace when that is not the one shown, so
+`ctrl+space > g 0` flips back. A tab closed while the picker was open shows
+`tab <id> is gone` in kitty's error window, and nothing else is focused.
+
+### Session picker
+
+| Key | Action |
+|---|---|
+| `ctrl+space > s` | Session picker: go to an OS window of this kitty, restore a ksession Session, or open an ssh host or a project folder as a new OS window; `ctrl+space > s` in it closes it |
+| `ctrl+space > o` | The Session picker in load mode, titled "Load session": the same rows, but `Enter` on a Session loads it into this OS window; `ctrl+space > o` in it closes it |
+| `ctrl+d` twice, in either mode | Delete the selected row: close the OS window, delete the Session's files, or forget the ssh host's or folder's use |
+
+The Session picker is the Command palette's box over four kinds of row, each
+named on its right (type `session`, `ssh` or `folder` to narrow to one kind):
+
+- **Window**: an OS window of this kitty, titled by its project name when it
+  is a project's (class `kitty-project-<name>`), else by its active window's
+  title. The footer shows its id, tab count and directory. Windows of other
+  kitty processes are not listed.
+- **Session**: a ksession Session in `sessions/*.conf`
+  (`$KITTY_PROJECT_SESSIONS_DIR` if set) that no OS window of this kitty has
+  open as its project. The footer shows its description and file.
+- **SSH**: a host of `~/.ssh/config` and the files it includes (patterns
+  such as `Host *` and `Match` blocks are skipped) whose OS window is not
+  open.
+- **Folder**: a folder directly inside a project root,
+  `$KSESSION_PROJECT_ROOTS` (colon-separated; default
+  `~/Desktop/Personal-Projects:~/Desktop`, none when set but empty), that has
+  neither a Session nor an open OS window. A name already listed from an
+  earlier root becomes `<root>-<name>`.
+
+`Enter` (or a click) on a Window focuses that OS window; on a Session runs
+`ksession restore <name>` (`$KSESSION_IMPL`, else `~/.local/bin/ksession`)
+in the background, which opens it in a new kitty process, so its row stays
+listed here; on an ssh host opens a new OS window of this kitty running
+`ssh <host>`, class `kitty-project-ssh-<host>`; on a folder opens a new OS
+window of this kitty in it, class `kitty-project-<name>`, so
+`ksession save <name>` saves it under that name.
+
+In load mode (`ctrl+space > o`) `Enter` on a Session loads it into the OS
+window the picker was opened in instead: kitty reads the Session file itself,
+as `kitty --session` does, and adds its tabs after the others, one tab per
+frame, with their layouts, split sizes, directories and programs, in the
+Workspace of the tab the picker was opened from. Once the last is in, the tab
+the Session focuses is focused, and every other tab of that OS window closes
+without asking, programs and all (in the main OS window that is every other
+Workspace's tabs too), except the tab the picker was opened from. Each tab's
+windows start without forking kitty, so kitty never stalls for more than a
+frame for tabs of up to three windows. Every other row runs as under `s`.
+
+With nothing typed, the rows you run most often and most recently come first
+(the palette's weights), then the rest in the order above. The runs are kept
+by project name (`ssh-<host>` for a host) in
+`~/.cache/kitty/picker-usage/sessions.json`, so a project's Session, folder
+and OS window share them, and so do both modes; an OS window of no project is
+not recorded. A run counts as soon as it starts, even when the restore fails
+afterwards; a load that fails on its first tab is not recorded.
+
+`ctrl+d` twice deletes the selected row, as `d` did in the old fzf session
+picker. A Window's OS window closes, whichever it is (the one the picker was
+opened over closes the picker with it); a Session is deleted by
+`ksession rm <name>` (its `<name>.conf` and its state directories); an ssh
+host or a folder keeps everything on disk and is hidden until the next open.
+Every kind's runs are forgotten in the usage store, so a project's other rows
+lose theirs too.
+
+Failures show in kitty's error window: an OS window or folder gone while the
+picker was open, a missing ksession binary (install it with `make install`
+in `~/.config/kitty/scripts/ksession-rs`), a restore or `ksession rm` that
+fails, with its exit code and output, and in load mode a Session file kitty
+cannot read or parse (with kitty's reason), one that opens no window, or tabs
+kitty fails to start, or the OS window closing while the Session loads. A load
+that fails leaves the OS window's tabs as they were.
 
 ### Direct bindings — window navigation & splits
 
@@ -388,18 +679,8 @@ the images are missing and the rest of copy mode is unaffected.
 
 ## Helper scripts (invoked by leader bindings)
 
-Located in `~/.config/kitty/scripts/`. Both require `jq` and `fzf` on PATH
-and use kitty's remote control socket.
+Located in `~/.config/kitty/scripts/`.
 
-- **`session-picker.sh`** — bound to `ctrl+space > s`. Lists every kitty
-  OS window with its active tab title, tab count, and cwd. fzf preview
-  shows the active window's screen. Selection runs
-  `kitty @ focus-window` (which also raises the containing tab and OS
-  window).
-- **`tab-picker.sh`** — bound to `ctrl+space > f`. Lists every tab + split
-  inside the **current** OS window, formatted as `[tab.win] tab_title ›
-  window_title · cwd`. Same fzf preview pattern. Detects current OS window
-  via `KITTY_WINDOW_ID`.
 - **`scrollback-viewer.sh`** — bound to `ctrl+space > v`. Opens the current
   window's **saved** scrollback (the `.ansi` dump captured by `ksession
   save`) in `less -R +G`. Resolves the window's `ksession_id` user var via
@@ -487,7 +768,6 @@ so they still work.
 |---|---|
 | `ctrl+shift+F1` | Show kitty docs (overview) |
 | `ctrl+shift+F2` | Edit config file |
-| `ctrl+shift+F3` | Command palette |
 | `ctrl+shift+F5` | Reload config file |
 | `ctrl+shift+F6` | Show debug config |
 | `ctrl+shift+F10` | Toggle maximized |
@@ -503,6 +783,7 @@ so they still work.
 
 | Key | What it used to do | What it does now |
 |---|---|---|
+| `ctrl+shift+F3` | kitty's built-in command palette | Copy mode (the Command palette is `ctrl+shift+;`) |
 | `ctrl+shift+up` | Scroll one line up | Scroll to previous prompt |
 | `ctrl+shift+down` | Scroll one line down | Scroll to next prompt |
 | `ctrl+shift+h` | Show scrollback in pager (`less`) | Swap window left |
@@ -537,8 +818,20 @@ so they still work.
   awkward. Driven by the **which-key kitten** (`kittens/which_key.py`) over the
   chord spec (`kittens/which_key_spec.py`): a short pause shows a popup of the
   available continuations; a fast known key fires with no popup.
-- **`ctrl+space > g`** = Workspaces: open, create or save a Workspace recipe,
-  flip, close, walk or jump between Workspaces, and the Sidebar. The tab bar and tab
+- **`ctrl+space > g`** = Workspaces: go to one or open a recipe (the
+  Workspace picker, `g o`), create or save a Workspace recipe, flip, close,
+  walk or jump between Workspaces, and the Sidebar. The tab bar and tab
   navigation stay inside the active Workspace.
-- **`ctrl+space > ?`** opens the command palette — searchable list of every
-  action kitty knows, even those without a keybinding.
+- **`ctrl+space > ?`** (or `ctrl+shift+;`) opens the Command palette — a
+  searchable list of every action kitty knows, even those without a
+  keybinding, and every `ctrl+space` chord, the ones you run most on top.
+- **`ctrl+space > f`** (or `ctrl+shift+i`) opens the Window picker — every
+  window of this kitty across all Workspaces, the one you were in before on
+  top; `Enter` goes there, switching Workspace if needed.
+- **`ctrl+space > F`** opens the Tab picker — every tab of this kitty across
+  all Workspaces, the one you were in before on top; `Enter` goes there,
+  switching Workspace if needed.
+- **`ctrl+space > s`** opens the Session picker — this kitty's OS windows,
+  the ksession Sessions not open in it, your ssh hosts and project folders;
+  `Enter` goes to the OS window, restores the Session, or opens the host or
+  folder as a new OS window.

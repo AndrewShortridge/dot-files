@@ -14,7 +14,7 @@ from typing import Final
 
 from kitty_remote.tree import OSWindow, Tab, Window, dock_window_ids, focused_os_window, windows
 
-from kitty_workspaces.domain import OSWindowSnapshot, TabSnapshot
+from kitty_workspaces.domain import OpenWorkspaces, OSWindowSnapshot, TabSnapshot
 
 SIDEBAR_VAR: Final = "kitty_sidebar"
 
@@ -39,6 +39,18 @@ def os_window_snapshot(tree: Sequence[OSWindow], *, window_id: int | None) -> OS
 def sidebar_window_ids(tree: Sequence[OSWindow]) -> tuple[int, ...]:
     """Every Sidebar in `tree`; kitty normally has at most one."""
     return tuple(window["id"] for window in windows(tree) if _is_sidebar(window))
+
+
+def open_workspaces(tree: Sequence[OSWindow]) -> OpenWorkspaces:
+    """The Workspaces with a tab in any OS window of `tree`, and the active one of the OS window kitty acts on."""
+    acting = focused_os_window(tree)
+    tabs = () if acting is None else acting["tabs"]
+    return OpenWorkspaces(
+        names=frozenset(
+            workspace for os_window in tree for tab in os_window["tabs"] if (workspace := _tab_workspace(tab))
+        ),
+        active=next((_tab_workspace(tab) for tab in tabs if tab["is_active"]), None),
+    )
 
 
 def _is_sidebar(window: Window) -> bool:
