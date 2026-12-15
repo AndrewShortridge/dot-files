@@ -16,8 +16,11 @@ from unittest import mock
 from kitty_remote import live_testing
 from kitty_remote.live_testing import REPO, WHICH_KEY, KittyInstance, real_conf_line
 
-LIVE_CONFIG: Final = "/home/andrew/.config/kitty"
-"""Where kitty.conf's script paths point: the live config, which this checkout need not be."""
+LIVE_CONFIG: Final = str(Path.home() / ".config" / "kitty")
+"""Where kitty.conf's and the Chord spec's script paths point, the home directory expanded: the live config, which
+this checkout need not be."""
+SPEC_LIVE_CONFIG: Final = "{_HOME}/.config/kitty"
+"""LIVE_CONFIG as the Chord spec's source writes it: inside f-strings, the home directory as its `_HOME`."""
 
 
 def checkout_conf_line(option: str) -> str:
@@ -60,5 +63,5 @@ def which_key_from_checkout(kitty: KittyInstance) -> Path:
     checkout's: a chord runs this checkout's script, by a short path. Its which_key.py."""
     which_key = which_key_copy(kitty)
     spec = which_key.parent / "which_key_spec.py"
-    spec.write_text(spec.read_text().replace(f"{LIVE_CONFIG}/", f"{which_key.parents[1]}/"))
+    spec.write_text(spec.read_text().replace(f"{SPEC_LIVE_CONFIG}/", f"{which_key.parents[1]}/"))
     return which_key

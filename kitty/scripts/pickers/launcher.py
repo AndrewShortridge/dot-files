@@ -88,7 +88,7 @@ from pickers.theme import LAUNCH_COLOURS
 
 BINARY: Final = Path.home() / ".local" / "bin" / "kitty-picker"
 """Where `cargo install` puts the binary; not looked up on PATH, which kitty may start without ~/.local/bin."""
-INSTALL: Final = "cargo install --path /home/andrew/.config/kitty/crates/kitty_picker --root ~/.local"
+INSTALL: Final = "cargo install --path ~/.config/kitty/crates/kitty_picker --root ~/.local"
 SourceFactory = Callable[[Opening], PickerSource]
 """A Picker source for one open: its Target window and the frecency ranks of its usage keys."""
 

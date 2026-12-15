@@ -1,6 +1,6 @@
 """Workspace kitten entry point, run inside kitty's process; its logic lives in kitty_workspaces.kitten_app.
 
-  map <keys> kitten /home/andrew/.config/kitty/scripts/workspace_kitten.py <subcommand>
+  map <keys> kitten ~/.config/kitty/scripts/workspace_kitten.py <subcommand>
 
 A no-UI kitten, loaded as kitten_loading says: each run takes kitten_app from
 the code on disk. The watchers keep the modules they started with; a kitty

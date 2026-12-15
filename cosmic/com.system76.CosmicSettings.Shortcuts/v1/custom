@@ -5,14 +5,14 @@
             Shift,
         ],
         key: "n",
-    ): Spawn("/home/andrew/.local/bin/screenctl night toggle"),
+    ): Spawn("$HOME/.local/bin/screenctl night toggle"),
     (
         modifiers: [
             Super,
             Shift,
         ],
         key: "minus",
-    ): Spawn("/home/andrew/.local/bin/screenctl brightness -10"),
+    ): Spawn("$HOME/.local/bin/screenctl brightness -10"),
     (
         modifiers: [
             Super,
@@ -31,7 +31,7 @@
             Shift,
         ],
         key: "equal",
-    ): Spawn("/home/andrew/.local/bin/screenctl brightness +10"),
+    ): Spawn("$HOME/.local/bin/screenctl brightness +10"),
     (
         modifiers: [
             Super,
@@ -93,11 +93,11 @@
             Shift,
         ],
         key: "b",
-    ): Spawn("/home/andrew/.local/bin/bookmarks --popup --menu"),
+    ): Spawn("$HOME/.local/bin/bookmarks --popup --menu"),
     (
         modifiers: [
             Super,
         ],
         key: "grave",
-    ): Spawn("/home/andrew/.config/kitty/scripts/drawer.py toggle"),
+    ): Spawn("$HOME/.config/kitty/scripts/drawer.py toggle"),
 }

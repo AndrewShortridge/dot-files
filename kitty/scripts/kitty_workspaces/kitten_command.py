@@ -1,6 +1,6 @@
 """The Workspace kitten as a kitty action: its path and its subcommands, named once.
 
-  kitten /home/andrew/.config/kitty/scripts/workspace_kitten.py <subcommand>
+  kitten ~/.config/kitty/scripts/workspace_kitten.py <subcommand>
 
 `kitten_app.run` matches on these subcommands; the Sidebar and the tests
 send them through `kitten_action`.
