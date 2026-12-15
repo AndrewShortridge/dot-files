@@ -1,5 +1,8 @@
 theme = "onedarkpro"
 
+[editor]
+line-number = "relative"
+
 [editor.vim]
 enable = true
 
