@@ -1,9 +1,9 @@
 """test_gen_lsp.py -- lsp.json is current and maps languages.toml the way Helix reads it.
 
 Checks the generated omp LSP config (lsp.json, written by gen-lsp.py) against
-the live ~/.config/helix/languages.toml, the helix fork's built-in
-languages.toml and the installed omp binary, plus the mapping rules on small
-synthetic inputs.
+the live ~/.config/helix/languages.toml, the built-in languages.toml of the
+installed hx and the installed omp binary, plus the mapping rules on small
+synthetic inputs. lsp.json is not tracked: gen-lsp.py writes this machine's.
 
 Run: cd ~/dot-files/dot-files/omp && python3 -m unittest test_gen_lsp
 
@@ -26,6 +26,8 @@ Discriminating power (each was reintroduced and seen to fail):
     serves other languages disabled outright                     -> test_mapping_rules
   * a built-in left on where Helix runs another program, or for a
     `language-servers = []` language                              -> test_builtins_run_only_where_helix_runs_them
+  * the built-in languages.toml read out of hx cut short, or read on into
+    the constant after it                                          -> BuiltinLanguages
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from typing import Any, override
@@ -173,7 +176,7 @@ class LiveConfig(unittest.TestCase):
     )
 
 
-BUILTIN = """
+BUILTIN = """# Language support configuration.
 [language-server.alpha]
 command = "/bin/alpha"
 config = { builtin = true, keep = { a = 1 } }
@@ -373,6 +376,43 @@ class MappingRules(unittest.TestCase):
   def test_bare_command_is_rejected(self) -> None:
     with self.assertRaisesRegex(gen_lsp.ConfigError, "not an absolute path"):
       self.generate(USER.replace('command = "/bin/beta"', 'command = "beta"'))
+
+
+class BuiltinLanguages(unittest.TestCase):
+  """Helix's built-in languages.toml as hx holds it: after other bytes, with
+  the text of the next constant straight after its last line."""
+
+  def read(self, after: bytes, before: bytes = b"\x7fELF\0code\0") -> dict[str, Any]:
+    with tempfile.TemporaryDirectory() as tmp:
+      binary = Path(tmp, "hx")
+      binary.write_bytes(before + BUILTIN.encode() + after)
+      return gen_lsp.builtin_languages(binary)
+
+  def test_document_ends_where_the_next_constant_starts(self) -> None:
+    self.assertEqual(
+      self.read(b"languages.toml# icons.toml\n[extension]\nrs = 1\n\0more"),
+      tomllib.loads(BUILTIN),
+    )
+
+  def test_the_file_itself_is_read_whole(self) -> None:
+    self.assertEqual(self.read(b"", before=b""), tomllib.loads(BUILTIN))
+
+  def test_a_broken_file_is_not_cut_short(self) -> None:
+    with self.assertRaisesRegex(gen_lsp.ConfigError, "built-in languages.toml"):
+      self.read(b"not toml\n[language-server.late]\n", before=b"")
+
+  def test_toml_of_another_file_after_it_is_refused(self) -> None:
+    with self.assertRaisesRegex(gen_lsp.ConfigError, "extension"):
+      self.read(b"# icons.toml\n[extension]\nrs = 1\nnot toml\0")
+
+  def test_a_binary_without_the_file_is_refused(self) -> None:
+    with (
+      tempfile.TemporaryDirectory() as tmp,
+      self.assertRaisesRegex(gen_lsp.ConfigError, "not found"),
+    ):
+      binary = Path(tmp, "hx")
+      binary.write_bytes(b"\x7fELF\0[language-server.alpha]\n\0")
+      gen_lsp.builtin_languages(binary)
 
 
 if __name__ == "__main__":

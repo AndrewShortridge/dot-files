@@ -1,1 +1,3 @@
 .secrets
+# Generated per machine by omp/gen-lsp.py: it holds that machine's paths.
+omp/lsp.json

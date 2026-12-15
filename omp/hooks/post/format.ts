@@ -95,6 +95,18 @@ interface PendingWrite {
 /** Helix's shebang pattern (helix-core `language_for_shebang`). */
 const SHEBANG = /^#!\s*(?:\S*[/\\](?:env\s+(?:-\S+\s+)*)?)?([^\s.\d]+)/;
 
+/**
+ * The program a formatter runs, for messages. languages.toml names no home
+ * directory: a formatter under it is `/bin/sh -c 'exec "$HOME/…" "$@"' NAME …`
+ * (helix/resolve-languages.py), and NAME, sh's $0, is the program's file name.
+ */
+function formatterName(formatter: Formatter): string {
+  const [flag, , name] = formatter.args ?? [];
+  return formatter.command === "/bin/sh" && flag === "-c" && name !== undefined
+    ? name
+    : path.basename(formatter.command);
+}
+
 function helixConfigDir(): string {
   const base = process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config");
   return path.join(base, "helix");
@@ -389,7 +401,7 @@ export default function formatHook(pi: ExtensionAPI): void {
       }
       return { kind: "none" };
     }
-    const name = path.basename(formatter.command);
+    const name = formatterName(formatter);
     const shown = shownPath(file, cwd);
     const failed = (why: string): Outcome => ({
       kind: "failed",

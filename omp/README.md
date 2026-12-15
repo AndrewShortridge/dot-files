@@ -6,14 +6,21 @@ edits with the same tools, settings and rules as Helix and Neovim. Helix's
 configured by hand that languages.toml already says.
 
 ```sh
-python3 ~/dot-files/dot-files/omp/gen-lsp.py        # regenerate lsp.json after editing languages.toml
+python3 ~/dot-files/dot-files/omp/gen-lsp.py        # write this machine's lsp.json; again after editing languages.toml
 cd ~/dot-files/dot-files/omp && python3 -m unittest test_gen_lsp   # fails while lsp.json is stale
 bash ~/dot-files/dot-files/omp/link.sh              # symlink the layers into ~/.omp/agent
 ```
 
+`lsp.json` is not tracked. omp expands neither `~` nor `$HOME` in a command,
+and recognises rust-analyzer by its command's file name (it then waits for the
+workspace to load), which a `/bin/sh` wrapper would hide; so the file holds
+absolute paths, and `gen-lsp.py` writes it on each machine from the hx and omp
+found on `PATH`.
+
 `install.sh` copies `agent/` (model roles, theme, skills and the omp settings
-below, in `agent/config.yml`) into `~/.omp/agent` and then runs `link.sh`, so a
-new machine gets every layer from one command. `agent/config.yml` is an exact
+below, in `agent/config.yml`) into `~/.omp/agent`, runs `gen-lsp.py` and then
+`link.sh`, so a new machine gets every layer from one command (Helix's config
+must be in `~/.config/helix` first). `agent/config.yml` is an exact
 copy of the live `~/.omp/agent/config.yml`: change a setting live, then
 `install.sh pull` copies it back, so `install.sh apply` never drops a key that
 was only set live (it also keeps a `config.yml.bak-<time>` of what it replaces).
@@ -31,7 +38,8 @@ was only set live (it also keeps a `config.yml.bak-<time>` of what it replaces).
 ## Layer 1: language servers (`gen-lsp.py` → `lsp.json`)
 
 `gen-lsp.py` (Python 3.11+ stdlib) reads languages.toml the way Helix does,
-merged over the helix fork's built-in `languages.toml` at Helix's merge depth,
+merged at Helix's merge depth over Helix's built-in `languages.toml`, which it
+reads out of the installed `hx` (the file is compiled into the binary as text),
 and writes omp's user-level LSP config (`omp://lsp-config.md`). Every language
 whose `[[language]]` in the user file sets `language-servers` contributes its
 servers. A language left to Helix's defaults contributes the servers of its
