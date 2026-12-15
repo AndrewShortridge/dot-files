@@ -23,4 +23,4 @@ done
 if [[ -n $dir && -d $dir ]]; then
   cd -- "$dir"
 fi
-exec /home/andrew/.local/share/nvim/mason/bin/shellcheck "$@"
+exec "$HOME/.local/share/nvim/mason/bin/shellcheck" "$@"

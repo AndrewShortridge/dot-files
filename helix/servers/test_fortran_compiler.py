@@ -18,7 +18,7 @@ type Json = bool | int | float | str | list[Json] | dict[str, Json] | None
 type JsonObject = dict[str, Json]
 
 SERVER = Path(__file__).with_name("fortran-compiler.py")
-GFORTRAN = Path("/home/andrew/miniconda3/bin/gfortran")
+GFORTRAN = Path.home() / "miniconda3/bin/gfortran"
 TIMEOUT_S = 30.0
 SEVERITY_ERROR = 1
 

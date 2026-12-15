@@ -8,6 +8,9 @@ and settings the editor runs:
 
   * languages.toml is read the way Helix reads it: the user file merged over
     Helix's built-in languages.toml (helix-loader's merge_toml_values, depth 3).
+    The user file names no home directory; it is read through
+    helix/resolve-languages.py, which gives this machine's absolute commands
+    and paths for the forms Helix needs.
     Every language of the user file that sets `language-servers` contributes
     all its servers; every other language contributes those of its servers the
     user file defines (gjs/gts run typescript-language-server, PKGBUILD
@@ -73,6 +76,7 @@ import fnmatch
 import json
 import mmap
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -85,6 +89,7 @@ USER_LANGUAGES = HOME / ".config/helix/languages.toml"
 BUILTIN_LANGUAGES = (
   HOME / "Desktop/Personal-Projects/Helix-Editor-Minimax/helix/languages.toml"
 )
+RESOLVER = HERE.parent / "helix/resolve-languages.py"
 OMP_BINARY = HOME / ".bun/bin/omp"
 OUTPUT = HERE / "lsp.json"
 
@@ -401,8 +406,15 @@ def language_groups(
   return groups
 
 
+def user_languages(path: Path) -> dict[str, Any]:
+  """The user languages.toml with its home-directory forms resolved."""
+  command = [sys.executable, str(RESOLVER), str(path)]
+  result = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
+  return json.loads(result.stdout)
+
+
 def generate(user_path: Path, builtin_path: Path, omp_binary: Path) -> dict[str, Any]:
-  user = tomllib.loads(user_path.read_text())
+  user = user_languages(user_path)
   merged = merge_toml_tables(
     tomllib.loads(builtin_path.read_text()), user, HELIX_MERGE_DEPTH
   )

@@ -31,7 +31,7 @@
 # with this config (cargo.allTargets = false, default features).
 set -euo pipefail
 
-readonly CARGO=/home/andrew/.cargo/bin/cargo
+readonly CARGO=${HOME}/.cargo/bin/cargo
 
 if (($# == 0)); then
   export CARGO_CLIPPY_CHECK_NEXT_WRAPPER=${RUSTC_WRAPPER:-}

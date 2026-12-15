@@ -15,7 +15,7 @@
 # (indent included). The trigger is the one bash-language-server uses.
 set -euo pipefail
 
-shfmt=/home/andrew/.local/share/nvim/mason/bin/shfmt
+shfmt=$HOME/.local/share/nvim/mason/bin/shfmt
 if [[ $# -ne 1 || $1 != /* ]]; then
   echo "usage: ${0##*/} ABSOLUTE-FILE < buffer" >&2
   exit 2

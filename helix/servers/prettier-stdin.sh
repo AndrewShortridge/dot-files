@@ -13,7 +13,7 @@
 # ignored file is printed back unchanged.
 set -euo pipefail
 
-prettier=/home/andrew/miniconda3/bin/prettier
+prettier=$HOME/miniconda3/bin/prettier
 if [[ $# -ne 1 || $1 != /* ]]; then
   echo "usage: ${0##*/} ABSOLUTE-FILE < buffer" >&2
   exit 2

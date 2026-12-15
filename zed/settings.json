@@ -652,12 +652,13 @@
   // initialization_options and settings (Helix sends it as both). The
   // reasons for each flag and option are in languages.toml.
   //
-  // The home directory is written ~/ here (languages.toml has this machine's
-  // absolute paths), each place in the form its reader expands:
+  // The home directory is written ~/ here, each place in the form its reader
+  // expands (languages.toml has its own forms, for Helix expands less; they
+  // are listed in Helix's resolve-languages.py):
   // - binary.path: Zed expands a leading ~/ there and nowhere else.
   // - binary.arguments: a server whose arguments name files under ~ runs
-  //   through scripts/expand-home.sh, which puts $HOME for the ~/ that starts
-  //   an argument and runs the result.
+  //   through Helix's servers/expand-home.sh, which puts $HOME for the ~/
+  //   that starts an argument and runs the result.
   // - an option a server expands itself (lua-language-server's library,
   //   fortran-compiler's compilers): ~/.
   // - a command line a server runs as written (rust-analyzer's
@@ -668,7 +669,7 @@
     // fortls ignores initializationOptions and settings: flags only.
     "fortls": {
       "binary": {
-        "path": "~/.config/zed/scripts/expand-home.sh",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
           "~/miniconda3/bin/python3",
           "~/.config/helix/servers/lsp-diagnostic-filter.py",
@@ -708,7 +709,7 @@
     },
     "fortran-extras": {
       "binary": {
-        "path": "~/.config/zed/scripts/expand-home.sh",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
           "~/.local/bin/nvim",
           "--headless",
@@ -744,7 +745,7 @@
     },
     "fortran-compiler": {
       "binary": {
-        "path": "~/.config/zed/scripts/expand-home.sh",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": ["~/miniconda3/bin/python3", "~/.config/helix/servers/fortran-compiler.py"],
       },
       "initialization_options": {
@@ -943,7 +944,7 @@
     // answers the server's section "" with the result.
     "eslint": {
       "binary": {
-        "path": "~/.config/zed/scripts/expand-home.sh",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
           "~/miniconda3/bin/python3",
           "~/.config/helix/servers/eslint-fallback-config.py",
@@ -985,7 +986,7 @@
     // the server keeps the initialization options; `settings` is unused.
     "rust-analyzer": {
       "binary": {
-        "path": "~/.config/zed/scripts/expand-home.sh",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
           "~/.config/helix/servers/filtered/rust-analyzer",
           "--drop-duplicate-on-line",
@@ -1135,7 +1136,7 @@
     // answers that section with, and keeps typeCheckingMode "off".
     "basedpyright": {
       "binary": {
-        "path": "~/.config/zed/scripts/expand-home.sh",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
           "~/miniconda3/bin/python3",
           "~/.config/helix/servers/lsp-diagnostic-filter.py",
@@ -1215,7 +1216,7 @@
     },
     "clangd": {
       "binary": {
-        "path": "~/.config/zed/scripts/expand-home.sh",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
           "~/miniconda3/bin/python3",
           "~/.config/helix/servers/lsp-diagnostic-filter.py",
@@ -1264,7 +1265,7 @@
     },
     "lua-language-server": {
       "binary": {
-        "path": "~/.config/zed/scripts/expand-home.sh",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
           "~/miniconda3/bin/python3",
           "~/.config/helix/servers/luals-diagnostics-done.py",
@@ -1302,7 +1303,7 @@
     },
     "luacheck": {
       "binary": {
-        "path": "~/.config/zed/scripts/expand-home.sh",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
           "~/miniconda3/bin/python3",
           "~/.config/helix/servers/cli-lint-server.py",
@@ -1336,7 +1337,7 @@
     // ctags still walks the whole root and parses every C/C++ file under it.
     "ctags-lsp": {
       "binary": {
-        "path": "~/.config/zed/scripts/expand-home.sh",
+        "path": "~/.config/helix/servers/expand-home.sh",
         "arguments": [
           "~/.local/share/nvim/mason/bin/ctags-lsp",
           "--ctags-bin",

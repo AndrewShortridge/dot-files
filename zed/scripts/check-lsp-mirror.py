@@ -7,11 +7,11 @@ checked by ~/.config/nvim/tests/lsp_server_config_spec.lua, Zed's by this
 script: settings.json (`lsp`, `languages`) and the custom extension's
 lsp-extension/extension.toml (the languages each of its servers serves).
 
-Home directory: languages.toml holds this machine's absolute paths, and
-settings.json names no home directory, so one file serves every machine. Each
-of Helix's paths under the home directory must be in Zed in the form its
-reader expands (the Home directory tables below); a path of languages.toml
-under another home directory is compared as written, and so reported.
+Home directory: neither file names one, so each serves every machine.
+languages.toml is read through Helix's resolve-languages.py, which gives this
+machine's absolute paths for the forms Helix needs. Each of those paths under
+the home directory must be in Zed in the form its reader expands (the Home
+directory tables below).
 
 File types: every file name a languages.toml `file-types` entry stands for must
 open in Zed as the mapped language, and no file name a mapped Zed language
@@ -60,6 +60,7 @@ import difflib
 import json
 import os
 import re
+import subprocess
 import sys
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -67,6 +68,8 @@ from pathlib import Path
 from typing import Final, Literal, NamedTuple, TypeIs
 
 ZED_DIR: Final = Path(__file__).resolve().parent.parent
+# Beside Zed's directory in ~/.config and in the dot-files checkout alike.
+HELIX_RESOLVER: Final = ZED_DIR.parent / "helix" / "resolve-languages.py"
 
 # --- The Contract between languages.toml and the Zed config -----------------
 # The server ids and language names settings.json and lsp-extension/ were
@@ -213,7 +216,7 @@ DEVIATIONS: Final[dict[str, Deviation]] = {
 # - an option: OPTION_FORMS or PATH_PROGRAMS, by what the server does with it.
 
 SH: Final = "/bin/sh"
-HOME_LAUNCHER: Final = "~/.config/zed/scripts/expand-home.sh"
+HOME_LAUNCHER: Final = "~/.config/helix/servers/expand-home.sh"
 # A path that needs no quoting between the double quotes of a shell script.
 SH_PLAIN: Final = re.compile(r"[\w@%+=:,./-]+")
 # The script sh_exec() writes; group 1 is the program, below the home directory.
@@ -736,6 +739,19 @@ def load_toml(path: Path) -> Mapping[str, object]:
   except (OSError, tomllib.TOMLDecodeError) as error:
     raise InputError(f"{path}: {error}") from error
   return table(tree)
+
+
+def load_helix(path: Path) -> Mapping[str, object]:
+  """languages.toml as HELIX_RESOLVER prints it: each of its home-directory
+  forms replaced by the absolute command line, path or program it stands for."""
+  command = [sys.executable, str(HELIX_RESOLVER), str(path)]
+  try:
+    result = subprocess.run(command, check=False, capture_output=True, text=True)
+  except OSError as error:
+    raise InputError(f"{HELIX_RESOLVER}: {error}") from error
+  if result.returncode != 0:
+    raise InputError(result.stderr.strip() or f"{HELIX_RESOLVER}: failed on {path}")
+  return parse_jsonc(result.stdout, path)
 
 
 def load_extension_languages(installed: Path) -> dict[str, tuple[str, ...]]:
@@ -1901,7 +1917,7 @@ def main() -> int:
   )
   args = parser.parse_args()
   try:
-    helix = load_toml(args.helix)
+    helix = load_helix(args.helix)
     settings = load_jsonc(args.settings)
     extension = load_toml(args.extension)
     extension_languages = load_extension_languages(args.installed)
