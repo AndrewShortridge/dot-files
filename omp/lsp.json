@@ -7,6 +7,14 @@
         "/home/andrew/.config/helix/servers/lsp-diagnostic-filter.py",
         "--keep",
         "masks variable in parent scope",
+        "--no-complete-after",
+        "(?i)(^|[;\\s])(end\\s*)?(program|subroutine|function|module|submodule|interface|block\\s*data)\\s+\\w*$",
+        "--no-complete-after",
+        "(?i)\\btype\\s+\\w*$",
+        "--no-complete-after",
+        "(?i)(^|[;\\s])end\\s+\\w*$",
+        "--no-complete-after",
+        "(?i)^\\s*(\\d+\\s+)?(\\w+\\s*:\\s*)?do$",
         "--",
         "/home/andrew/miniconda3/bin/fortls",
         "--disable_autoupdate",
@@ -18,6 +26,8 @@
         "--incremental_sync",
         "--notify_init",
         "--lowercase_intrinsics",
+        "--hover_language",
+        "fortran",
         "--max_line_length",
         "132",
         "--max_comment_line_length",
@@ -48,6 +58,14 @@
         "/home/andrew/.config/helix/servers/lsp-diagnostic-filter.py",
         "--keep",
         "masks variable in parent scope",
+        "--no-complete-after",
+        "(?i)(^|[;\\s])(end\\s*)?(program|subroutine|function|module|submodule|interface|block\\s*data)\\s+\\w*$",
+        "--no-complete-after",
+        "(?i)\\btype\\s+\\w*$",
+        "--no-complete-after",
+        "(?i)(^|[;\\s])end\\s+\\w*$",
+        "--no-complete-after",
+        "(?i)^\\s*(\\d+\\s+)?(\\w+\\s*:\\s*)?do$",
         "--",
         "/home/andrew/miniconda3/bin/fortls",
         "--disable_autoupdate",
@@ -59,6 +77,8 @@
         "--incremental_sync",
         "--notify_init",
         "--lowercase_intrinsics",
+        "--hover_language",
+        "fortran",
         "--max_line_length",
         "132",
         "--max_comment_line_length",
@@ -1809,7 +1829,7 @@
           },
           "workspace": {
             "library": [
-              "/home/andrew/.local/opt/nvim-0.13-dev/share/nvim/runtime/lua"
+              "/home/andrew/.local/opt/nvim/share/nvim/runtime/lua"
             ],
             "checkThirdParty": false
           }
@@ -1832,7 +1852,7 @@
             },
             "workspace": {
               "library": [
-                "/home/andrew/.local/opt/nvim-0.13-dev/share/nvim/runtime/lua"
+                "/home/andrew/.local/opt/nvim/share/nvim/runtime/lua"
               ],
               "checkThirdParty": false
             }
@@ -1853,7 +1873,7 @@
           },
           "workspace": {
             "library": [
-              "/home/andrew/.local/opt/nvim-0.13-dev/share/nvim/runtime/lua"
+              "/home/andrew/.local/opt/nvim/share/nvim/runtime/lua"
             ],
             "checkThirdParty": false
           }
@@ -1872,7 +1892,7 @@
         },
         "Lua.workspace": {
           "library": [
-            "/home/andrew/.local/opt/nvim-0.13-dev/share/nvim/runtime/lua"
+            "/home/andrew/.local/opt/nvim/share/nvim/runtime/lua"
           ],
           "checkThirdParty": false
         }
