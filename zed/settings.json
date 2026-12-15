@@ -131,6 +131,7 @@
   // saved entry `command palette/none` is 80% x 80%. `tab switcher/none` is
   // 80% high only: its outer box is a fixed 28rem wide, so a wider picker
   // would spill off-centre; width 0 clamps to that 28rem.
+  // scripts/set-picker-shapes.py writes these entries on another machine.
   "file_finder": {
     "modal_max_width": "large",
   },
