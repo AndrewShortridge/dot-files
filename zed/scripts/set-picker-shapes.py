@@ -82,6 +82,12 @@ def write_rows(database: Path) -> list[str]:
     ]
 
 
+class Arguments(argparse.Namespace):
+  """The parsed command line; argparse sets each attribute from its option."""
+
+  db: Path = default_database()
+
+
 def main() -> int:
   parser = argparse.ArgumentParser(
     description="Write the picker sizes into Zed's database."
@@ -89,10 +95,10 @@ def main() -> int:
   parser.add_argument(
     "--db",
     type=Path,
-    default=default_database(),
+    default=Arguments.db,
     help="Zed's db.sqlite (default: %(default)s)",
   )
-  database: Path = parser.parse_args().db
+  database = parser.parse_args(namespace=Arguments()).db
   try:
     written = write_rows(database)
   except sqlite3.Error as error:
