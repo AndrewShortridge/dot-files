@@ -7,6 +7,12 @@ checked by ~/.config/nvim/tests/lsp_server_config_spec.lua, Zed's by this
 script: settings.json (`lsp`, `languages`) and the custom extension's
 lsp-extension/extension.toml (the languages each of its servers serves).
 
+Home directory: languages.toml holds this machine's absolute paths, and
+settings.json names no home directory, so one file serves every machine. Each
+of Helix's paths under the home directory must be in Zed in the form its
+reader expands (the Home directory tables below); a path of languages.toml
+under another home directory is compared as written, and so reported.
+
 File types: every file name a languages.toml `file-types` entry stands for must
 open in Zed as the mapped language, and no file name a mapped Zed language
 claims (its path_suffixes, settings.json `file_types`) may open in Helix as a
@@ -193,6 +199,88 @@ DEVIATIONS: Final[dict[str, Deviation]] = {
     ),
     adjust=zed_only(True),
   ),
+}
+
+# --- Home directory -------------------------------------------------------------
+# Zed 1.32 expands a leading ~/ in binary.path (crates/worktree
+# resolve_relative_path) and nothing else: binary.arguments, a formatter's
+# command (crates/project lsp_store.rs format_via_external_command) and the
+# options go out as written. So, for a path under the home directory:
+# - binary.path: ~/.
+# - binary.arguments: HOME_LAUNCHER as binary.path, and the command line, each
+#   path with ~/, as its arguments.
+# - a formatter's command: SH with sh_exec()'s arguments, then Helix's.
+# - an option: OPTION_FORMS or PATH_PROGRAMS, by what the server does with it.
+
+SH: Final = "/bin/sh"
+HOME_LAUNCHER: Final = "~/.config/zed/scripts/expand-home.sh"
+# A path that needs no quoting between the double quotes of a shell script.
+SH_PLAIN: Final = re.compile(r"[\w@%+=:,./-]+")
+# The script sh_exec() writes; group 1 is the program, below the home directory.
+SH_EXEC: Final = re.compile(r'(?:PATH="[^"]*" )?exec "\$HOME/([^"]+)" "\$@"')
+
+
+def below_home(value: object) -> str | None:
+  """`value` relative to the home directory, when it is a path below it."""
+  home = f"{Path.home()}/"
+  if isinstance(value, str) and value.startswith(home):
+    return value.removeprefix(home)
+  return None
+
+
+def tilde(value: object) -> object:
+  """A path below the home directory as ~/...: one, or each item of a list."""
+  if is_array(value):
+    return [tilde(item) for item in value]
+  relative = below_home(value)
+  return value if relative is None else f"~/{relative}"
+
+
+def sh_exec(command: object, path_dirs: Sequence[str] = ()) -> list[str] | None:
+  """SH's arguments that run `command`, a program below the home directory,
+  with the arguments after them and `path_dirs` (below it too) first on PATH;
+  None when `command` is elsewhere or a path would need quoting."""
+  relative = below_home(command)
+  if relative is None or not all(
+    SH_PLAIN.fullmatch(path) for path in (relative, *path_dirs)
+  ):
+    return None
+  dirs = "".join(f"$HOME/{directory}:" for directory in path_dirs)
+  path = f'PATH="{dirs}$PATH" ' if path_dirs else ""
+  return ["-c", f'{path}exec "$HOME/{relative}" "$@"', Path(relative).name]
+
+
+def sh_command(value: object) -> object:
+  """A command line whose program is below the home directory, run by SH."""
+  if is_strings(value) and value:
+    arguments = sh_exec(value[0])
+    if arguments is not None:
+      return [SH, *arguments, *value[1:]]
+  return value
+
+
+def bare_name(value: object) -> object:
+  """The file name of a path below the home directory."""
+  relative = below_home(value)
+  return value if relative is None else Path(relative).name
+
+
+# Options that hold a path, by Zed's server id: the option's keys and the form
+# Zed must send, which is the one that server expands.
+OPTION_FORMS: Final[dict[str, dict[tuple[str, ...], Callable[[object], object]]]] = {
+  # helix/servers/fortran-compiler.py probe() expands a leading ~.
+  "fortran-compiler": {("compilers",): tilde},
+  # lua-language-server 3.19 expands one (script/files.lua normalize).
+  "lua-language-server": {("Lua", "workspace", "library"): tilde},
+  # rust-analyzer runs the list as written, without a shell.
+  "rust-analyzer": {("check", "overrideCommand"): sh_command},
+}
+
+# Options that name a program the server runs as written and expands nothing
+# in (bash-language-server 5.8 spawns shellcheckPath): Zed sends the bare name
+# and starts the server through SH with the program's directory first on PATH.
+PATH_PROGRAMS: Final[dict[str, tuple[tuple[str, ...], ...]]] = {
+  "bash-language-server": (("bashIde", "shellcheckPath"),),
 }
 
 # Zed 1.32's native languages and their path_suffixes, in registration order:
@@ -489,6 +577,65 @@ def same(a: object, b: object) -> bool:
 def executable(path: str) -> bool:
   file = Path(path)
   return file.is_absolute() and file.is_file() and os.access(file, os.X_OK)
+
+
+def expand_home(path: str) -> str:
+  """`path` as Zed resolves a binary.path, and HOME_LAUNCHER an argument."""
+  if path.startswith("~/"):
+    return f"{Path.home()}/{path.removeprefix('~/')}"
+  return path
+
+
+def programs(command: str, arguments: Sequence[str], *, zed_expands: bool) -> list[str]:
+  """The files Zed runs for a command: it, and the program a wrapper runs."""
+  first = expand_home(command) if zed_expands else command
+  if zed_expands and command == HOME_LAUNCHER and arguments:
+    return [first, expand_home(arguments[0])]
+  if command == SH and len(arguments) > 1 and arguments[0] == "-c":
+    script = SH_EXEC.fullmatch(arguments[1])
+    if script is not None:
+      return [first, f"{Path.home()}/{script[1]}"]
+  return [first]
+
+
+def adjusted(
+  tree: object, keys: Sequence[str], adjust: Callable[[object], object]
+) -> object:
+  """`tree` with `adjust` applied to the value at `keys`, where it has one."""
+  if not keys:
+    return adjust(tree)
+  if not is_table(tree) or keys[0] not in tree:
+    return tree
+  return {**tree, keys[0]: adjusted(tree[keys[0]], keys[1:], adjust)}
+
+
+def program_dirs(key: str, config: object) -> list[str]:
+  """The directories, below the home directory, of server `key`'s PATH_PROGRAMS."""
+  found = (below_home(get(config, *keys)) for keys in PATH_PROGRAMS.get(key, ()))
+  return [str(Path(relative).parent) for relative in found if relative is not None]
+
+
+def zed_binary(
+  command: object, args: object, path_dirs: Sequence[str]
+) -> tuple[object, object]:
+  """Zed's binary.path and binary.arguments for Helix's `command` and `args`."""
+  if path_dirs and is_strings(args):
+    wrapped = sh_exec(command, path_dirs)
+    if wrapped is not None:
+      return SH, [*wrapped, *args]
+  portable = tilde(args)
+  if is_array(portable) and not same(portable, args):
+    return HOME_LAUNCHER, [tilde(command), *portable]
+  return tilde(command), args
+
+
+def zed_config(key: str, config: object) -> object:
+  """Helix's `config` as Zed must send it to server `key`."""
+  for keys, form in OPTION_FORMS.get(key, {}).items():
+    config = adjusted(config, keys, form)
+  for keys in PATH_PROGRAMS.get(key, ()):
+    config = adjusted(config, keys, bare_name)
+  return config
 
 
 class Report:
@@ -970,7 +1117,7 @@ class Mirror:
     if is_array(got) and len(got) == 1:
       got = got[0]
     if isinstance(formatter, Absent):
-      if external_commands(got):
+      if externals(got):
         self.report.add(path, "no external formatter", show(got))
       return
     arguments: list[str] = []
@@ -981,10 +1128,14 @@ class Mirror:
           f"languages.toml:language.{name}.formatter", "a Zed placeholder", show(arg)
         )
       arguments.append(translated)
-    expected = {
-      "external": {"command": get(formatter, "command"), "arguments": arguments}
-    }
-    self.report.compare(path, expected, got)
+    command = get(formatter, "command")
+    wrapped = sh_exec(command)
+    external = (
+      {"command": command, "arguments": arguments}
+      if wrapped is None
+      else {"command": SH, "arguments": [*wrapped, *arguments]}
+    )
+    self.report.compare(path, {"external": external}, got)
 
   def check_server(self, server: str) -> None:
     key = SERVER_KEYS.get(server)
@@ -999,14 +1150,16 @@ class Mirror:
       self.report.add(path, "a definition with an absolute command", show(helix))
       return
     lsp = get(self.settings, "lsp", key)
+    config = helix.get("config", ABSENT)
+    path, arguments = zed_binary(
+      helix.get("command", ABSENT), helix.get("args", []), program_dirs(key, config)
+    )
     self.report.compare(
-      dotted("lsp", key, "binary", "path"),
-      helix.get("command", ABSENT),
-      get(lsp, "binary", "path"),
+      dotted("lsp", key, "binary", "path"), path, get(lsp, "binary", "path")
     )
     self.report.compare(
       dotted("lsp", key, "binary", "arguments"),
-      helix.get("args", []),
+      arguments,
       get(lsp, "binary", "arguments"),
     )
     if "environment" in helix:
@@ -1017,10 +1170,9 @@ class Mirror:
       )
     # Helix sends `config` as initializationOptions and answers
     # workspace/configuration from it.
+    expected = zed_config(key, config)
     for field in ("initialization_options", "settings"):
-      self.report.compare(
-        dotted("lsp", key, field), helix.get("config", ABSENT), get(lsp, field)
-      )
+      self.report.compare(dotted("lsp", key, field), expected, get(lsp, field))
 
   def check_extension_languages(self) -> None:
     for zed, language in table(self.settings.get("languages")).items():
@@ -1043,28 +1195,38 @@ class Mirror:
         dotted("lsp", key, "binary", "path"), "an executable file", "<absent>"
       )
     for key, entry in lsp.items():
-      self.require_executable(
-        dotted("lsp", key, "binary", "path"), get(entry, "binary", "path")
-      )
+      path = dotted("lsp", key, "binary", "path")
+      self.require_executable(path, get(entry, "binary"), "path", zed_expands=True)
     for zed, language in table(self.settings.get("languages")).items():
-      for command in external_commands(get(language, "formatter")):
+      for external in externals(get(language, "formatter")):
         path = dotted("languages", zed, "formatter", "external", "command")
-        self.require_executable(path, command)
+        self.require_executable(path, external, "command", zed_expands=False)
 
-  def require_executable(self, path: str, command: object) -> None:
-    if isinstance(command, Absent) or (
-      isinstance(command, str) and executable(command)
-    ):
+  def require_executable(
+    self, path: str, entry: object, command_key: str, *, zed_expands: bool
+  ) -> None:
+    """Every file Zed runs for `entry`'s command must be an executable; Zed
+    expands ~/ in a server's binary.path (`zed_expands`), not in a formatter's."""
+    expected = "an absolute path to an executable file"
+    command = get(entry, command_key)
+    if isinstance(command, Absent):
       return
-    self.report.add(path, "an absolute path to an executable file", show(command))
+    if not isinstance(command, str):
+      self.report.add(path, expected, show(command))
+      return
+    arguments = strings(get(entry, "arguments"))
+    for program in programs(command, arguments, zed_expands=zed_expands):
+      if not executable(program):
+        self.report.add(path, expected, show(program))
 
 
-def external_commands(formatter: object) -> list[object]:
+def externals(formatter: object) -> list[object]:
+  """The `external` table of each external formatter."""
   formatters = formatter if is_array(formatter) else (formatter,)
   return [
-    get(f, "external", "command")
+    external
     for f in formatters
-    if not isinstance(get(f, "external"), Absent)
+    if not isinstance(external := get(f, "external"), Absent)
   ]
 
 

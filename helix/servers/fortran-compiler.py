@@ -7,10 +7,12 @@ Python, with fortitude (languages.toml) as the ruff beside it.
 
 The compiler is the first entry of `compilers` (initializationOptions) that
 answers `--version`: Intel (`mpiifx`, `ifx`) or GNU (`mpifort` wrapping
-gfortran, `gfortran`). The family the answer names picks the diagnostic parser
-and the strictness flags, `flags.gnu` or `flags.intel`; this file adds only the
-mechanics (syntax-only, plain output, where module files go). An MPI wrapper
-runs the compiler installed beside it, whatever PATH holds.
+gfortran, `gfortran`). An entry is a name on PATH or a path; a leading `~` is
+the home directory, since a client that sends its settings as written (Zed)
+has no other way to name it. The family the answer names picks the diagnostic
+parser and the strictness flags, `flags.gnu` or `flags.intel`; this file adds
+only the mechanics (syntax-only, plain output, where module files go). An MPI
+wrapper runs the compiler installed beside it, whatever PATH holds.
 
 Project: the nearest directory above the file holding one of ROOT_MARKERS,
 found from the file itself; the client's root only when there is none and the
@@ -263,7 +265,7 @@ class Compiler:
 
 
 def probe(name: str) -> Compiler | None:
-  path = shutil.which(name)
+  path = shutil.which(os.path.expanduser(name))
   if path is None:
     return None
   try:

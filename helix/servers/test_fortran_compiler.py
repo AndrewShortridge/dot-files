@@ -89,8 +89,10 @@ print(f"{sys.argv[-1]}:1:1: Error: read {first}", file=sys.stderr)
 class Client:
   """The server under test, spoken to over its stdio."""
 
-  def __init__(self, root: Path, compiler: Path) -> None:
+  def __init__(self, root: Path, compiler: Path | str, home: Path | None) -> None:
     env = {**os.environ, "XDG_CACHE_HOME": str(root / ".cache")}
+    if home is not None:
+      env["HOME"] = str(home)
     self.process: subprocess.Popen[bytes] = subprocess.Popen(
       [sys.executable, str(SERVER)],
       stdin=subprocess.PIPE,
@@ -226,8 +228,10 @@ class FortranCompiler(unittest.TestCase):
     (root / ".git").mkdir()
     return root
 
-  def client(self, root: Path, compiler: Path = GFORTRAN) -> Client:
-    client = Client(root, compiler)
+  def client(
+    self, root: Path, compiler: Path | str = GFORTRAN, home: Path | None = None
+  ) -> Client:
+    client = Client(root, compiler, home)
     self.addCleanup(client.close)
     return client
 
@@ -269,14 +273,28 @@ class FortranCompiler(unittest.TestCase):
         _ = path.write_text(text)
         self.assert_one_error(client, path, language_id, line)
 
-  def test_a_file_the_compiler_did_not_compile_is_an_error(self) -> None:
-    root = self.workspace()
+  def not_compiling_compiler(self, root: Path) -> Path:
     compiler = root / "gfortran"
     _ = compiler.write_text(f"#!{sys.executable}\n{NOT_COMPILING}")
     compiler.chmod(0o755)
+    return compiler
+
+  def test_a_file_the_compiler_did_not_compile_is_an_error(self) -> None:
+    root = self.workspace()
+    compiler = self.not_compiling_compiler(root)
     path = root / "modern.f90"
     _ = path.write_text(FREE)
     errors = self.client(root, compiler).errors(path, "fortran")
+    self.assertEqual(len(errors), 1, errors)
+    self.assertIn("linker input file unused", errors[0][1])
+
+  def test_a_compiler_named_with_a_tilde_is_found_under_home(self) -> None:
+    root = self.workspace()
+    compiler = self.not_compiling_compiler(root)
+    path = root / "modern.f90"
+    _ = path.write_text(FREE)
+    client = self.client(root, f"~/{compiler.name}", home=root)
+    errors = client.errors(path, "fortran")
     self.assertEqual(len(errors), 1, errors)
     self.assertIn("linker input file unused", errors[0][1])
 
