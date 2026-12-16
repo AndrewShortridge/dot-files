@@ -74,7 +74,7 @@ return {
       -- Syntax Highlighting
       -- =============================================================================
       highlight = {
-        enable = true,  -- Enable syntax highlighting
+        enable = true, -- Enable syntax highlighting
         -- Bail on very large buffers: TS highlight parsing on huge files is a
         -- perf cliff with no escape hatch. Master API: disable(lang, bufnr)
         -- where a truthy return disables the module for that buffer.
@@ -119,7 +119,7 @@ return {
         -- Data formats
         "json",
         "yaml",
-        "toml",       -- Cargo.toml, pyproject.toml
+        "toml", -- Cargo.toml, pyproject.toml
         "markdown",
         "markdown_inline",
 
@@ -129,13 +129,15 @@ return {
         "tsx",
         "html",
         "css",
+        "scss",
         "vue",
+        "svelte",
 
         -- Shell and configuration
         "bash",
         "dockerfile",
         "gitignore",
-        "make",       -- Makefile, *.mk
+        "make", -- Makefile, *.mk
 
         -- Programming languages
         "lua",
@@ -147,10 +149,15 @@ return {
         "python",
         "latex",
 
+        -- Markup: snacks.image finds embedded images through these grammars
+        -- (snacks.nvim/queries/{typst,norg}/images.scm)
+        "typst",
+        "norg",
+
         -- Neovim-specific
-        "query",      -- Tree-sitter query language
-        "vimdoc",     -- Vim help file syntax
-        "regex",      -- Search-prompt highlighting in the noice cmdline
+        "query", -- Tree-sitter query language
+        "vimdoc", -- Vim help file syntax
+        "regex", -- Search-prompt highlighting in the noice cmdline
       },
 
       -- =============================================================================
@@ -162,10 +169,10 @@ return {
 
         -- Keybindings for selection navigation
         keymaps = {
-          init_selection = "<C-space>",    -- Start selection
-          node_incremental = "<C-space>",  -- Select next node
-          scope_incremental = false,       -- Disable scope selection
-          node_decremental = "<bs>",       -- Select previous node (backspace)
+          init_selection = "<C-space>", -- Start selection
+          node_incremental = "<C-space>", -- Select next node
+          scope_incremental = false, -- Disable scope selection
+          node_decremental = "<bs>", -- Select previous node (backspace)
         },
       },
     })
