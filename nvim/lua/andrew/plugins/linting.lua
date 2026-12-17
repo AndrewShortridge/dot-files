@@ -102,7 +102,11 @@ return {
     -- them the buffer the same way; tests/lsp_server_config_spec.lua fails when
     -- they drift). The buffer goes in on stdin, so it is checked as you type;
     -- `--filename` keeps .luacheckrc `files` sections applying, and cwd = the
-    -- file's directory makes luacheck find the same .luacheckrc.
+    -- file's directory makes luacheck find the same .luacheckrc. A buffer whose
+    -- directory does not exist runs from Neovim's working directory instead:
+    -- a virtual buffer with a Lua filetype (diffview.nvim's diffview:///...,
+    -- fugitive://...) or a new file in a directory not yet created. A cwd that
+    -- does not exist fails the job ("lint.lua:339: Vim:E472: Command failed").
     -- E011 (syntax error) is dropped, as Helix's --skip-code does:
     -- lua-language-server reports it. Codes keep their letter (W311), as there.
     -- luacheck counts columns in code points (Helix's `--columns chars`);
@@ -116,6 +120,7 @@ return {
     )
     lint.linters.luacheck = function()
       local file = vim.api.nvim_buf_get_name(0)
+      local file_directory = file ~= "" and vim.fs.dirname(file) or nil
       return {
         cmd = vim.fn.expand("$HOME/.local/bin/luacheck"),
         stdin = true,
@@ -130,7 +135,8 @@ return {
           "-",
         },
         ignore_exitcode = true,
-        cwd = file ~= "" and vim.fs.dirname(file) or vim.fn.getcwd(),
+        cwd = file_directory and vim.fn.isdirectory(file_directory) == 1 and file_directory
+          or vim.fn.getcwd(),
         parser = function(output, bufnr, cwd)
           local kept = {}
           for _, d in ipairs(luacheck_parser(output, bufnr, cwd)) do
