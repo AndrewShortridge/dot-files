@@ -195,6 +195,143 @@
 --     `session_header`, each a prompt, a compaction, a title record and a
 --     session header in all but its type, are named as written. None of
 --     them gets a contribution of another kind.
+-- 26. A tool call whose arguments are the empty object is a step like any
+--     other: it carries its id, its tool and its label, and an empty list
+--     of arguments, a list and never a missing field nor the decoder's
+--     empty object. A call whose only argument is its label, beside an
+--     intent equal to it or as the `i` its label is taken from (points 20
+--     and 23), carries an empty list too. A call with no arguments field at
+--     all, or with null, a list or text as its arguments, gets a
+--     contribution, any, and nothing is raised, with an intent or without.
+-- 27. A message whose role is neither the user's, the assistant's nor a
+--     tool result's is unrecognised, named `message`: each other role real
+--     transcripts hold (`developer`, `fileMention`, `custom`,
+--     `bashExecution`) and one no transcript has, in a prompt, an assistant
+--     record and a tool result record alike, so that nothing but the role
+--     decides. The role is compared byte for byte: `User`, `assistant`
+--     followed by a space and `toolresult` are other roles. A `developer`
+--     message holding text, attributed to an agent as a real one is, is
+--     unrecognised too: its text becomes no prompt's and no response's. A
+--     message record with no message, a message that is not an object
+--     (null, text, a number, a list), no role, or a role that is not text
+--     (null, a number, true, a list, an object) gets a contribution, any,
+--     and nothing is raised.
+-- 28. A session header carrying a title states that title exactly as the
+--     header has it (quotes, a tab, letters outside ASCII and a space at
+--     either end kept), beside its start time and working directory, and
+--     nothing of who set it: its facts are the same whether the title was
+--     set automatically, by the user or by no one named. A header with the
+--     title before its time and naming a parent, as some real ones are,
+--     states the title and the parent. A header with no title, an empty
+--     one, one made only of spaces, tabs, line feeds and carriage returns,
+--     or one that is null, a number, true, a list or an object states no
+--     title, and still states its working directory. A title made only of
+--     a no-break space or of a vertical tab is not blank, and is kept.
+-- 29. An assistant record holding a thought, text, a tool call, a second
+--     tool call, a second thought and more text is a part of a response
+--     holding six pieces of those kinds in that order, and one holding
+--     three tool calls in a row holds three tool calls, each with its own
+--     id, tool, label and arguments. Each order real records have is kept:
+--     a thought then a call; a thought, text, then a call; text then a
+--     call; a thought, a call, a thought, then text; and runs of one kind,
+--     two thoughts then two calls. Two equal pieces, text, thoughts or
+--     calls, are both kept, side by side or apart.
+-- 30. Text that is not valid JSON (plain words, a prompt record cut off
+--     half-way, empty text, blank text of spaces or of a tab), a JSON value
+--     that is not an object (a list holding a prompt record, text, a
+--     number, true, null), the empty object, a prompt record with no type
+--     and one whose type is not text (null, a number, true, a list holding
+--     `message`, an object) is each unrecognised, named by text that is not
+--     empty, although the decoder raises on every text of the first kind,
+--     empty and blank text included. Which name each gets is not pinned.
+--     Nothing is raised and nothing is printed for any of them: no error
+--     message, and nothing in the message history.
+-- 31. A title record holding a title is facts about the session stating
+--     that title exactly, kept as point 28 keeps a header's, and no other
+--     fact: the time it was updated is not a start time. Its facts are the
+--     same whoever set the title, as in point 28, and whatever its padding:
+--     the pad the builder writes, an empty one, none, or a title that fills
+--     the record. A title record whose title is empty or blank as point 28
+--     says is still facts about the session, stating nothing: no title, not
+--     an empty one.
+-- 32. An assistant record holding no pieces, as a request that failed or
+--     was aborted before the assistant produced anything leaves, is a part
+--     of a response whose pieces are an empty list, a list and never a
+--     missing field nor the decoder's empty object: it is not unrecognised
+--     and not dropped. That holds whether it stopped, failed or was
+--     aborted, with an error message or without, and the error message is
+--     not carried.
+-- 33. An argument that is not text is no record's text: nil, the number 3,
+--     true, false, a table holding a prompt record's fields, a function
+--     returning a prompt record and `vim.NIL` each get an unrecognised
+--     contribution, named by text that is not empty, and so does a call
+--     with no argument at all. A second argument changes nothing: a prompt
+--     record followed by any of those values gets the contribution of the
+--     prompt record alone. Nothing is raised and nothing is printed for
+--     any of them.
+-- 34. Text of an assistant record that is empty or blank, as point 28 says
+--     of a title, adds no piece to the part of a response: one whose only
+--     piece is blank text is a part of a response whose pieces are an
+--     empty list, a list, as one holding no pieces is (point 32), and the
+--     pieces around blank text keep their order, two texts with blank text
+--     between them neither joined nor dropped. Text with one visible
+--     character among blank space is kept whole, the space included.
+-- 35. A change of title, with what a real one has in a real one's order
+--     (its type, an id, a parent id, a timestamp, the runtime, the title,
+--     who set it, and for a later change the title it replaces and what
+--     triggered it), is facts about the session stating its new title
+--     exactly, kept as point 28 keeps a header's, and no other fact: not
+--     the title it replaces, not who set it, not what triggered it, and its
+--     timestamp is not a start time. A first change and a later one each
+--     give their own title, whichever is asked first and however often. A
+--     change to a title that is empty or blank as point 28 says states
+--     nothing, even when the title it replaces is not blank.
+-- 36. The kinds of contribution are a closed list of names the module
+--     owns, `CONTRIBUTION_KINDS`: it holds exactly "turn_start",
+--     "response_part", "step_result", "compaction", "session_facts" and
+--     "unrecognised", each once. The kinds of piece are another,
+--     `PIECE_KINDS`, holding exactly "text", "image", "thought" and
+--     "tool_call", each once. Both are written out here so that a renamed
+--     or added kind fails a case, and no kind is named after a role or a
+--     record type of the format (`message`, `user`, `assistant`,
+--     `toolResult`, `session`, `title`); `compaction` is the glossary's
+--     word as well as the format's. Every contribution the cases are given
+--     has a kind named in the first list, each of its pieces one named in
+--     the second, and each only the fields its kind has, as the cases reach
+--     the module through a stand-in that checks them: a kind's name alone
+--     says which shape it has. After every question the stand-in checks
+--     too that both lists hold what they held when the module was loaded,
+--     so interpreting changes neither.
+-- 37. A piece of thinking whose text is empty or blank adds no piece to
+--     the part of a response, as point 34 says of text, whether it carries
+--     the signature the model signed it with or not, and a thought that is
+--     not blank is kept whole as point 34 keeps text, with its signature or
+--     without.
+-- 38. A record's text with its line ending still attached, as a record
+--     read from the file in slices may come, gets the contribution of the
+--     same text without it: a prompt record, an assistant record and a
+--     tool result record, each followed by a line feed, by a carriage
+--     return and a line feed, or by spaces, give contributions equal to
+--     their bare text's. The last piece of each ends in a line feed inside
+--     the record and keeps exactly that one, neither lost nor doubled. A
+--     text that is nothing but a line ending, a line feed or a carriage
+--     return and a line feed, is a blank record and gets what blank text
+--     gets (point 30): an unrecognised contribution named by text that is
+--     not empty, and nothing is raised or printed.
+-- 39. A prompt, an assistant record and a tool result record holding no
+--     content, or content that is null, a number, an object, text, a list
+--     holding text, a number, null or a list, or a list holding an object
+--     with no type, each get a contribution, any, and nothing is raised and
+--     nothing is printed for any of them: no error message, and nothing in
+--     the message history. A prompt whose content is text is point 14's.
+-- 40. A tool call and the tool result record answering it, both built with
+--     one id, carry that id the same way: the id of the call's step and the
+--     step id of the result are equal, and each is the id byte for byte, for
+--     ids of both shapes point 10 names and for one with a space at either
+--     end, which no real id has, so neither is trimmed, shortened or changed
+--     in case. Two ids that differ only in the case of a letter, or only in
+--     their last character, stay different: no call's id is the step id of a
+--     result built with another id.
 --
 -- Run with:
 --   nvim --headless -u NONE -l tests/jsonl_transcript_format_contributions_spec.lua
@@ -230,9 +367,53 @@ local module_as_loaded = dofile(module_path)
 ---@type TranscriptContributionQuestion[]
 local questions_asked = {}
 
+--- The two lists of kinds as the module held them when it was loaded,
+--- before any case asked anything.
+---@type { CONTRIBUTION_KINDS: TranscriptContributionKind[], PIECE_KINDS: TranscriptPieceKind[] }
+local kinds_as_loaded = {
+  CONTRIBUTION_KINDS = vim.deepcopy(module_as_loaded.CONTRIBUTION_KINDS),
+  PIECE_KINDS = vim.deepcopy(module_as_loaded.PIECE_KINDS),
+}
+
+--- The fields a contribution or a piece of each kind may have besides its
+--- kind.
+---@type table<string, string[]>
+local fields_of_kind = {
+  turn_start = { "author", "time", "pieces" },
+  response_part = { "pieces" },
+  step_result = { "step_id", "has_failed", "pieces" },
+  compaction = { "summary" },
+  session_facts = { "title", "start_time", "working_directory", "started_by" },
+  unrecognised = { "name" },
+  text = { "text" },
+  image = { "media_type", "size_in_bytes" },
+  thought = { "text" },
+  tool_call = { "id", "tool", "label", "arguments" },
+}
+
+--- Checks that `named`, a contribution or a piece, has a kind named in
+--- `kinds` and no field that kind does not have.
+---@param named table<string, any>
+---@param kinds string[]
+---@param list_name string
+local function assert_shaped_by_its_kind(named, kinds, list_name)
+  _H.assert_true(
+    vim.list_contains(kinds, named.kind),
+    "named in " .. list_name .. ": " .. vim.inspect(named)
+  )
+  for field in pairs(named) do
+    _H.assert_true(
+      field == "kind" or vim.list_contains(fields_of_kind[named.kind], field),
+      "a field its kind has, " .. tostring(field) .. ": " .. vim.inspect(named)
+    )
+  end
+end
+
 --- The module as the cases reach it: its own fields, except that every
 --- contribution `contribution_of` gives is first checked to be named in
---- `CONTRIBUTION_KINDS` and the question is then kept in `questions_asked`.
+--- `CONTRIBUTION_KINDS`, each of its pieces in `PIECE_KINDS`, each with
+--- only the fields its kind has, and both lists to be as they were when the
+--- module was loaded; the question is then kept in `questions_asked`.
 --- The record text is handed over as given, however many arguments and of
 --- whatever type.
 ---@module "andrew.jsonl.transcript_format"
@@ -241,10 +422,18 @@ local transcript_format = setmetatable({
   ---@return TranscriptContribution
   contribution_of = function(...)
     local contribution = module_as_loaded.contribution_of(...)
-    _H.assert_true(
-      vim.list_contains(module_as_loaded.CONTRIBUTION_KINDS, contribution.kind),
-      "a contribution named in CONTRIBUTION_KINDS: " .. vim.inspect(contribution)
+    assert_shaped_by_its_kind(
+      contribution,
+      module_as_loaded.CONTRIBUTION_KINDS,
+      "CONTRIBUTION_KINDS"
     )
+    for _, piece in ipairs(contribution.pieces or {}) do
+      assert_shaped_by_its_kind(piece, module_as_loaded.PIECE_KINDS, "PIECE_KINDS")
+    end
+    _H.assert_deep_eq({
+      CONTRIBUTION_KINDS = module_as_loaded.CONTRIBUTION_KINDS,
+      PIECE_KINDS = module_as_loaded.PIECE_KINDS,
+    }, kinds_as_loaded, "the lists of kinds after interpreting")
     questions_asked[#questions_asked + 1] =
       { arguments = { n = select("#", ...), ... }, contribution = vim.deepcopy(contribution) }
     return contribution
@@ -312,6 +501,64 @@ local function facts_of_session_header(header, description)
   ---@cast facts TranscriptSessionFacts
   return facts
 end
+
+--- A record of the given type with what most records have after it (an
+--- id, a parent id and a timestamp), then the given fields, in the order
+--- given.
+---@param record_type string
+---@param following [string, any][]
+---@return string
+local function record_of_type(record_type, following)
+  ---@type [string, any][]
+  local fields = {
+    { "type", record_type },
+    { "id", "00000010" },
+    { "parentId", "0000000f" },
+    { "timestamp", "2026-01-02T03:04:10.000Z" },
+  }
+  return records.object(vim.list_extend(fields, following))
+end
+
+--- The runtime most records hold, as a field `record_of_type` takes.
+---@type [string, any]
+local runtime = { "runtime", { version = "1.2.3" } }
+
+--- The contribution of the given arguments, however many are handed
+--- over, checked to come without raising and without printing anything.
+---@param description string
+---@param ... string?
+---@return TranscriptContribution
+local function contribution_without_raising_or_printing(description, ...)
+  -- The spec's own report of each passing case is printed, so the
+  -- message history is cleared before every question.
+  vim.cmd("messages clear")
+  vim.v.errmsg = ""
+  local is_contributed, contribution = pcall(transcript_format.contribution_of, ...)
+  _H.assert_true(is_contributed, description .. ": raised " .. tostring(contribution))
+  assert_eq(vim.v.errmsg, "", description .. ": the error message")
+  assert_eq(vim.fn.execute("messages"), "", description .. ": the message history")
+  return contribution
+end
+
+--- Checks that a contribution is unrecognised, named by text that is not empty.
+---@param contribution TranscriptContribution
+---@param description string
+local function assert_unrecognised(contribution, description)
+  assert_eq(contribution.kind, "unrecognised", description)
+  ---@cast contribution TranscriptUnrecognised
+  assert_eq(type(contribution.name), "string", description .. ": the type of its name")
+  _H.assert_true(contribution.name ~= "", description .. ": a name that is not empty")
+end
+
+--- Texts that are empty or blank as point 28 says of a title, sampled by
+--- the cases of blank text and of a blank thought alike.
+---@type string[]
+local blank_texts = { "", " ", "\t", "\n", "\r", "\r\n", " \t\n\r ", "\n\n\n" }
+
+--- Texts that are not blank, a visible character among blank space or
+--- only a no-break space or a vertical tab, sampled by the same cases.
+---@type string[]
+local texts_that_are_not_blank = { " x ", "\n\t.\r\n", " \t\n\r!\r\n\t ", "\194\160", "\v" }
 
 test(
   "a prompt record is the start of a turn holding its text as one text piece, "
@@ -1536,24 +1783,6 @@ test(
   "a record of a type no other case covers is unrecognised, named by its type exactly, "
     .. "and one whose type only resembles a covered one is named as written",
   function()
-    --- A record of the given type with what most records have after it (an
-    --- id, a parent id and a timestamp), then the given fields, in the
-    --- order given.
-    ---@param record_type string
-    ---@param following [string, any][]
-    ---@return string
-    local function record_of_type(record_type, following)
-      ---@type [string, any][]
-      local fields = {
-        { "type", record_type },
-        { "id", "00000010" },
-        { "parentId", "0000000f" },
-        { "timestamp", "2026-01-02T03:04:10.000Z" },
-      }
-      return records.object(vim.list_extend(fields, following))
-    end
-    ---@type [string, any]
-    local runtime = { "runtime", { version = "1.2.3" } }
     -- Each record with the type it is named by.
     ---@type [string, string][]
     local typed_records = {
@@ -1657,6 +1886,940 @@ test(
         { kind = "unrecognised", name = record_type },
         "a record of the type " .. vim.json.encode(record_type)
       )
+    end
+  end
+)
+
+test(
+  "a tool call with no arguments carries an empty list of them, as does one whose only argument "
+    .. "is its label, and one whose arguments are missing or not an object gets a contribution",
+  function()
+    local id = "abcde_0BcDeFgHiJkLmNoPqRsTuVwX"
+    local label = "Listing the example directory"
+    -- Each call: its description, its intent (nil for none) and its
+    -- arguments as the record writes them.
+    ---@type { description: string, intent: string?, written: [string, any][] }[]
+    local calls = {
+      { description = "the empty object as its arguments", intent = label, written = {} },
+      { description = "only its label as i", intent = label, written = { { "i", label } } },
+      { description = "no intent and only its label as i", written = { { "i", label } } },
+    }
+    for _, call in ipairs(calls) do
+      local contribution =
+        transcript_format.contribution_of(call_holding(id, call.intent, call.written))
+      _H.assert_deep_eq(
+        contribution,
+        response_part_of_a_call_with(id, label, {}),
+        "a call with " .. call.description
+      )
+      local piece = contribution.pieces[1]
+      ---@cast piece TranscriptToolCallPiece
+      _H.assert_true(
+        vim.islist(piece.arguments),
+        "the arguments of a call with " .. call.description .. ", a list"
+      )
+    end
+    ---@type [string, string][]
+    local replacements = {
+      { "no arguments field", "" },
+      { "null as its arguments", ',"arguments":null' },
+      { "an empty list as its arguments", ',"arguments":[]' },
+      { "a list as its arguments", ',"arguments":["example.lua"]' },
+      { "text as its arguments", ',"arguments":"example.lua"' },
+    }
+    -- The label of a call with no intent is looked for among its
+    -- arguments, so each replacement is asked of both.
+    ---@type { naming: string, intent: string? }[]
+    local intents = { { naming = "an intent", intent = label }, { naming = "no intent" } }
+    for _, intent in ipairs(intents) do
+      local with_no_arguments = call_holding(id, intent.intent, {})
+      for _, replacement in ipairs(replacements) do
+        local described = "a call with " .. intent.naming .. " and " .. replacement[1]
+        local record, substitutions = with_no_arguments:gsub(',"arguments":{}', replacement[2], 1)
+        assert_eq(substitutions, 1, "the arguments replaced in " .. described)
+        local is_contributed, contribution_or_raised =
+          pcall(transcript_format.contribution_of, record)
+        _H.assert_true(is_contributed, described .. ": " .. tostring(contribution_or_raised))
+      end
+    end
+  end
+)
+
+test(
+  "a message of a role neither the user's, the assistant's nor a tool result's is "
+    .. "unrecognised, named `message`, its role compared exactly, "
+    .. "and a malformed one raises nothing",
+  function()
+    -- Each record a role is written into, with what it is.
+    ---@type [string, string][]
+    local message_records = {
+      { "a prompt", records.prompt_record("Read the example file.") },
+      {
+        "an assistant record",
+        records.assistant_record({ records.text_piece("I read the example file.") }),
+      },
+      {
+        "a tool result record",
+        records.tool_result_record("abcde_8AbCdEfGhIjKlMnOpQrStUvW", "The example file's text."),
+      },
+    }
+    ---@type string[]
+    local other_roles = {
+      "developer",
+      "fileMention",
+      "custom",
+      "bashExecution",
+      "example_role",
+      "User",
+      "assistant ",
+      "toolresult",
+    }
+    for _, role in ipairs(other_roles) do
+      for _, message_record in ipairs(message_records) do
+        _H.assert_deep_eq(
+          transcript_format.contribution_of(
+            records.message_record_with_role(message_record[2], role)
+          ),
+          { kind = "unrecognised", name = "message" },
+          message_record[1] .. " whose role is " .. vim.json.encode(role)
+        )
+      end
+    end
+
+    _H.assert_deep_eq(
+      transcript_format.contribution_of(
+        records.message_record_with_role(
+          records.prompt_record_with_fields_after_its_content_written(
+            "Read the example file.",
+            '"attribution":"agent","timestamp":1767323045678,"synthetic":true'
+          ),
+          "developer"
+        )
+      ),
+      { kind = "unrecognised", name = "message" },
+      "a developer message holding text, attributed to an agent"
+    )
+
+    local prompt = records.prompt_record("Read the example file.")
+    -- Each malformed message record with what is wrong with it.
+    ---@type [string, string][]
+    local malformed_records = {
+      { "no message", record_of_type("message", { runtime }) },
+      {
+        "a message that is null",
+        record_of_type("message", { runtime, { "message", vim.NIL } }),
+      },
+      {
+        "a message that is text",
+        record_of_type("message", { runtime, { "message", "user" } }),
+      },
+      { "a message that is a number", record_of_type("message", { runtime, { "message", 3 } }) },
+      {
+        "a message that is a list",
+        record_of_type("message", { runtime, { "message", { "user" } } }),
+      },
+      { "no role", records.message_record_with_role(prompt, nil) },
+    }
+    ---@type [string, any][]
+    local roles_not_text = {
+      { "null", vim.NIL },
+      { "a number", 3 },
+      { "true", true },
+      { "a list", { "user" } },
+      { "an object", { role = "user" } },
+    }
+    for _, role in ipairs(roles_not_text) do
+      malformed_records[#malformed_records + 1] =
+        { "a role that is " .. role[1], records.message_record_with_role(prompt, role[2]) }
+    end
+    for _, malformed_record in ipairs(malformed_records) do
+      local is_contributed, contribution_or_raised =
+        pcall(transcript_format.contribution_of, malformed_record[2])
+      _H.assert_true(
+        is_contributed,
+        "a message record with " .. malformed_record[1] .. ": " .. tostring(contribution_or_raised)
+      )
+    end
+  end
+)
+
+test(
+  "a session header carrying a title states it exactly beside its other facts, nothing of "
+    .. "who set it, and one with no title, a blank one or one not text states none",
+  function()
+    local field = records.session_header_fields(3)
+    local title = ' The "example" title:\tcaf\195\169 \226\128\148 done '
+    ---@param description string what follows "a session header " in the check's name
+    ---@param title_fields [string, any][] the fields after its working directory
+    ---@return TranscriptSessionFacts
+    local function facts_of_a_header_with(description, title_fields)
+      ---@type [string, any][]
+      local fields = { field.type, field.version, field.id, field.timestamp, field.cwd }
+      vim.list_extend(fields, title_fields)
+      return facts_of_session_header(records.object(fields), "a session header " .. description)
+    end
+    local facts =
+      facts_of_a_header_with("carrying a title", { { "title", title }, { "titleSource", "auto" } })
+    _H.assert_deep_eq(facts, {
+      kind = "session_facts",
+      title = title,
+      start_time = 1767323045678,
+      working_directory = field.cwd[2],
+    }, "the facts of a session header carrying a title")
+
+    ---@type [string, [string, any][]][]
+    local sources = {
+      { "set by the user", { { "title", title }, { "titleSource", "user" } } },
+      { "set by no one named", { { "title", title } } },
+    }
+    for _, source in ipairs(sources) do
+      _H.assert_deep_eq(
+        facts_of_a_header_with("whose title is " .. source[1], source[2]),
+        facts,
+        "the facts of a session header whose title is " .. source[1] .. ", who set it not carried"
+      )
+    end
+
+    local parent = records.parent_session_file()
+    _H.assert_deep_eq(
+      facts_of_session_header(
+        records.object({
+          field.type,
+          field.version,
+          field.id,
+          { "title", title },
+          { "titleSource", "auto" },
+          field.timestamp,
+          field.cwd,
+          { "parentSession", parent },
+        }),
+        "a session header with its title before its time"
+      ),
+      vim.tbl_extend("error", facts, { started_by = parent }),
+      "the facts of a session header with its title before its time, naming a parent"
+    )
+
+    ---@type [string, [string, any][]][]
+    local headers_with_no_title = {
+      { "with no title", {} },
+    }
+    for _, value in ipairs({ "", " ", " \t\n\r ", vim.NIL, 3, true, { title }, { text = title } }) do
+      headers_with_no_title[#headers_with_no_title + 1] = {
+        "whose title is " .. vim.json.encode(value),
+        { { "title", value } },
+      }
+    end
+    for _, header in ipairs(headers_with_no_title) do
+      local facts_with_no_title = facts_of_a_header_with(header[1], header[2])
+      _H.assert_nil(facts_with_no_title.title, "the title of a session header " .. header[1])
+      assert_eq(
+        facts_with_no_title.working_directory,
+        field.cwd[2],
+        "the working directory of a session header " .. header[1]
+      )
+    end
+
+    for _, kept in ipairs({ "\194\160", "\v" }) do
+      local description = "whose title is " .. vim.json.encode(kept)
+      assert_eq(
+        facts_of_a_header_with(description, { { "title", kept } }).title,
+        kept,
+        "the title of a session header " .. description
+      )
+    end
+  end
+)
+
+test(
+  "an assistant record holding thoughts, text and tool calls is a part of a response holding "
+    .. "them in the record's order, each call its own, two equal pieces both kept",
+  function()
+    local first_thought = "First, find where the example file is read."
+    local second_thought = "It is read in one place only; say where."
+    local first_text = "Reading the example file and listing its directory.\n"
+    local last_text = "The example file is read once, in example.lua, line 3."
+    -- Each piece the records below hold, by name: the piece as a record
+    -- writes it, then the piece of a response it is. The three calls differ
+    -- in id (both shapes of a real one's), tool, label and every argument,
+    -- text and other values alike, so that a call given another's is told
+    -- apart; the third has no intent and takes its label from its `i`.
+    ---@type table<string, [string, TranscriptTextPiece|TranscriptThoughtPiece|TranscriptToolCallPiece]>
+    local pieces = {
+      first_thought = {
+        records.thinking_piece(first_thought, { { "duration", 900 } }),
+        { kind = "thought", text = first_thought },
+      },
+      second_thought = {
+        records.thinking_piece(second_thought, { { "duration", 400 } }),
+        { kind = "thought", text = second_thought },
+      },
+      first_text = { records.text_piece(first_text), { kind = "text", text = first_text } },
+      last_text = { records.text_piece(last_text), { kind = "text", text = last_text } },
+      reading_call = {
+        records.tool_call_piece(
+          "abcde_5AbCdEfGhIjKlMnOpQrStUvW",
+          "read",
+          { { "path", "example.lua" }, { "limit", 20 } },
+          "Reading the example file"
+        ),
+        {
+          kind = "tool_call",
+          id = "abcde_5AbCdEfGhIjKlMnOpQrStUvW",
+          tool = "read",
+          label = "Reading the example file",
+          arguments = { { name = "limit", json = "20" }, { name = "path", text = "example.lua" } },
+        },
+      },
+      listing_call = {
+        records.tool_call_piece(
+          "abcd_2AbCdEfGhIjKlMnOpQrStUv",
+          "bash",
+          { { "command", "ls -la\n" }, { "timeout", 30 } },
+          "Listing the example directory"
+        ),
+        {
+          kind = "tool_call",
+          id = "abcd_2AbCdEfGhIjKlMnOpQrStUv",
+          tool = "bash",
+          label = "Listing the example directory",
+          arguments = { { name = "command", text = "ls -la\n" }, { name = "timeout", json = "30" } },
+        },
+      },
+      searching_call = {
+        records.tool_call_piece("abcde_6AbCdEfGhIjKlMnOpQrStUvW", "grep", {
+          { "pattern", "local example" },
+          { "i", "Searching for the example" },
+          { "ignoreCase", false },
+        }),
+        {
+          kind = "tool_call",
+          id = "abcde_6AbCdEfGhIjKlMnOpQrStUvW",
+          tool = "grep",
+          label = "Searching for the example",
+          arguments = {
+            { name = "ignoreCase", json = "false" },
+            { name = "pattern", text = "local example" },
+          },
+        },
+      },
+    }
+    -- Each record: what it holds, then the names of its pieces in its order.
+    ---@type [string, string[]][]
+    local assistant_records = {
+      {
+        "a thought, text, two calls, a thought and text",
+        {
+          "first_thought",
+          "first_text",
+          "reading_call",
+          "listing_call",
+          "second_thought",
+          "last_text",
+        },
+      },
+      { "three calls in a row", { "reading_call", "listing_call", "searching_call" } },
+      { "a thought then a call", { "first_thought", "reading_call" } },
+      { "a thought, text, then a call", { "first_thought", "first_text", "reading_call" } },
+      { "text then a call", { "first_text", "listing_call" } },
+      {
+        "a thought, a call, a thought, then text",
+        { "first_thought", "searching_call", "second_thought", "last_text" },
+      },
+      {
+        "two thoughts then two calls",
+        { "first_thought", "second_thought", "listing_call", "reading_call" },
+      },
+      { "the same text twice, side by side", { "first_text", "first_text" } },
+      { "the same thought twice, side by side", { "second_thought", "second_thought" } },
+      { "the same call twice, side by side", { "reading_call", "reading_call" } },
+      { "text, a thought, then the same text", { "last_text", "first_thought", "last_text" } },
+      { "a call, text, then the same call", { "listing_call", "first_text", "listing_call" } },
+    }
+    for _, assistant_record in ipairs(assistant_records) do
+      ---@type string[]
+      local written = {}
+      ---@type (TranscriptTextPiece|TranscriptThoughtPiece|TranscriptToolCallPiece)[]
+      local expected = {}
+      for index, name in ipairs(assistant_record[2]) do
+        written[index] = pieces[name][1]
+        expected[index] = pieces[name][2]
+      end
+      _H.assert_deep_eq(
+        transcript_format.contribution_of(records.assistant_record(written)),
+        { kind = "response_part", pieces = expected },
+        "an assistant record holding " .. assistant_record[1]
+      )
+    end
+  end
+)
+
+test(
+  "text that is not valid JSON, a JSON value that is not an object, and an object with no "
+    .. "type or a type that is not text are each unrecognised, named, and nothing is raised "
+    .. "or printed",
+  function()
+    local prompt = records.prompt_record("Read the example file.")
+    -- Each text with what it is.
+    ---@type [string, string][]
+    local texts = {
+      { "plain words", "Read the example file." },
+      { "a prompt record cut off half-way", prompt:sub(1, math.floor(#prompt / 2)) },
+      { "empty text", "" },
+      { "blank text of spaces", "   " },
+      { "blank text of a tab", "\t" },
+      { "a list holding a prompt record", "[" .. prompt .. "]" },
+      { "text", '"message"' },
+      { "a number", "3" },
+      { "true", "true" },
+      { "null", "null" },
+      { "the empty object", "{}" },
+      { "a prompt record with no type", records.record_with_type(prompt, nil) },
+    }
+    ---@type [string, any][]
+    local types_not_text = {
+      { "null", vim.NIL },
+      { "a number", 3 },
+      { "true", true },
+      { "a list holding message", { "message" } },
+      { "an object", { type = "message" } },
+    }
+    for _, type_not_text in ipairs(types_not_text) do
+      texts[#texts + 1] = {
+        "a prompt record whose type is " .. type_not_text[1],
+        records.record_with_type(prompt, type_not_text[2]),
+      }
+    end
+    for _, text in ipairs(texts) do
+      assert_unrecognised(contribution_without_raising_or_printing(text[1], text[2]), text[1])
+    end
+  end
+)
+
+test(
+  "a title record holding a title states it exactly and nothing else, whoever set it and "
+    .. "whatever its padding, and one whose title is empty or blank states nothing",
+  function()
+    --- The title records holding `title`, set automatically, by the user and
+    --- by no one named, each with the builder's pad, an empty pad and none,
+    --- each beside what follows "a title record " in its check's name.
+    ---@param title string
+    ---@param description string what follows "a title record " for each of them
+    ---@return [string, string][]
+    local function title_records_holding(title, description)
+      ---@type [string, string][]
+      local as_set = {
+        { "set by no one named", records.title_record(title) },
+        { "set automatically", records.title_record(title, "auto") },
+        { "set by the user", records.title_record(title, "user") },
+      }
+      ---@type [string, string][]
+      local title_records = {}
+      for _, set in ipairs(as_set) do
+        local described = description .. ", " .. set[1]
+        local with_an_empty_pad, pads_emptied = set[2]:gsub('"pad":" *"', '"pad":""')
+        assert_eq(pads_emptied, 1, "the pads emptied in a title record " .. described)
+        local with_no_pad, pads_removed = set[2]:gsub(',"pad":" *"', "")
+        assert_eq(pads_removed, 1, "the pads removed from a title record " .. described)
+        vim.list_extend(title_records, {
+          { described, set[2] },
+          { described .. ", with an empty pad", with_an_empty_pad },
+          { described .. ", with no pad", with_no_pad },
+        })
+      end
+      return title_records
+    end
+
+    local title = ' The "example" title:\tcaf\195\169 \226\128\148 done '
+    for _, title_record in ipairs(title_records_holding(title, "holding a title")) do
+      _H.assert_deep_eq(
+        transcript_format.contribution_of(title_record[2]),
+        { kind = "session_facts", title = title },
+        "the facts of a title record " .. title_record[1]
+      )
+    end
+
+    local filling_title = string.rep("x", 174)
+    local filled_record = records.title_record(filling_title)
+    _H.assert_match(filled_record, '"pad":""}$', "the pad of a title record its title fills")
+    _H.assert_deep_eq(
+      transcript_format.contribution_of(filled_record),
+      { kind = "session_facts", title = filling_title },
+      "the facts of a title record its title fills"
+    )
+
+    for _, blank in ipairs({ "", " ", " \t\n\r " }) do
+      local description = "whose title is " .. vim.json.encode(blank)
+      for _, title_record in ipairs(title_records_holding(blank, description)) do
+        _H.assert_deep_eq(
+          transcript_format.contribution_of(title_record[2]),
+          { kind = "session_facts" },
+          "the facts of a title record " .. title_record[1]
+        )
+      end
+    end
+  end
+)
+
+test(
+  "an assistant record holding no pieces is a part of a response whose pieces are an empty "
+    .. "list, whether it stopped, failed or was aborted, its error message not carried",
+  function()
+    ---@type string[]
+    local stop_reasons = { "stop", "error", "aborted" }
+    -- Each error message a record carries, by what it is: a made-up one,
+    -- then none.
+    ---@type { naming: string, error_message: string? }[]
+    local error_messages = {
+      {
+        naming = "an error message",
+        error_message = "An example failure: the request was refused.",
+      },
+      { naming = "no error message" },
+    }
+    for _, stop_reason in ipairs(stop_reasons) do
+      for _, error_message in ipairs(error_messages) do
+        local described = "an assistant record holding no pieces, its stop reason "
+          .. vim.json.encode(stop_reason)
+          .. ", with "
+          .. error_message.naming
+        local contribution = transcript_format.contribution_of(
+          records.failed_assistant_record(stop_reason, error_message.error_message)
+        )
+        _H.assert_deep_eq(contribution, { kind = "response_part", pieces = {} }, described)
+        _H.assert_true(vim.islist(contribution.pieces), "the pieces of " .. described .. ", a list")
+      end
+    end
+  end
+)
+
+test(
+  "an argument that is not text is no record: nil, a number, a boolean, a table, a function or "
+    .. "vim.NIL, or no argument at all, gets an unrecognised contribution, a second argument "
+    .. "changes nothing, and nothing is raised or printed",
+  function()
+    local prompt = records.prompt_record("Read the example file.")
+    --- An argument that is not text handed to `contribution_of`, and how a
+    --- failure names it.
+    ---@class TranscriptContributionArgumentThatIsNotText
+    ---@field description string
+    ---@field value number|boolean|table|function|vim.NIL|nil
+
+    ---@type TranscriptContributionArgumentThatIsNotText[]
+    local arguments_that_are_not_text = {
+      { description = "nil" },
+      { description = "the number 3", value = 3 },
+      { description = "true", value = true },
+      { description = "false", value = false },
+      { description = "a table holding a prompt record's fields", value = vim.json.decode(prompt) },
+      {
+        description = "a function returning a prompt record",
+        value = function()
+          return prompt
+        end,
+      },
+      { description = "vim.NIL", value = vim.NIL },
+    }
+    assert_unrecognised(contribution_without_raising_or_printing("no argument"), "no argument")
+    local of_the_prompt_alone = transcript_format.contribution_of(prompt)
+    assert_eq(of_the_prompt_alone.kind, "turn_start", "a prompt record alone")
+    for _, argument in ipairs(arguments_that_are_not_text) do
+      assert_unrecognised(
+        contribution_without_raising_or_printing(
+          argument.description,
+          -- Invalid on purpose: an argument that is not text is no record.
+          ---@diagnostic disable-next-line: param-type-mismatch
+          argument.value
+        ),
+        argument.description
+      )
+      local after_the_prompt = "a prompt record, then " .. argument.description
+      _H.assert_deep_eq(
+        contribution_without_raising_or_printing(
+          after_the_prompt,
+          prompt,
+          -- Invalid on purpose: a second argument is no part of the record.
+          ---@diagnostic disable-next-line: param-type-mismatch
+          argument.value
+        ),
+        of_the_prompt_alone,
+        after_the_prompt
+      )
+    end
+  end
+)
+
+test(
+  "blank text of an assistant record adds no piece to the part of a response, the pieces "
+    .. "around it in order, and text with anything visible is kept whole",
+  function()
+    local thought = "First, find where the example file is read."
+    local first_text = "The example file is read once."
+    local last_text = "It is read in example.lua, line 3."
+    ---@type TranscriptToolCallPiece
+    local reading_call = {
+      kind = "tool_call",
+      id = "abcde_7AbCdEfGhIjKlMnOpQrStUvW",
+      tool = "read",
+      label = "Reading the example file",
+      arguments = { { name = "path", text = "example.lua" } },
+    }
+    for _, blank in ipairs(blank_texts) do
+      local blank_piece = records.text_piece(blank)
+      local described = "an assistant record whose only piece is the text "
+        .. vim.json.encode(blank)
+      local contribution =
+        transcript_format.contribution_of(records.assistant_record({ blank_piece }))
+      _H.assert_deep_eq(contribution, { kind = "response_part", pieces = {} }, described)
+      _H.assert_true(vim.islist(contribution.pieces), "the pieces of " .. described .. ", a list")
+
+      _H.assert_deep_eq(
+        transcript_format.contribution_of(records.assistant_record({
+          blank_piece,
+          records.thinking_piece(thought, { { "duration", 900 } }),
+          blank_piece,
+          records.tool_call_piece(
+            reading_call.id,
+            reading_call.tool,
+            { { "path", "example.lua" } },
+            reading_call.label
+          ),
+          blank_piece,
+          records.text_piece(first_text),
+          blank_piece,
+          records.text_piece(last_text),
+          blank_piece,
+        })),
+        {
+          kind = "response_part",
+          pieces = {
+            { kind = "thought", text = thought },
+            reading_call,
+            { kind = "text", text = first_text },
+            { kind = "text", text = last_text },
+          },
+        },
+        "an assistant record holding the text "
+          .. vim.json.encode(blank)
+          .. " before, between and after a thought, a call and two texts"
+      )
+    end
+
+    for _, kept in ipairs(texts_that_are_not_blank) do
+      _H.assert_deep_eq(
+        transcript_format.contribution_of(records.assistant_record({ records.text_piece(kept) })),
+        { kind = "response_part", pieces = { { kind = "text", text = kept } } },
+        "an assistant record whose only piece is the text " .. vim.json.encode(kept)
+      )
+    end
+  end
+)
+
+test(
+  "a change of title states its new title exactly and nothing else, whoever set it, each its "
+    .. "own whichever is asked first, and one to a blank title states nothing",
+  function()
+    local title = ' The "example" title:\tcaf\195\169 \226\128\148 done '
+    local later_title = " A later\ttitle \226\128\148 renamed "
+    _H.assert_match(
+      records.title_change_record(later_title, "auto", title),
+      '^{"type":"title_change","id":"[^"]+","parentId":"[^"]+","timestamp":"[^"]+",'
+        .. '"runtime":{"version":"[^"]+"},"title":".+","source":"auto",'
+        .. '"previousTitle":".+","trigger":"[^"]+"}$',
+      "a later change of title, its members in a real one's order"
+    )
+
+    for _, source in ipairs({ "auto", "user" }) do
+      local set_by = ", set by " .. (source == "auto" and "the harness" or "the user")
+      ---@type [string, string, string][]
+      local changes = {
+        {
+          "the first change of title" .. set_by,
+          records.title_change_record(title, source),
+          title,
+        },
+        {
+          "a later change of title" .. set_by,
+          records.title_change_record(later_title, source, title),
+          later_title,
+        },
+      }
+      for _, index in ipairs({ 2, 1, 2, 1 }) do
+        _H.assert_deep_eq(
+          transcript_format.contribution_of(changes[index][2]),
+          { kind = "session_facts", title = changes[index][3] },
+          "the facts of " .. changes[index][1]
+        )
+      end
+
+      for _, blank in ipairs({ "", " ", " \t\n\r " }) do
+        local to_blank = " to " .. vim.json.encode(blank) .. set_by
+        _H.assert_deep_eq(
+          transcript_format.contribution_of(records.title_change_record(blank, source)),
+          { kind = "session_facts" },
+          "the facts of the first change of title" .. to_blank
+        )
+        _H.assert_deep_eq(
+          transcript_format.contribution_of(records.title_change_record(blank, source, title)),
+          { kind = "session_facts" },
+          "the facts of a later change of title" .. to_blank
+        )
+      end
+    end
+  end
+)
+
+test(
+  "the kinds of contribution and of piece are closed lists of names the module owns, each "
+    .. "name once, none named after a role or a record type of the format",
+  function()
+    -- Each list: its name in the module, the list, and its names sorted.
+    ---@type [string, string[], string[]][]
+    local lists = {
+      {
+        "CONTRIBUTION_KINDS",
+        transcript_format.CONTRIBUTION_KINDS,
+        {
+          "compaction",
+          "response_part",
+          "session_facts",
+          "step_result",
+          "turn_start",
+          "unrecognised",
+        },
+      },
+      { "PIECE_KINDS", transcript_format.PIECE_KINDS, { "image", "text", "thought", "tool_call" } },
+    }
+    ---@type string[]
+    local names_of_the_format = { "message", "user", "assistant", "toolResult", "session", "title" }
+    for _, list in ipairs(lists) do
+      local list_name, kinds, expected = list[1], list[2], list[3]
+      _H.assert_true(vim.islist(kinds), list_name .. ", a list: " .. vim.inspect(kinds))
+      ---@type string[]
+      local sorted_kinds = vim.list_extend({}, kinds)
+      table.sort(sorted_kinds)
+      _H.assert_deep_eq(sorted_kinds, expected, "the names in " .. list_name .. ", sorted")
+      for _, name in ipairs(names_of_the_format) do
+        _H.assert_false(vim.list_contains(kinds, name), list_name .. " naming " .. name)
+      end
+    end
+  end
+)
+
+test(
+  "a blank thought adds no piece to the part of a response, with its signature or without, "
+    .. "the pieces around it in order, and a thought with anything visible is kept whole",
+  function()
+    local thought = "First, find where the example file is read."
+    local text = "It is read in example.lua, line 3."
+    ---@type TranscriptToolCallPiece
+    local reading_call = {
+      kind = "tool_call",
+      id = "abcde_8AbCdEfGhIjKlMnOpQrStUvW",
+      tool = "read",
+      label = "Reading the example file",
+      arguments = { { name = "path", text = "example.lua" } },
+    }
+    ---@param thinking string
+    ---@return [string, string][]
+    local function pieces_of_thinking(thinking)
+      return {
+        { "with its signature", records.thinking_piece(thinking, { { "duration", 900 } }) },
+        {
+          "with no signature",
+          records.object({ { "type", "thinking" }, { "thinking", thinking } }),
+        },
+      }
+    end
+    for _, blank in ipairs(blank_texts) do
+      for _, blank_piece in ipairs(pieces_of_thinking(blank)) do
+        local described = "an assistant record whose only piece is the thought "
+          .. vim.json.encode(blank)
+          .. ", "
+          .. blank_piece[1]
+        local contribution =
+          transcript_format.contribution_of(records.assistant_record({ blank_piece[2] }))
+        _H.assert_deep_eq(contribution, { kind = "response_part", pieces = {} }, described)
+        _H.assert_true(vim.islist(contribution.pieces), "the pieces of " .. described .. ", a list")
+
+        _H.assert_deep_eq(
+          transcript_format.contribution_of(records.assistant_record({
+            blank_piece[2],
+            records.thinking_piece(thought),
+            blank_piece[2],
+            records.tool_call_piece(
+              reading_call.id,
+              reading_call.tool,
+              { { "path", "example.lua" } },
+              reading_call.label
+            ),
+            blank_piece[2],
+            records.text_piece(text),
+            blank_piece[2],
+          })),
+          {
+            kind = "response_part",
+            pieces = {
+              { kind = "thought", text = thought },
+              reading_call,
+              { kind = "text", text = text },
+            },
+          },
+          "an assistant record holding the thought "
+            .. vim.json.encode(blank)
+            .. ", "
+            .. blank_piece[1]
+            .. ", before, between and after a thought, a call and text"
+        )
+      end
+    end
+
+    for _, kept in ipairs(texts_that_are_not_blank) do
+      for _, kept_piece in ipairs(pieces_of_thinking(kept)) do
+        _H.assert_deep_eq(
+          transcript_format.contribution_of(records.assistant_record({ kept_piece[2] })),
+          { kind = "response_part", pieces = { { kind = "thought", text = kept } } },
+          "an assistant record whose only piece is the thought "
+            .. vim.json.encode(kept)
+            .. ", "
+            .. kept_piece[1]
+        )
+      end
+    end
+  end
+)
+
+test(
+  "a record's text with its line ending still attached gets the contribution of the same "
+    .. "text without it, and a text that is nothing but a line ending is a blank record",
+  function()
+    local call_id = "abcde_0AbCdEfGhIjKlMnOpQrStUvW"
+    local prompt_text = "Read the example file,\n\tthen summarise it.\n"
+    local response_text = "The example file, in short:\n"
+    local result_text = 'example.lua:3:  local example = 2\n\t"quoted"\n'
+    -- Each record's bare text, what it is, and the contribution of that text,
+    -- its last piece ending in one line feed inside the record.
+    ---@type [string, string, TranscriptContribution][]
+    local bare_records = {
+      {
+        "a prompt record",
+        records.prompt_record(prompt_text),
+        {
+          kind = "turn_start",
+          author = "user",
+          time = 1767323045678,
+          pieces = { { kind = "text", text = prompt_text } },
+        },
+      },
+      {
+        "an assistant record",
+        records.assistant_record({ records.text_piece(response_text) }),
+        { kind = "response_part", pieces = { { kind = "text", text = response_text } } },
+      },
+      {
+        "a tool result record",
+        records.tool_result_record(call_id, result_text),
+        {
+          kind = "step_result",
+          step_id = call_id,
+          has_failed = false,
+          pieces = { { kind = "text", text = result_text } },
+        },
+      },
+    }
+    ---@type [string, string][]
+    local endings = {
+      { "a line feed", "\n" },
+      { "a carriage return and a line feed", "\r\n" },
+      { "spaces", "  " },
+    }
+    for _, bare in ipairs(bare_records) do
+      _H.assert_deep_eq(transcript_format.contribution_of(bare[2]), bare[3], bare[1])
+      for _, ending in ipairs(endings) do
+        _H.assert_deep_eq(
+          transcript_format.contribution_of(bare[2] .. ending[2]),
+          bare[3],
+          bare[1] .. " followed by " .. ending[1]
+        )
+      end
+    end
+    for _, ending in ipairs({ endings[1], endings[2] }) do
+      local blank_record = "a text that is nothing but " .. ending[1]
+      assert_unrecognised(
+        contribution_without_raising_or_printing(blank_record, ending[2]),
+        blank_record
+      )
+    end
+  end
+)
+
+test(
+  "a prompt, an assistant record and a tool result record with no content, or content that "
+    .. "is not a list of pieces, each get a contribution, and nothing is raised or printed",
+  function()
+    -- Each record, its content the empty list, with what it is.
+    ---@type [string, string][]
+    local message_records = {
+      { "a prompt", records.prompt_record_holding({}) },
+      { "an assistant record", records.assistant_record({}) },
+      {
+        "a tool result record",
+        records.tool_result_record_holding("abcde_9AbCdEfGhIjKlMnOpQrStUvW", {}),
+      },
+    }
+    -- Each content with what it is, written in place of the empty list.
+    ---@type [string, string][]
+    local contents = {
+      { "no content", "" },
+      { "content that is null", '"content":null,' },
+      { "content that is a number", '"content":3,' },
+      { "content that is an object", '"content":{"type":"text","text":"Read the example file."},' },
+      { "content that is text", '"content":"Read the example file.",' },
+      { "a list holding text", '"content":["Read the example file."],' },
+      { "a list holding a number", '"content":[3],' },
+      { "a list holding null", '"content":[null],' },
+      { "a list holding a list", '"content":[["Read the example file."]],' },
+      { "a list holding an object with no type", '"content":[{"text":"Read the example file."}],' },
+    }
+    for _, message_record in ipairs(message_records) do
+      for _, content in ipairs(contents) do
+        local described = message_record[1] .. " with " .. content[1]
+        local record, substitutions = message_record[2]:gsub('"content":%[%],', content[2], 1)
+        assert_eq(substitutions, 1, "the content replaced in " .. described)
+        contribution_without_raising_or_printing(described, record)
+      end
+    end
+  end
+)
+
+test(
+  "a tool call and the result answering it carry the same step id, byte for byte, "
+    .. "and two ids differing only in the case of a letter or in their last character stay different",
+  function()
+    ---@type [string, string][]
+    local ids = {
+      { "of 30 characters", "abcde_0CdEfGhIjKlMnOpQrStUvWxY" },
+      { "of 30 characters differing in case", "abcde_0cdEfGhIjKlMnOpQrStUvWxY" },
+      { "of 30 characters differing in its last", "abcde_0CdEfGhIjKlMnOpQrStUvWxZ" },
+      { "of 28 characters", "abcd_3AbCdEfGhIjKlMnOpQrStUv" },
+      { "of 28 characters differing in case", "abcd_3abCdEfGhIjKlMnOpQrStUv" },
+      { "of 28 characters differing in its last", "abcd_3AbCdEfGhIjKlMnOpQrStUw" },
+      { "with a space at either end", " abcde_0CdEfGhIjKlMnOpQrStUvWxY " },
+    }
+    for _, named in ipairs(ids) do
+      local description, id = named[1], named[2]
+      local call = transcript_format.contribution_of(
+        call_holding(id, "Reading the example", { { "path", "example.lua" } })
+      )
+      local result = transcript_format.contribution_of(records.tool_result_record(id, "done\n"))
+      assert_eq(call.kind, "response_part", "the call with an id " .. description)
+      ---@cast call TranscriptResponsePart
+      local piece = call.pieces[1]
+      assert_eq(piece.kind, "tool_call", "the piece of the call with an id " .. description)
+      ---@cast piece TranscriptToolCallPiece
+      assert_eq(result.kind, "step_result", "the result with an id " .. description)
+      ---@cast result TranscriptStepResult
+      assert_eq(piece.id, id, "the id of the call's step, byte for byte, " .. description)
+      assert_eq(result.step_id, id, "the step id of the result, byte for byte, " .. description)
     end
   end
 )

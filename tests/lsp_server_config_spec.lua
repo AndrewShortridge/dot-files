@@ -86,6 +86,8 @@
 --     finding reported twice).
 --   * Test 14 fails if luacheck's binary or one flag differs from Helix's, if
 --     it stops running from the file's directory (a different .luacheckrc),
+--     if a buffer whose directory does not exist (diffview://...) does not
+--     run from the working directory instead (the job fails with E472),
 --     if E011 is kept / codes lose their letter, or if a column after
 --     multibyte or astral text is not converted from luacheck's code points
 --     (Helix's `--columns chars`) to bytes.
@@ -559,10 +561,22 @@ test("luacheck runs Helix's binary and flags, and drops E011 as Helix does", fun
 
   local lint = lint_config()
   assert_deep_eq(lint.linters_by_ft.lua, { "luacheck" }, "Lua must be linted by luacheck")
+  local virtual_buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_name(virtual_buf, "diffview:///tmp/nvim-parity/.git/:0:/x.lua")
+  vim.api.nvim_set_current_buf(virtual_buf)
+  assert_eq(
+    lint.linters.luacheck().cwd,
+    vim.fn.getcwd(),
+    "luacheck must run from the working directory when the buffer's directory does not exist"
+  )
+  vim.api.nvim_buf_delete(virtual_buf, { force = true })
+  -- The file's directory must exist for luacheck to run from it.
+  vim.fn.mkdir("/tmp/nvim-parity", "p")
   local buf = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_buf_set_name(buf, "/tmp/nvim-parity/x.lua")
   vim.api.nvim_set_current_buf(buf)
   local ours = lint.linters.luacheck()
+  vim.fn.delete("/tmp/nvim-parity", "rf")
   assert_eq(ours.cmd, theirs[1], "luacheck binary differs from Helix's")
   assert_deep_eq(
     ours.args,
