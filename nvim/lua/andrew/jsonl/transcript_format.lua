@@ -220,6 +220,17 @@ function M.recognise(first_record_text, second_record_text)
   return { kind = "unsupported_version", version = is_declared and version or "none" }
 end
 
+--- Whether text is blank: empty, or made only of spaces, tabs, line feeds
+--- and carriage returns. Only those four count: `%s` would also take a
+--- vertical tab and a form feed, and depends on the locale, and a no-break
+--- space or any other invisible character outside ASCII is text to show; a
+--- rule for those would need a Unicode table this module does not own.
+---@param text string
+---@return boolean
+local function is_blank(text)
+  return not text:find("[^ \t\n\r]")
+end
+
 --- The text piece one piece of a message's content is, nil when it is not
 --- a text piece.
 ---@param piece table<string, any>
@@ -311,12 +322,18 @@ local function result_pieces_of(content)
 end
 
 --- The thought one piece of an assistant's content is, nil when it is not a
---- piece of thinking: its text alone, never its signature or how long it
+--- piece of thinking or its text is blank: the model's thinking was kept
+--- from the harness and only its signature was stored, and an empty step
+--- would show for it. Its text alone, never its signature or how long it
 --- took, and a piece of thinking marked as narration is a thought too.
 ---@param piece table<string, any>
 ---@return TranscriptThoughtPiece?
 local function thought_of(piece)
-  if piece.type == "thinking" and type(piece.thinking) == "string" then
+  if
+    piece.type == "thinking"
+    and type(piece.thinking) == "string"
+    and not is_blank(piece.thinking)
+  then
     return { kind = "thought", text = piece.thinking }
   end
   return nil
@@ -427,17 +444,31 @@ local function tool_call_of(piece)
   }
 end
 
+--- The text piece of a response one piece of an assistant's content is,
+--- nil when it is not a text piece or its text is blank: the model said
+--- nothing between two steps, and an empty line would show for it.
+---@param piece table<string, any>
+---@return TranscriptTextPiece?
+local function response_text_of(piece)
+  local text_piece = text_piece_of(piece)
+  if text_piece and is_blank(text_piece.text) then
+    return nil
+  end
+  return text_piece
+end
+
 --- The piece of a response one piece of an assistant's content is: a
---- thought, a text piece or a tool call, nil when it is none of them.
+--- thought or a text piece whose text is not blank, or a tool call, nil
+--- when it is none of them.
 ---@param piece table<string, any>
 ---@return (TranscriptTextPiece|TranscriptThoughtPiece|TranscriptToolCallPiece)?
 local function response_piece_of(piece)
-  return thought_of(piece) or text_piece_of(piece) or tool_call_of(piece)
+  return thought_of(piece) or response_text_of(piece) or tool_call_of(piece)
 end
 
 --- The pieces of a response an assistant's content holds, in order: a
---- thought for each piece of thinking, a text piece for each text piece and
---- a tool call for each call.
+--- thought for each piece of thinking that is not blank, a text piece for
+--- each text piece that is not blank and a tool call for each call.
 ---@param content any
 ---@return (TranscriptTextPiece|TranscriptThoughtPiece|TranscriptToolCallPiece)[]
 local function response_pieces_of(content)
@@ -588,12 +619,25 @@ local function start_time_of(timestamp)
   return (minutes * 60 + second) * 1000 + numbers[7]
 end
 
+--- A session's title, exactly as the record holds it, when that is text and
+--- not blank as `is_blank` says; nil for no title, for blank text and for
+--- anything that is not text.
+---@param title any
+---@return string?
+local function title_of(title)
+  if type(title) ~= "string" or is_blank(title) then
+    return nil
+  end
+  return title
+end
+
 --- The contribution of a session header: facts about the session, stating
 --- the directory it worked in exactly when that is text, when it started,
 --- and nothing of the session's id or the format's version.
 --- It states the session that started this one exactly as the header names
 --- it when that is text, by the path of its transcript or by a session id,
 --- and nothing of what triggered a fork or of a session it continues.
+--- It states the title the header carries, and nothing of who set it.
 ---@param record table<string, any>
 ---@return TranscriptSessionFacts
 local function session_facts_of(record)
@@ -601,10 +645,22 @@ local function session_facts_of(record)
   local started_by = type(record.parentSession) == "string" and record.parentSession or nil
   return {
     kind = "session_facts",
+    title = title_of(record.title),
     start_time = start_time_of(record.timestamp),
     working_directory = working_directory,
     started_by = started_by,
   }
+end
+
+--- The contribution of a title record: facts about the session stating its
+--- title as `title_of` gives it, and nothing else: not who set it, nor when
+--- it was updated, which is not when the session started.
+--- A change of title gives the same: its new title, and nothing of the
+--- title it replaces, who set it or what triggered the change.
+---@param record table<string, any>
+---@return TranscriptSessionFacts
+local function title_facts_of(record)
+  return { kind = "session_facts", title = title_of(record.title) }
 end
 
 --- The contribution of one record, from its text alone: what it adds to the
@@ -631,6 +687,9 @@ function M.contribution_of(record_text)
   end
   if record_type == "session" then
     return session_facts_of(record)
+  end
+  if record_type == "title" or record_type == "title_change" then
+    return title_facts_of(record)
   end
   return { kind = "unrecognised", name = record_type }
 end

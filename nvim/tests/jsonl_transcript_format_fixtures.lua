@@ -476,15 +476,84 @@ function records.stored_image_piece(media_type)
 end
 
 --- The given record, whose first member is its type, with the given type
---- written in its place, as JSON encodes it; the rest of the record is
---- unchanged.
+--- written in its place, as JSON encodes it (`vim.NIL` is null), or with no
+--- type when it is nil; the rest of the record is unchanged.
 ---@param record string
----@param record_type string
+---@param record_type any
 ---@return string
 function records.record_with_type(record, record_type)
-  local after_type = record:match('^{"type":"[^"]*"(.*)$')
+  local after_type = record:match('^{"type":"[^"]*",(.*)$')
   _H.assert_true(after_type ~= nil, "a record whose first member is its type")
-  return '{"type":' .. vim.json.encode(record_type) .. after_type
+  local type_text = record_type == nil and "" or '"type":' .. vim.json.encode(record_type) .. ","
+  return "{" .. type_text .. after_type
+end
+
+--- The given message record, whose message's first member is its role, with
+--- the given role written in its place, as JSON encodes it (`vim.NIL` is
+--- null), or with no role when it is nil; the rest of the record is
+--- unchanged.
+---@param record string
+---@param role any
+---@return string
+function records.message_record_with_role(record, role)
+  local before_role, after_role = record:match('^(.-"message":{)"role":"[^"]*",(.*)$')
+  _H.assert_true(before_role ~= nil, "a message record whose message opens with its role")
+  local role_text = role == nil and "" or '"role":' .. vim.json.encode(role) .. ","
+  return before_role .. role_text .. after_role
+end
+
+--- A failed assistant record, the record of a request that failed or was
+--- aborted before the assistant produced anything, keys in a real failed
+--- one's order: a message record whose message holds its role `assistant`,
+--- its content (the empty list), the API, provider and model, the usage
+--- (nothing used), the given stop reason, its own time, the request
+--- controls, an error status, an error id, the given error message (left
+--- out when it is nil), a duration, a credential id and the time it
+--- completed, in that order; every time is in milliseconds.
+---@param stop_reason string
+---@param error_message string?
+---@return string
+function records.failed_assistant_record(stop_reason, error_message)
+  local error_message_text = error_message and ',"errorMessage":' .. vim.json.encode(error_message)
+    or ""
+  local message = string.format(
+    '{"role":"assistant","content":[],"api":"example-api","provider":"example-provider",'
+      .. '"model":"example-model","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,'
+      .. '"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},'
+      .. '"stopReason":%s,"timestamp":1767323045700,"requestControls":{"messageIndex":1,'
+      .. '"tools":{"declared":["read","edit"],"deferred":[],"active":["read","edit"]},'
+      .. '"effort":{"topLevel":"high","tail":"high"}},"errorStatus":500,"errorId":1%s,'
+      .. '"duration":2300,"credentialId":1,"completedAt":1767323048000}',
+    vim.json.encode(stop_reason),
+    error_message_text
+  )
+  return message_record("0000000d", "0000000c", "2026-01-02T03:04:08.000Z", message)
+end
+
+--- A change of title, the record the harness appends when a session's title
+--- changes: its type `title_change`, an id, a parent id, a timestamp, the
+--- runtime, the new title and who set it, then, for a later change, when
+--- `previous_title` is given, the title it replaces and what triggered the
+--- change, in that order.
+---@param title string
+---@param source "auto"|"user"
+---@param previous_title? string
+---@return string
+function records.title_change_record(title, source, previous_title)
+  ---@type [string, any][]
+  local fields = {
+    { "type", "title_change" },
+    { "id", "00000011" },
+    { "parentId", "00000010" },
+    { "timestamp", "2026-01-02T03:04:11.000Z" },
+    { "runtime", { version = "1.2.3" } },
+    { "title", title },
+    { "source", source },
+  }
+  if previous_title then
+    vim.list_extend(fields, { { "previousTitle", previous_title }, { "trigger", "replan" } })
+  end
+  return records.object(fields)
 end
 
 return records
