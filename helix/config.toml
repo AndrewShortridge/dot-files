@@ -15,6 +15,41 @@ display-inlay-hints = true
 [keys.insert]
 "C-space" = "completion"
 
+# Surround under an `s` prefix in vim mode, in place of Helix's `m` menu, which
+# vim mode lacks (`m` sets a mark there). Normal mode replays the fork's
+# vim-surround keys: sa{motion}{char} = ys, ss = yss (whole line),
+# sr{old}{new} = cs, sd{char} = ds. The visual modes wrap the selection with S
+# and return to normal; their sr/sd leave visual mode first and act on the pair
+# around the cursor, because visual c/d act on the selection at once (and
+# Helix's surround_replace/surround_delete stay in visual mode, and in
+# visual-line look for a pair around the whole line, so they do nothing). Costs:
+# substitute (`s`) becomes `cl`, visual change (`s`) becomes `c`, and the
+# replayed keys break if y, c, d or S are rebound. Each visual mode has its own
+# table because [keys.vim-normal] overrides do not reach the visual keymaps.
+[keys.vim-normal.s]
+a = "@ys"
+s = "@yss"
+r = "@cs"
+d = "@ds"
+
+[keys.vim-visual.s]
+a = "@S"
+s = "@S"
+r = "@<esc>cs"
+d = "@<esc>ds"
+
+[keys.vim-visual-line.s]
+a = "@S"
+s = "@S"
+r = "@<esc>cs"
+d = "@<esc>ds"
+
+[keys.vim-visual-block.s]
+a = "@S"
+s = "@S"
+r = "@<esc>cs"
+d = "@<esc>ds"
+
 # Yazi as the file explorer, replacing the built-in one on the same keys:
 # <space>e at the workspace root (git top level, else Helix's cwd), <space>E at
 # the current buffer's directory. yazi-pick.sh runs yazi and leaves the picked
