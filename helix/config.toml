@@ -14,3 +14,60 @@ display-inlay-hints = true
 # Open the completion menu by hand, as <C-Space> does in nvim (C-x also works).
 [keys.insert]
 "C-space" = "completion"
+
+# Yazi as the file explorer, replacing the built-in one on the same keys:
+# <space>e at the workspace root (git top level, else Helix's cwd), <space>E at
+# the current buffer's directory. yazi-pick.sh runs yazi and leaves the picked
+# paths, one per line, in the chooser file; the mouse toggle re-enables the
+# mouse reporting yazi turned off; the chooser file is opened, split into one
+# selection per line, goto_file opens every path, and the chooser buffer is
+# dropped. Bound in both keymaps: vim-normal (the Leader while [editor.vim] is
+# on; vim visual inherits it) and normal (after :vim-toggle). TOML cannot share
+# one array between tables, so keep the four in step.
+[keys.vim-normal.space]
+e = [
+  ':insert-output ~/.config/helix/yazi-pick.sh "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"',
+  ':redraw',
+  ':set mouse false',
+  ':set mouse true',
+  ':open ~/.cache/helix/yazi-chooser',
+  'select_all',
+  'split_selection_on_newline',
+  'goto_file',
+  ':buffer-close! %sh{echo "$HOME/.cache/helix/yazi-chooser"}',
+]
+E = [
+  ':insert-output ~/.config/helix/yazi-pick.sh "%{buffer_name}"',
+  ':redraw',
+  ':set mouse false',
+  ':set mouse true',
+  ':open ~/.cache/helix/yazi-chooser',
+  'select_all',
+  'split_selection_on_newline',
+  'goto_file',
+  ':buffer-close! %sh{echo "$HOME/.cache/helix/yazi-chooser"}',
+]
+
+[keys.normal.space]
+e = [
+  ':insert-output ~/.config/helix/yazi-pick.sh "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"',
+  ':redraw',
+  ':set mouse false',
+  ':set mouse true',
+  ':open ~/.cache/helix/yazi-chooser',
+  'select_all',
+  'split_selection_on_newline',
+  'goto_file',
+  ':buffer-close! %sh{echo "$HOME/.cache/helix/yazi-chooser"}',
+]
+E = [
+  ':insert-output ~/.config/helix/yazi-pick.sh "%{buffer_name}"',
+  ':redraw',
+  ':set mouse false',
+  ':set mouse true',
+  ':open ~/.cache/helix/yazi-chooser',
+  'select_all',
+  'split_selection_on_newline',
+  'goto_file',
+  ':buffer-close! %sh{echo "$HOME/.cache/helix/yazi-chooser"}',
+]
