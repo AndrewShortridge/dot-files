@@ -212,6 +212,19 @@ formatter finds the project's own config and ignore files itself
   returned, writes outside the cwd and its `cd` target, a gitignored file, and
   a directory outside git larger than the sweep limit (named once, then
   skipped).
+- Every note is one element, `<hook name="format|check" phase="pre|post"
+  tool="…" tool-call-id="…" file="…">` … `</hook>`, as omp joins the notes
+  of a whole batch of tool results into one message naming no call. `pre` is
+  a write formatted before it landed; everything else is `post`. A check
+  note names no file; each file it formatted gets a format note of its own.
+- Every formatter run that changed a file also appends a `hook_change`
+  custom entry to the session (omp never sends those to the model): the
+  hook, phase, tool, tool call id, absolute file, formatter and language, and
+  the changed lines as one span from the first changed line to the last
+  (`startLine`, `removedCount`, `addedCount`, `removed`, `added`). A change
+  over 256 KiB of lines keeps its position and counts only; a change of the
+  final newline alone has no span. A transcript viewer (the Neovim config's
+  JSONL view) reads these to show what each hook changed.
 
 ## Layer 4: enforced rules (`rules/*.md`)
 
