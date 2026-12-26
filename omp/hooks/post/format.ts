@@ -59,12 +59,10 @@
  * change a formatter made is also appended to the session as a `hook_change`
  * custom entry (never sent to the model) holding the changed lines, so a
  * transcript viewer can show exactly what the hook changed. A nested call (a
- * `write`, `edit`, ... that an `eval` cell or another call's code made, not the
- * model) has an id no message names; omp puts the id of the call whose code
- * made it on the nested call's events as `parentToolCallId`, and the entry
- * copies that value, so a viewer can put the change with that call. A direct
- * call's events carry none, and its entry has no such key. The hook keeps no
- * state to work the parent out, and the note does not name it.
+ * `write`, `edit`, ... that an `eval` cell's or another call's code made, not
+ * the model) has an id no message names, so its entry also holds the
+ * `parentToolCallId` omp puts on its events (see `HookChangeEntry`); the hook
+ * keeps no state of its own to work out which call made it.
  *
  * Install: omp/link.sh links this file into ~/.omp/agent/hooks/post/.
  * Try it: in a scratch project, `mkdir -p .omp/hooks/post && ln -s <this file>
@@ -259,11 +257,7 @@ type Formatted = Extract<Outcome, { kind: "formatted" }>;
 interface HookCall {
   tool: string;
   toolCallId: string;
-  /**
-   * The `parentToolCallId` of the call's `tool_result` event: the call whose
-   * code made this nested call. Absent for a call the model made directly.
-   * Entries copy it; notes never show it.
-   */
+  /** Copied into `HookChangeEntry.parentToolCallId`; notes never show it. */
   parentToolCallId?: string;
   phase: "pre" | "post";
 }
@@ -635,9 +629,8 @@ function changeEntry(
 }
 
 /**
- * The `post` call of a `tool_result` event, with the event's
- * `parentToolCallId` when it carries one. The installed types do not declare
- * that field, so it is read by narrowing the event.
+ * The `post` call of a `tool_result` event. The installed types do not
+ * declare `parentToolCallId`, so it is read by narrowing the event.
  */
 function resultCall(event: { toolName: string; toolCallId: string }): HookCall {
   const call: HookCall = {
