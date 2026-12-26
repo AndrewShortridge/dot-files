@@ -225,6 +225,17 @@ formatter finds the project's own config and ignore files itself
   over 256 KiB of lines keeps its position and counts only; a change of the
   final newline alone has no span. A transcript viewer (the Neovim config's
   JSONL view) reads these to show what each hook changed.
+- Its keys come in this order: `hook`, `phase`, `tool`, `toolCallId`,
+  `parentToolCallId` (when present), `file`, `formatter`, `language`,
+  `span`. `toolCallId` is always the call's own id. A nested call (a
+  `write`, `edit`, ... made by an `eval` cell's or another call's code, whose
+  id, `js-write-<uuid>` and the like, no message names) gets
+  `parentToolCallId`: exactly the `parentToolCallId` omp puts on the nested
+  call's events, the id of the call whose code made it, so a viewer can put
+  the change with that call. It names that call also when the `eval` cell
+  wrote after it moved to the background. A call the model made directly has
+  no such field on its events, and its entry has no such key. The hook keeps
+  no state to work the parent out, and the `<hook>` note does not name it.
 
 ## Layer 4: enforced rules (`rules/*.md`)
 

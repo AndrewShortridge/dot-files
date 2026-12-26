@@ -58,7 +58,13 @@
  * ran before it (`pre`: a write formatted before it landed) or after it. Every
  * change a formatter made is also appended to the session as a `hook_change`
  * custom entry (never sent to the model) holding the changed lines, so a
- * transcript viewer can show exactly what the hook changed.
+ * transcript viewer can show exactly what the hook changed. A nested call (a
+ * `write`, `edit`, ... that an `eval` cell or another call's code made, not the
+ * model) has an id no message names; omp puts the id of the call whose code
+ * made it on the nested call's events as `parentToolCallId`, and the entry
+ * copies that value, so a viewer can put the change with that call. A direct
+ * call's events carry none, and its entry has no such key. The hook keeps no
+ * state to work the parent out, and the note does not name it.
  *
  * Install: omp/link.sh links this file into ~/.omp/agent/hooks/post/.
  * Try it: in a scratch project, `mkdir -p .omp/hooks/post && ln -s <this file>
@@ -253,6 +259,12 @@ type Formatted = Extract<Outcome, { kind: "formatted" }>;
 interface HookCall {
   tool: string;
   toolCallId: string;
+  /**
+   * The `parentToolCallId` of the call's `tool_result` event: the call whose
+   * code made this nested call. Absent for a call the model made directly.
+   * Entries copy it; notes never show it.
+   */
+  parentToolCallId?: string;
   phase: "pre" | "post";
 }
 
@@ -274,7 +286,14 @@ interface HookChangeEntry {
   hook: "format";
   phase: "pre" | "post";
   tool: string;
+  /** The call's own id; for a nested call one no message names (`js-write-<uuid>`, ...). */
   toolCallId: string;
+  /**
+   * Exactly the `parentToolCallId` of the call's event: the id of the call
+   * whose code made this nested call (an `eval` call, ...). The key is absent
+   * when the event carries none, as a call the model made directly does.
+   */
+  parentToolCallId?: string;
   /** Absolute path. */
   file: string;
   formatter: string;
@@ -594,6 +613,9 @@ function changeEntry(
     phase: call.phase,
     tool: call.tool,
     toolCallId: call.toolCallId,
+    ...(call.parentToolCallId === undefined
+      ? {}
+      : { parentToolCallId: call.parentToolCallId }),
     file,
     formatter: outcome.name,
     language: outcome.language,
@@ -610,6 +632,22 @@ function changeEntry(
     ...(kept ? { removed: span.removed, added: span.added } : {}),
   };
   return entry;
+}
+
+/**
+ * The `post` call of a `tool_result` event, with the event's
+ * `parentToolCallId` when it carries one. The installed types do not declare
+ * that field, so it is read by narrowing the event.
+ */
+function resultCall(event: { toolName: string; toolCallId: string }): HookCall {
+  const call: HookCall = {
+    tool: event.toolName,
+    toolCallId: event.toolCallId,
+    phase: "post",
+  };
+  if ("parentToolCallId" in event && typeof event.parentToolCallId === "string")
+    call.parentToolCallId = event.parentToolCallId;
+  return call;
 }
 
 /** `value` escaped for a double-quoted XML attribute. */
@@ -1268,11 +1306,7 @@ export default function formatHook(pi: ExtensionAPI): void {
       callsInFlight.delete(event.toolCallId);
       ownCalls.delete(event.toolCallId);
       if (since === undefined) return;
-      const call: HookCall = {
-        tool: event.toolName,
-        toolCallId: event.toolCallId,
-        phase: "post",
-      };
+      const call = resultCall(event);
       try {
         // A failed command may still have written files: check either way.
         const additionalContext = await unnamedWriteNote(
@@ -1300,11 +1334,7 @@ export default function formatHook(pi: ExtensionAPI): void {
     const pending = pendingWrites.get(event.toolCallId);
     pendingWrites.delete(event.toolCallId);
     if (event.isError) return;
-    const call: HookCall = {
-      tool: event.toolName,
-      toolCallId: event.toolCallId,
-      phase: "post",
-    };
+    const call = resultCall(event);
     const files = touchedFiles(event, ctx.cwd);
     if (files.length === 0) return;
     const table = await languageTable(ctx.cwd);
