@@ -7,7 +7,7 @@ The shape follows kitty 0.51.1's kitty/window.py, tabs.py and boss.py
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import NotRequired, TypedDict, cast
 
 
@@ -18,6 +18,9 @@ class Window(TypedDict):
     is_active: bool
     session_name: str  # the session the window was created in; '' outside any
     user_vars: dict[str, str]
+    # its program status records, each kitty's `Record.as_dict` (kitty_workspaces_agents reads them); absent in a
+    # listing from a kitty that does not send them
+    program_status: NotRequired[list[Mapping[str, object]]]
 
 
 class Dock(TypedDict):
@@ -63,6 +66,16 @@ def windows(tree: Iterable[OSWindow]) -> Iterator[Window]:
 def dock_window_ids(tab: Tab) -> frozenset[int]:
     """The windows docked in `tab`: they sit among its windows but belong to no layout."""
     return frozenset(window_id for group in tab["groups"] if "dock" in group for window_id in group["windows"])
+
+
+def os_window_dock_ids(tab: Tab) -> frozenset[int]:
+    """The windows docked to the OS window showing `tab`: `ls` lists them with that tab, but they belong to none."""
+    return frozenset(
+        window_id
+        for group in tab["groups"]
+        if "dock" in group and group["dock"]["scope"] == "os-window"
+        for window_id in group["windows"]
+    )
 
 
 def focused_os_window(tree: Sequence[OSWindow]) -> OSWindow | None:

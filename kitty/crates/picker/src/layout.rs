@@ -589,7 +589,7 @@ mod tests {
   use super::*;
   use crate::protocol::Row;
   use crate::state::Key;
-  use crate::test_support::{command, state};
+  use crate::test_support::{command, footed, state};
 
   const LABELS: Labels<'static> = Labels {
     title: "Palette",
@@ -807,6 +807,36 @@ mod tests {
     let lines = texts(&frame(&picker, &LABELS, 40, 6));
     assert_eq!(lines[4], "│  …/home/me/scripts/fuzzy-launcher.sh │");
     assert_eq!(text_width(&lines[4]), 40);
+  }
+
+  #[test]
+  fn an_agents_footer_cuts_its_message_first_and_keeps_its_directory_whole() {
+    let row = footed(&[
+      "permission · Allow tool: Bash Command: rm -rf build",
+      "omp",
+      "window 41",
+      "/home/me/.config/kitty",
+    ]);
+    let picker = State::new(vec![row], 1);
+    let lines = texts(&frame(&picker, &LABELS, 60, 6));
+    assert_eq!(lines[4], "│  permission · A…  omp  window 41  /home/me/.config/kitty │");
+    let lines = texts(&frame(&picker, &LABELS, 30, 6));
+    assert_eq!(lines[4], "│  …  /home/me/.config/kitty │");
+    for width in [60, 30] {
+      assert_eq!(text_width(&texts(&frame(&picker, &LABELS, width, 6))[4]), width);
+    }
+  }
+
+  #[test]
+  fn control_characters_in_a_footer_never_reach_the_terminal() {
+    let picker = State::new(vec![footed(&["a\x1b[2Jb", "\x07", "c\u{9b}d"])], 1);
+    for width in [30, 8] {
+      let lines = texts(&frame(&picker, &LABELS, width, 6));
+      assert!(
+        lines[4].contains('�') && !lines[4].contains(['\x1b', '\x07', '\u{9b}']),
+        "{width}: {lines:?}"
+      );
+    }
   }
 
   #[test]

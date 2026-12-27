@@ -33,6 +33,7 @@ from pickers.commands import (
     render_keys,
 )
 from pickers.launcher import SOURCES
+from pickers.next_waiting_agent import NEXT_WAITING_AGENT
 from pickers.protocol import Field, Row
 from which_key_live import LIVE_CONFIG
 
@@ -299,11 +300,19 @@ class ChordSpecTest(unittest.TestCase):
             [
                 ("go to window", "Sessions", ("␣ f",), f"{PICKER_KITTEN} windows"),
                 ("go to tab", "Sessions", ("␣ F",), f"{PICKER_KITTEN} tabs"),
+                ("go to agent", "Sessions", ("␣ A",), f"{PICKER_KITTEN} agents"),
                 ("go to workspace", "Workspaces", ("␣ g o",), f"{PICKER_KITTEN} workspaces"),
             ],
         )
-        for name in ("windows", "tabs", "workspaces"):
+        for name in ("windows", "tabs", "agents", "workspaces"):
             self.assertIn(name, SOURCES)
+
+    def test_next_waiting_agent_is_one_command_run_by_its_leader_chord(self) -> None:
+        commands = build(kitty_keys(()), load_chord_spec(CHORD_SPEC))
+        self.assertEqual(
+            [(c.title, c.category, c.keys, c.action) for c in commands if c.title == "next waiting agent"],
+            [("next waiting agent", "Sessions", ("␣ a",), f"{PICKER_KITTEN} {NEXT_WAITING_AGENT}")],
+        )
 
     def test_malformed_entries_are_read_as_the_which_key_chord_trie_reads_them(self) -> None:
         spec: list[object] = [

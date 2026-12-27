@@ -409,7 +409,7 @@ At a glance, ZenTerm mechanism → kitty equivalent this repo uses:
   - `external-io`: host-fed termio, the basis of principle 7.
   - `grid-access`: marks, row reads, selection set, search-mark under the renderer lock.
   - `program-status`: answers the OSC 7501 query and raises an action, because "Claude Code sends 7501 only to
-    a terminal that answers its query".
+    a terminal that answers its query". kitty 0.51.1 answers that query natively (features §16).
   - `surface-message-id`: a generation check against pointer reuse.
   - `surface-birth-overrides`: keeps command/env when the config is rebuilt for a colour scheme at birth.
   - `resize-scroll-report`: flags the first scrollbar report after a grid resize.

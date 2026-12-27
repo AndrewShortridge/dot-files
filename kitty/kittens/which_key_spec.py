@@ -7,12 +7,13 @@
 #   prefix -> {"key", "group", "children": [ ...entries... ], "section"}
 #
 # "section" is a DISPLAY-ONLY label: the popup groups rows under a header per
-# section (chord_trie.sections -> which_key_layout.layout_sections). It never
+# section (chord_trie.sections -> the Which-key popup's level). It never
 # changes a keystroke -- every chord here is still ctrl+space><key>. Rows with
 # the same label are shown together under one header, in declared order.
 #
 # Declared order here IS the popup display order. The chord-trie preserves this
-# order verbatim (groups-last sorting is the layout module's job, issue 06).
+# order verbatim (groups-last sorting is the popup's layout's job,
+# crates/which_key).
 #
 # ISSUE 08 — FULL CUTOVER. This is the complete migration of every
 # ctrl+space>... chord that used to live natively in kitty.conf. Every
@@ -25,13 +26,12 @@
 # claim an unbound top-level key for chords that never existed flat: `g`
 # (Workspaces, workspaces-drawer issue 02) is the only one today, and every
 # Workspace and Sidebar chord lives in it. The flat multi-column popup is fine
-# — the layout module (issue 06) packs many flat entries into columns.
+# — the popup's layout packs many flat entries into columns.
 #
 # Order mirrors kitty.conf's old leader section so the popup reads like the
 # KEYBINDS table did. Action strings are stored as a kitty.conf `map` takes
-# them: the chosen leaf goes to the float host as a run request
-# (kitty_float.protocol.run_request), whose runner runs it in kitty's process
-# with `Boss.combine` against the Target window. The scrollback chord ('slash')
+# them: the launcher (scripts/leader_chord) runs the chosen leaf in kitty's
+# process with `Boss.combine` against the Target window. The scrollback chord ('slash')
 # stores the EXPANDED kitten invocation, NOT the `kitty_scrollback_nvim`
 # action_alias: a leftover from dispatching through `kitty @ action`, which
 # did not expand aliases. combine does, so either form runs.
@@ -55,16 +55,21 @@ _COPY_MODE = (
     f"{_HOME}/.config/kitty/scripts/copy-mode.sh"
 )
 
-# The Command palette, the Workspace picker, the Window picker, the Tab picker
-# and the Session picker with its load mode (scripts/picker_kitten.py); the
-# palette's and the Window picker's are the same kittens as kitty.conf's
-# ctrl+shift+; and ctrl+shift+i, so the palette lists each pair as one
-# Command. The Tab picker and the Session picker have no direct key.
+# The Command palette, the Workspace picker, the Window picker, the Tab picker,
+# the Agent picker and the Session picker with its load mode
+# (scripts/picker_kitten.py); the palette's and the Window picker's are the
+# same kittens as kitty.conf's ctrl+shift+; and ctrl+shift+i, so the palette
+# lists each pair as one Command. The Tab picker, the Agent picker and the
+# Session picker have no direct key. Next waiting agent is the same kitten,
+# opening the Agent picker only when no other Agent waits
+# (pickers/next_waiting_agent.py), with no direct key either.
 _PICKER_KITTEN = f"kitten {_HOME}/.config/kitty/scripts/picker_kitten.py"
 _COMMAND_PALETTE = _PICKER_KITTEN + " commands"
 _WORKSPACE_PICKER = _PICKER_KITTEN + " workspaces"
 _WINDOW_PICKER = _PICKER_KITTEN + " windows"
 _TAB_PICKER = _PICKER_KITTEN + " tabs"
+_AGENT_PICKER = _PICKER_KITTEN + " agents"
+_NEXT_WAITING_AGENT = _PICKER_KITTEN + " next-waiting-agent"
 _SESSION_PICKER = _PICKER_KITTEN + " sessions"
 _SESSION_LOADER = _PICKER_KITTEN + " load-session"
 
@@ -153,7 +158,8 @@ SPEC = [
     {"key": "8", "action": "goto_tab 8", "desc": "tab 8", "section": GOTO_TAB},
     {"key": "9", "action": "goto_tab 9", "desc": "tab 9", "section": GOTO_TAB},
     {"key": "0", "action": "goto_tab -1", "desc": "last tab", "section": GOTO_TAB},
-    # -- Sessions / pickers (the Session picker, its load mode, the Window and Tab pickers, helper-script overlays)
+    # -- Sessions / pickers (the Session picker, its load mode, the Window, Tab and Agent pickers, Next waiting agent,
+    #    helper-script overlays)
     {
         "key": "s",
         "action": _SESSION_PICKER,
@@ -176,6 +182,18 @@ SPEC = [
         "key": "shift+f",
         "action": _TAB_PICKER,
         "desc": "go to tab",
+        "section": _SESSIONS,
+    },
+    {
+        "key": "a",
+        "action": _NEXT_WAITING_AGENT,
+        "desc": "next waiting agent",
+        "section": _SESSIONS,
+    },
+    {
+        "key": "shift+a",
+        "action": _AGENT_PICKER,
+        "desc": "go to agent",
         "section": _SESSIONS,
     },
     {

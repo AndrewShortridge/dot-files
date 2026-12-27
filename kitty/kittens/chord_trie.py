@@ -1,11 +1,12 @@
 # kittens/chord_trie.py
-# Pure chord-trie module — the deep, testable core of the which-key kitten.
+# Pure chord-trie module — the Chord spec's reader, for the Leader chord's
+# launcher and the Command palette.
 # Modeled on Helix's KeyTrieNode: each node carries its children (key -> node),
 # a parallel declared-order list, and an optional group label / action.
 #
 # PURE: no kitty imports, no terminal, no I/O. Stdlib only, so it imports under
-# plain python3 and the unit tests run with zero third-party deps. (No wcwidth
-# here — width measurement is the layout module, issue 06.)
+# plain python3 and the unit tests run with zero third-party deps. (No width
+# measurement here — that is the Which-key popup's layout, crates/which_key.)
 #
 # Public interface (the three behaviors issue 02 mandates, plus sections):
 #   build(spec)      -> root Node      (malformed entries skipped, not raised)
@@ -17,26 +18,35 @@
 class Node:
     """A trie node. Internal struct — tests assert via entries()/navigate(),
     never by poking these fields directly (per PRD testing decisions)."""
+
     __slots__ = (
-        "children", "order", "group", "action", "desc", "section", "warnings",
+        "children",
+        "order",
+        "group",
+        "action",
+        "desc",
+        "section",
+        "warnings",
     )
 
     def __init__(self, group=None, action=None, desc=None, section=None):
-        self.children = {}      # dict[str, Node]: key -> child node
-        self.order = []         # list[str]: declared key order at this level
-        self.group = group      # str | None: group label if this is a prefix
-        self.action = action    # str | None: kitty action if this is a leaf
-        self.desc = desc        # str | None: human description / row label
+        self.children = {}  # dict[str, Node]: key -> child node
+        self.order = []  # list[str]: declared key order at this level
+        self.group = group  # str | None: group label if this is a prefix
+        self.action = action  # str | None: kitty action if this is a leaf
+        self.desc = desc  # str | None: human description / row label
         self.section = section  # str | None: popup section header (display only)
-        self.warnings = []      # list[str]: malformed entries skipped at build
+        self.warnings = []  # list[str]: malformed entries skipped at build
 
 
 # --- navigation result types ----------------------------------------------
 # navigate() returns a small tagged result (NOT a raw node) so the descent
 # driver (issues 03/04) can branch cleanly.
 
+
 class Prefix:
     """navigate() result: the key led to a sub-prefix with children."""
+
     __slots__ = ("node",)
 
     def __init__(self, node):
@@ -45,6 +55,7 @@ class Prefix:
 
 class Leaf:
     """navigate() result: the key led to an action leaf."""
+
     __slots__ = ("action",)
 
     def __init__(self, action):
@@ -53,6 +64,7 @@ class Leaf:
 
 class _NoMatch:
     """Singleton sentinel: the key is unbound at this node."""
+
     __slots__ = ()
 
     def __repr__(self):
@@ -63,6 +75,7 @@ NO_MATCH = _NoMatch()
 
 
 # --- build -----------------------------------------------------------------
+
 
 def build(spec):
     """Build the trie from a spec list. Returns the root Node.
@@ -83,20 +96,14 @@ def _populate(node, spec, warnings, path):
     """Fill `node` from `spec` (a list of entries). Append skip reasons to
     `warnings`. `path` is a human-readable breadcrumb for warning messages."""
     if not isinstance(spec, (list, tuple)):
-        warnings.append(
-            "spec at %r is not a list (got %s); skipped"
-            % (path or "<root>", type(spec).__name__)
-        )
+        warnings.append("spec at %r is not a list (got %s); skipped" % (path or "<root>", type(spec).__name__))
         return
 
     for index, entry in enumerate(spec):
         here = "%s[%d]" % (path, index)
 
         if not isinstance(entry, dict):
-            warnings.append(
-                "entry %s is not a dict (got %s); skipped"
-                % (here, type(entry).__name__)
-            )
+            warnings.append("entry %s is not a dict (got %s); skipped" % (here, type(entry).__name__))
             continue
 
         key = entry.get("key")
@@ -124,29 +131,23 @@ def _populate(node, spec, warnings, path):
             )
             _populate(child, entry.get("children"), warnings, keypath)
             if not child.order:
-                warnings.append(
-                    "prefix entry %r has no usable children; skipped" % keypath
-                )
+                warnings.append("prefix entry %r has no usable children; skipped" % keypath)
                 continue
             _attach(node, key, child)
         elif has_action:
             # Leaf node.
             action = entry.get("action")
             if not isinstance(action, str) or not action:
-                warnings.append(
-                    "leaf entry %r has missing/invalid 'action'; skipped"
-                    % keypath
-                )
+                warnings.append("leaf entry %r has missing/invalid 'action'; skipped" % keypath)
                 continue
             child = Node(
-                action=action, desc=entry.get("desc", key), section=section,
+                action=action,
+                desc=entry.get("desc", key),
+                section=section,
             )
             _attach(node, key, child)
         else:
-            warnings.append(
-                "entry %r is neither a leaf (no 'action') nor a prefix "
-                "(no 'children'); skipped" % keypath
-            )
+            warnings.append("entry %r is neither a leaf (no 'action') nor a prefix (no 'children'); skipped" % keypath)
             continue
 
 
@@ -159,6 +160,7 @@ def _attach(node, key, child):
 
 
 # --- navigate --------------------------------------------------------------
+
 
 def navigate(node, key):
     """One O(1) descent step from `node` on `key`.
@@ -178,11 +180,12 @@ def navigate(node, key):
 
 # --- entries ---------------------------------------------------------------
 
+
 def entries(node):
-    """Rows for the layout module, in declared order:
+    """A node's rows, in declared order:
         [(key, desc, is_group), ...]
     is_group is True for sub-prefixes; for a group row the desc is its group
-    label. Pure declared order — groups-last sorting is issue 06's job."""
+    label. Pure declared order — groups-last sorting is the popup's layout's."""
     rows = []
     for key in node.order:
         child = node.children[key]

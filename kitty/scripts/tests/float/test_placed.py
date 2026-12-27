@@ -26,8 +26,10 @@ from kitty_float.host import (
     Kind,
     KittyInternalsMissing,
     KittyWindow,
+    LeaderChordTarget,
     Placement,
     claim,
+    leader_chord_target,
     open_placed,
     pressed_again,
 )
@@ -47,8 +49,8 @@ class Launcher:
         self.areas: list[BoxSize] = []
         self.user_vars: list[tuple[KittyWindow, str, str | None]] = []
         self.failing = False
-        self.reopened: list[tuple[int, str]] = []
-        """The windows it was opened again over, in another float's place, each with that float's kind."""
+        self.reopened: list[int] = []
+        """The windows it was opened again over, in another float's place."""
         self.reopen_failure: Exception | None = None
 
     def placement(self) -> Placement:
@@ -56,15 +58,15 @@ class Launcher:
 
     def open(self, kitty: Kitty, over: int, kind: str = "placed") -> KittyWindow | None:
         """claim then open_placed over window `over`, as a launcher opens its float; None when nothing may open."""
-        claimed = claim(kitty.boss, over, Kind(kind, self._reopen), ERROR_TITLE)
+        claimed = claim(kitty.boss, over, Kind(kind, self._reopen, gives_way_to_leader_chord=True), ERROR_TITLE)
         if claimed is None:
             return None
         return open_placed(kitty.boss, claimed, ARGV, self.placement(), kitty.internals)
 
-    def _reopen(self, window_id: int, replaced: str) -> None:
+    def _reopen(self, window_id: int) -> None:
         if self.reopen_failure is not None:
             raise self.reopen_failure
-        self.reopened.append((window_id, replaced))
+        self.reopened.append(window_id)
 
     def _size(self, area: BoxSize) -> BoxSize:
         self.areas.append(area)
@@ -155,7 +157,7 @@ class KindTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.kitty = Kitty()
-        self.which_key = self.kitty.open_overlay()
+        self.floated = self.kitty.open_overlay()
         self.launcher = Launcher()
 
     def open_in_the_float(self, kind: str = "placed") -> KittyWindow | None:
@@ -163,17 +165,17 @@ class KindTest(unittest.TestCase):
         return self.launcher.open(self.kitty, OVERLAY_ID, kind)
 
     def close_the_float(self) -> None:
-        self.kitty.close(self.which_key)
+        self.kitty.close(self.floated)
         self.kitty.tick()
 
     def test_another_kind_closes_the_float_then_opens_over_its_window_once_kitty_removed_it(self) -> None:
         self.assertIsNone(self.open_in_the_float())
-        self.assertEqual(self.kitty.boss.closing, [self.which_key])
+        self.assertEqual(self.kitty.boss.closing, [self.floated])
         self.assertEqual(len(self.kitty.launched), 1)
-        self.kitty.close(self.which_key)
+        self.kitty.close(self.floated)
         self.assertEqual(self.launcher.reopened, [], "not while kitty closes it")
         self.kitty.tick()
-        self.assertEqual(self.launcher.reopened, [(PANE_ID, "stub --flag")], "told the kind it replaced")
+        self.assertEqual(self.launcher.reopened, [PANE_ID], "opened over the pane once kitty removed the other")
         self.assertEqual(self.kitty.boss.errors, [])
 
     def test_the_same_kind_only_closes_the_float(self) -> None:
@@ -187,13 +189,13 @@ class KindTest(unittest.TestCase):
 
     def test_asked_again_before_kitty_closed_it_the_last_one_asked_for_wins(self) -> None:
         self.open_in_the_float()
-        self.kitty.open(over=OVERLAY_ID)  # which-key's own key: it only closes
+        self.kitty.open(over=OVERLAY_ID)  # its own key: it only closes
         self.close_the_float()
         self.assertEqual((self.launcher.reopened, len(self.kitty.launched)), ([], 1))
 
     def test_a_window_closed_before_the_float_could_open_over_it_shows_why(self) -> None:
         self.open_in_the_float()
-        self.kitty.close(self.which_key)
+        self.kitty.close(self.floated)
         del self.kitty.boss.window_id_map[PANE_ID]
         self.kitty.tick()
         self.assertEqual(self.launcher.reopened, [])
@@ -218,8 +220,8 @@ class KindTest(unittest.TestCase):
 
 
 class PressedAgainTest(unittest.TestCase):
-    """While an action picked in a float that took another's place runs: a float of the replaced kind opens nothing
-    over the Target window (its key pressed again), any other opens, and afterwards the window is as it was."""
+    """While a Leader chord's leaf runs after a float of the kind named gave way to the chord: a float of that kind
+    opens nothing over the Target window, any other opens, and afterwards the window is as it was."""
 
     def setUp(self) -> None:
         self.kitty = Kitty()
@@ -232,7 +234,7 @@ class PressedAgainTest(unittest.TestCase):
         self.assertNotIn(GAVE_WAY_MARK, vars(self.kitty.pane))
 
     def test_another_kind_opens(self) -> None:
-        with pressed_again(self.kitty.pane, "which-key"):
+        with pressed_again(self.kitty.pane, "another"):
             self.assertIsNotNone(self.launcher.open(self.kitty, PANE_ID))
 
     def test_afterwards_the_kind_opens_again(self) -> None:
@@ -253,24 +255,31 @@ class ModuleCopyTest(unittest.TestCase):
     def test_a_float_of_another_copy_of_the_host_gives_way(self) -> None:
         kitty = Kitty()
         launcher = Launcher()
-        copy = _host_copy(self)
-        claim_copy: object = vars(copy)["claim"]
-        open_float_copy: object = vars(copy)["open_float"]
-        kind_copy: object = vars(copy)["Kind"]
-        assert isinstance(claim_copy, FunctionType) and isinstance(open_float_copy, FunctionType)
-        assert isinstance(kind_copy, type)
-        claimed = claim_copy(kitty.boss, PANE_ID, kind_copy("which-key", _never_reopened), ERROR_TITLE)
-        open_float_copy(kitty.boss, claimed, ["which-key"], kitty.internals, ERROR_TITLE)
-        which_key = kitty.boss.window_id_map[OVERLAY_ID]
+        floated = _open_with_host_copy(self, kitty, "another", ["another"])
         self.assertIsNone(launcher.open(kitty, OVERLAY_ID), "one float per tab")
-        self.assertEqual(kitty.boss.closing, [which_key])
-        kitty.close(which_key)
+        self.assertEqual(kitty.boss.closing, [floated])
+        kitty.close(floated)
         kitty.tick()
-        self.assertEqual(launcher.reopened, [(PANE_ID, "which-key")])
+        self.assertEqual(launcher.reopened, [PANE_ID])
 
 
-def _never_reopened(_window_id: int, _replaced: str) -> None:
+def _never_reopened(_window_id: int) -> None:
     raise AssertionError("the float that gives way is not opened again")
+
+
+def _open_with_host_copy(case: unittest.TestCase, kitty: Kitty, kind: str, argv: list[str]) -> FakeWindow:
+    """A float of kind `kind` running `argv` over the pane, claimed and opened by a second copy of the host."""
+    copy = _host_copy(case)
+    claim_copy: object = vars(copy)["claim"]
+    open_float_copy: object = vars(copy)["open_float"]
+    kind_copy: object = vars(copy)["Kind"]
+    assert isinstance(claim_copy, FunctionType) and isinstance(open_float_copy, FunctionType)
+    assert isinstance(kind_copy, type)
+    claimed = claim_copy(
+        kitty.boss, PANE_ID, kind_copy(kind, _never_reopened, gives_way_to_leader_chord=True), ERROR_TITLE
+    )
+    open_float_copy(kitty.boss, claimed, argv, kitty.internals, ERROR_TITLE)
+    return kitty.boss.window_id_map[OVERLAY_ID]
 
 
 def _host_copy(case: unittest.TestCase) -> ModuleType:
@@ -282,6 +291,118 @@ def _host_copy(case: unittest.TestCase) -> ModuleType:
     case.enterContext(mock.patch.dict(sys.modules, {spec.name: module}))
     spec.loader.exec_module(module)
     return module
+
+
+RELIED_ON_BY = "the test's Leader chord"
+
+
+class LeaderChordTest(unittest.TestCase):
+    """The launcher's key pressed in a tab that floats a float: whether the float gives way is its kind's to say. One
+    that does closes with nothing in its place and hands the chord its Target window and kind; one that does not stays
+    open and the chord targets the window pressed in."""
+
+    def setUp(self) -> None:
+        self.kitty = Kitty()
+
+    def target(self, window_id: int) -> LeaderChordTarget:
+        return leader_chord_target(self.kitty.boss, window_id, RELIED_ON_BY)
+
+    def test_a_kind_that_gives_way_closes_and_hands_the_chord_its_target_window_and_kind(self) -> None:
+        overlay = self.kitty.open_overlay()
+
+        self.assertEqual(self.target(OVERLAY_ID), LeaderChordTarget(PANE_ID, "stub --flag"))
+
+        self.assertEqual(self.kitty.boss.closing, [overlay])
+        self.kitty.close(overlay)
+        self.kitty.tick()
+        self.assertEqual(len(self.kitty.launched), 1, "nothing opens in its place")
+        self.assertNotIn(FLOAT_MARK, vars(self.kitty.tab))
+        self.assertEqual(self.kitty.boss.errors, [])
+
+    def test_a_kind_that_does_not_give_way_stays_open_and_the_chord_targets_the_window_pressed_in(self) -> None:
+        self.kitty.open(gives_way_to_leader_chord=False)
+
+        self.assertEqual(self.target(OVERLAY_ID), LeaderChordTarget(OVERLAY_ID, None))
+
+        self.assertEqual(self.kitty.boss.closing, [])
+        self.assertIn(FLOAT_MARK, vars(self.kitty.tab))
+
+    def test_with_no_float_the_chord_targets_the_window_pressed_in(self) -> None:
+        for window_id in (PANE_ID, 0):  # 0: no window had focus
+            with self.subTest(window_id=window_id):
+                self.assertEqual(self.target(window_id), LeaderChordTarget(window_id, None))
+        self.assertEqual(self.kitty.boss.closing, [])
+
+    def test_pressed_again_before_kitty_closed_it_the_same_target_window_and_kind(self) -> None:
+        self.kitty.open()
+        first = self.target(OVERLAY_ID)
+
+        self.assertEqual(self.target(OVERLAY_ID), first)
+
+    def test_a_float_asked_for_before_kitty_closed_it_is_dropped(self) -> None:
+        overlay = self.kitty.open_overlay()
+        launcher = Launcher()
+        self.assertIsNone(launcher.open(self.kitty, OVERLAY_ID), "asks to open in its place")
+
+        self.target(OVERLAY_ID)
+
+        self.kitty.close(overlay)
+        self.kitty.tick()
+        self.assertEqual((launcher.reopened, len(self.kitty.launched)), ([], 1))
+
+    def test_a_float_of_another_copy_of_the_host_gives_way(self) -> None:
+        overlay = _open_with_host_copy(self, self.kitty, "picker commands", ["picker"])
+
+        self.assertEqual(self.target(OVERLAY_ID), LeaderChordTarget(PANE_ID, "picker commands"))
+        self.assertEqual(self.kitty.boss.closing, [overlay])
+
+    def test_a_float_of_a_copy_from_before_the_leader_chord_does_not_give_way(self) -> None:
+        older = _FloatFromBeforeTheLeaderChord()
+        setattr(self.kitty.tab, FLOAT_MARK, older)
+
+        self.assertEqual(self.target(PANE_ID), LeaderChordTarget(PANE_ID, None))
+
+        self.assertEqual((older.asked, self.kitty.boss.closing), ([], []))
+
+    def assertNamedBeforeAnythingCloses(self, name: str, raised: KittyInternalsMissing) -> None:
+        self.assertEqual(str(raised), f"kitty has no `{name}`, which {RELIED_ON_BY} relies on")
+        self.assertEqual(self.kitty.boss.closing, [])
+        self.assertIn(FLOAT_MARK, vars(self.kitty.tab))
+
+    def test_a_boss_without_mark_window_for_close_is_named_before_anything_closes(self) -> None:
+        self.kitty.open()
+        boss = _BossWithoutClose(self.kitty.boss.window_id_map)
+
+        with self.assertRaises(KittyInternalsMissing) as raised:
+            leader_chord_target(boss, OVERLAY_ID, RELIED_ON_BY)  # pyright: ignore[reportArgumentType] -- a Boss kitty changed
+
+        self.assertNamedBeforeAnythingCloses("Boss.mark_window_for_close", raised.exception)
+
+    def test_a_window_without_tabref_is_named_before_anything_closes(self) -> None:
+        overlay = self.kitty.open_overlay()
+        del overlay.tabref  # a Window kitty changed
+
+        with self.assertRaises(KittyInternalsMissing) as raised:
+            self.target(OVERLAY_ID)
+
+        self.assertNamedBeforeAnythingCloses("Window.tabref", raised.exception)
+
+
+class _FloatFromBeforeTheLeaderChord:
+    """A Float made by a copy of the host from before the Leader chord: it only gives way to another float."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    def give_way(self, kind: Kind, _error_title: str) -> None:
+        self.asked.append(kind.name)
+
+
+class _BossWithoutClose:
+    """kitty's Boss without `mark_window_for_close`."""
+
+    def __init__(self, window_id_map: dict[int, FakeWindow]) -> None:
+        self.window_id_map = window_id_map
 
 
 if __name__ == "__main__":

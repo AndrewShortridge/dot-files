@@ -7,7 +7,6 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr
-from dataclasses import dataclass
 from pathlib import Path
 from unittest import mock
 
@@ -22,7 +21,14 @@ from kitty_workspaces.fakes import FakeRecipes, FakeTabBar, FakeWorkspaces, boss
 from kitty_workspaces.kitten_command import LAST
 from kitty_workspaces.kitty_objects import KittyObjectReader, focused_workspace
 from kitty_workspaces.ls_reader import LsReader
-from kitty_workspaces.snapshot_fakes import FakeKittyBoss, FakeKittyTab, FakeMainLoop, kitty_boss, kitty_tab
+from kitty_workspaces.snapshot_fakes import (
+    FakeKittyBoss,
+    FakeKittyTab,
+    FakeKittyWindow,
+    FakeMainLoop,
+    kitty_boss,
+    kitty_tab,
+)
 from kitty_workspaces.snapshot_files import SnapshotFiles
 from kitty_workspaces.snapshot_index import (
     FORMAT_VERSION,
@@ -38,14 +44,9 @@ from kitty_workspaces_recency import RecencyEntry, WorkspaceRecency
 from test_adapter import FakeTransport
 
 
-@dataclass
-class FocusedWindow:
-    """A kitty Window as `on_focus_change` passes it: only its tab matters."""
-
-    tab: FakeKittyTab | None
-
-    def tabref(self) -> FakeKittyTab | None:
-        return self.tab
+def focused_window(tab: FakeKittyTab) -> FakeKittyWindow:
+    """A kitty Window of `tab` as `on_focus_change` passes it: only its tab matters."""
+    return next(tab.windows.iter_tab_windows())
 
 
 class BrokenWindow:
@@ -257,9 +258,9 @@ class AdapterRecencyTest(unittest.TestCase):
 
 class FocusedWorkspaceTest(unittest.TestCase):
     def test_reads_the_workspace_of_the_focused_windows_tab(self) -> None:
-        self.assertEqual(focused_workspace(FocusedWindow(kitty_tab(1, "alpha", 1, 2, active=1))), "alpha")
-        self.assertIsNone(focused_workspace(FocusedWindow(kitty_tab(1, "", 1))))
-        self.assertIsNone(focused_workspace(FocusedWindow(None)))
+        self.assertEqual(focused_workspace(focused_window(kitty_tab(1, "alpha", 1, 2, active=1))), "alpha")
+        self.assertIsNone(focused_workspace(focused_window(kitty_tab(1, "", 1))))
+        self.assertIsNone(focused_workspace(FakeKittyWindow(1)))
 
     def test_moved_kitty_internals_raise_kitty_internals_changed(self) -> None:
         with redirect_stderr(io.StringIO()), self.assertRaises(KittyInternalsChanged):
@@ -277,9 +278,9 @@ class WatcherFocusTest(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def test_a_focused_window_records_its_workspace(self) -> None:
-        watcher.on_focus_change(object(), FocusedWindow(kitty_tab(1, "alpha", 1)), {"focused": True})
-        watcher.on_focus_change(object(), FocusedWindow(kitty_tab(2, "beta", 2)), {"focused": False})
-        watcher.on_focus_change(object(), FocusedWindow(kitty_tab(3, "gamma", 3)), {"focused": True})
+        watcher.on_focus_change(object(), focused_window(kitty_tab(1, "alpha", 1)), {"focused": True})
+        watcher.on_focus_change(object(), focused_window(kitty_tab(2, "beta", 2)), {"focused": False})
+        watcher.on_focus_change(object(), focused_window(kitty_tab(3, "gamma", 3)), {"focused": True})
 
         self.assertEqual(list(self.recency.entries()), ["alpha", "gamma"])
 
@@ -288,7 +289,7 @@ class WatcherFocusTest(unittest.TestCase):
         with redirect_stderr(stderr):
             watcher.on_focus_change(object(), BrokenWindow(), {"focused": True})
             watcher.on_focus_change(object(), BrokenWindow(), {"focused": True})
-            watcher.on_focus_change(object(), FocusedWindow(kitty_tab(1, "alpha", 1)), {"focused": True})
+            watcher.on_focus_change(object(), focused_window(kitty_tab(1, "alpha", 1)), {"focused": True})
 
         self.assertEqual(stderr.getvalue().count("internals changed"), 1)
         self.assertEqual(dict(self.recency.entries()), {})

@@ -1,19 +1,33 @@
 [package]
 name = "kitty_picker"
-description = "The thin terminal shell of the Picker: reads keys, draws the `picker` library's lines, replies to kitty."
+description = "The thin terminal shells over the pure libraries, both installed by one `cargo install`: `kitty-picker` reads keys, draws the `picker` library's lines and replies to kitty; `kitty-which-key` draws the `which_key` library's box from the levels the launcher sends and reads no key."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+# The fd kitty hands each binary, shared by both (`ready`); `cargo install` installs the binaries alone.
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "kitty-picker"
 path = "src/main.rs"
+
+[[bin]]
+name = "kitty-which-key"
+path = "src/which_key.rs"
 
 [dependencies]
 crossterm.workspace = true
 picker.workspace = true
 rustix.workspace = true
+signal-hook.workspace = true
+which_key.workspace = true
+
+[dev-dependencies]
+# The terminal test opens a pty for the real kitty-which-key, hands it its fds and sends it the resize signal.
+rustix = { workspace = true, features = ["pty", "process"] }
 
 [lints]
 workspace = true

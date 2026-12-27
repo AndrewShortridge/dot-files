@@ -12,9 +12,9 @@ from __future__ import annotations
 
 from typing import Final
 
-from kitty_remote.live_testing import poll, skip_unless_live, wait_until
+from kitty_remote.live_testing import poll, screen_text_lines, skip_unless_live, wait_until
 from live_support import ALPHA, BETA
-from picker_live import MARKER, OpenWorkspacesCase, open_picker, screen_lines
+from picker_live import MARKER, OpenWorkspacesCase, open_picker
 
 ALPHA_TAB: Final = f"{ALPHA} 1"
 BETA_TAB: Final = f"{BETA} 1"
@@ -35,7 +35,7 @@ class LiveTabPickerTest(OpenWorkspacesCase):
 
     def rows(self, picker: int) -> list[str]:
         """The picker's rows of alpha's and beta's tabs once it shows them, top first."""
-        listed = poll(lambda: recipe_rows(screen_lines(self.kitty, picker)))
+        listed = poll(lambda: recipe_rows(screen_text_lines(self.kitty, picker)))
         assert listed is not None, self.kitty.screen_text(picker)
         return listed
 

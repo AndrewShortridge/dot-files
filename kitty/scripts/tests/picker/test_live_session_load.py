@@ -18,7 +18,7 @@ import os
 import time
 from typing import Final
 
-from kitty_remote.live_testing import LiveKittyTestCase, skip_unless_live, wait_until
+from kitty_remote.live_testing import LiveKittyTestCase, skip_unless_live, wait_until, window_cwd
 from kitty_remote.tree import Tab
 from live_support import WorkspaceKitty, private_kitty
 from picker_live import enter_shows_error, ls_field, open_on, private_session_home
@@ -78,7 +78,7 @@ class LiveSessionLoadTest(LiveKittyTestCase):
             [(ls_field(tab, "title"), ls_field(tab, "layout"), len(tab["windows"])) for tab in (edit, run)],
             [("edit", "tall", 2), ("run", "stack", 1)],
         )
-        self.assertEqual({ls_field(window, "cwd") for window in edit["windows"]}, {str(self.workdir)})
+        self.assertEqual({window_cwd(window) for window in edit["windows"]}, {str(self.workdir)})
         self.assertEqual([tab["is_active"] for tab in (edit, run)], [True, False], "focus_tab 0, as kitty focuses it")
         usage = self.kitty.config_dir / "cache" / "picker-usage" / "sessions.json"
         self.assertIn(self.name, load(usage), "recorded where `s` ranks it too")

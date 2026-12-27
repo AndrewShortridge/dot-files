@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -114,6 +114,14 @@ class FakeKittyWindow:
     user_vars: dict[str, str] = field(default_factory=dict[str, str])
     last_focused_at: float = 0.0
     child: FakeChild = field(default_factory=FakeChild)
+    os_window_id: int = 0
+    program_status: Sequence[Mapping[str, object]] = ()
+    """Its program status records, each kitty's `Record.as_dict`: `ls` lists them, the Agent table is told them."""
+    tab: object = field(default=None, compare=False, repr=False)
+    """The tab `tabref()` gives: a FakeKittyTab (kitty_tab sets it), None for none, or a moved kitty's tab."""
+
+    def tabref(self) -> object:
+        return self.tab
 
 
 @dataclass
@@ -126,6 +134,13 @@ class FakeGroup:
 class FakeWindowList:
     groups: list[FakeGroup]
     active_main_group: FakeGroup | None
+    tab_docks: list[FakeGroup] = field(default_factory=list[FakeGroup])
+    """The groups docked to the tab; `ls` lists them after the layout's groups, marked `dock`."""
+
+    def iter_tab_windows(self) -> Iterator[FakeKittyWindow]:
+        """Every window of the tab, its docks included; the OS window's docks are not in this list."""
+        for group in (*self.groups, *self.tab_docks):
+            yield from group.windows
 
 
 @dataclass
@@ -141,6 +156,8 @@ class FakeKittyTab:
     enabled_layouts: list[str]
     windows: FakeWindowList
     layout_state: dict[str, object]
+    title: str = ""
+    """Its active window's title, which kitty shows for a tab the user gave no name."""
 
     def serialize_layout_state_for_session(self) -> dict[str, object]:
         return self.layout_state
@@ -202,10 +219,11 @@ class FakeKittyBoss:
 def kitty_tab(
     tab_id: int, workspace: str, *window_ids: int, title: str = "", layout: str = "tall", active: int = 0
 ) -> FakeKittyTab:
-    """A tab of `window_ids`, each its own group, created in the Workspace `workspace` ('' for none)."""
+    """A tab of `window_ids`, each its own group, created in the Workspace `workspace` ('' for none); `title` is the
+    name the user gave it."""
     groups = [FakeGroup(window_id, [FakeKittyWindow(window_id, workspace)]) for window_id in window_ids]
     state: dict[str, object] = {"class": layout.title(), "all_windows": {"window_groups": list(window_ids)}}
-    return FakeKittyTab(
+    tab = FakeKittyTab(
         id=tab_id,
         name=title,
         current_layout=FakeLayout(layout),
@@ -213,6 +231,10 @@ def kitty_tab(
         windows=FakeWindowList(groups, groups[active] if groups else None),
         layout_state=state,
     )
+    for group in groups:
+        for window in group.windows:
+            window.tab = tab
+    return tab
 
 
 def kitty_boss(*os_windows: list[FakeKittyTab]) -> FakeKittyBoss:
@@ -252,7 +274,8 @@ class FakeMainLoop:
 
 def _ls_tab(tab: FakeKittyTab, is_active: bool, os_window_docks: list[FakeGroup]) -> dict[str, object]:
     active = tab.windows.active_main_group
-    docks = os_window_docks if is_active else []
+    docks = [(dock, "tab") for dock in tab.windows.tab_docks]
+    docks += [(dock, "os-window") for dock in os_window_docks] if is_active else []
     return {
         "id": tab.id,
         "is_focused": is_active,
@@ -273,14 +296,19 @@ def _ls_tab(tab: FakeKittyTab, is_active: bool, os_window_docks: list[FakeGroup]
                 "cwd": _proc_cwd(window.child.pid),
                 "last_focused_at": window.last_focused_at,
                 "foreground_processes": _foreground_processes(window.child),
+                "program_status": list(window.program_status),
             }
-            for group in [*tab.windows.groups, *docks]
+            for group in [*tab.windows.groups, *(dock for dock, _ in docks)]
             for window in group.windows
         ],
         "groups": [{"id": group.id, "windows": [window.id for window in group.windows]} for group in tab.windows.groups]
         + [
-            {"id": dock.id, "windows": [window.id for window in dock.windows], "dock": {"edge": "left"}}
-            for dock in docks
+            {
+                "id": dock.id,
+                "windows": [window.id for window in dock.windows],
+                "dock": {"edge": "left", "size": "24", "focusable": False, "scope": scope},
+            }
+            for dock, scope in docks
         ],
     }
 

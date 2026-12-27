@@ -1,17 +1,21 @@
 """Workspace model: the open Workspaces of one OS window in Workspace order, and the names new Workspaces may take. Pure, no I/O.
 
 Navigation and the Sidebar consume these rows and nothing else; none of them
-re-derives Workspace order or the active Workspace.
+re-derives Workspace order or the active Workspace. Each row's agent mark is
+the fold (agent_state) of the Agent entries of its Workspace's windows, made
+here alike for the row step's rows (from the Agent table) and the Sidebar's
+own read of kitty (from `ls`).
 """
 
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Container, Iterable
 from dataclasses import dataclass, replace
 from typing import Final
 
+from kitty_workspaces.agent_state import AgentEntry, AgentMark, fold
 from kitty_workspaces.repo_status import RepoStatus
 
 _NEW_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
@@ -33,6 +37,9 @@ class OSWindowSnapshot:
     """The Sidebar's window when the Sidebar is docked in this OS window."""
     sidebar_focused: bool = False
     """The Sidebar has keyboard focus: it is the active window of the focused OS window."""
+    agents: tuple[AgentEntry, ...] = ()
+    """The Agent entry of each window holding a record in its tabs of a Workspace: windows docked to a tab included,
+    those docked to the OS window not."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,13 +62,24 @@ class WorkspaceRow:
     """The Workspace has no Workspace recipe; False also when that is not known."""
     repo: RepoStatus | None = None
     """The Repo status of its Workspace repo; None when it has none, or when it is not known."""
+    agent: AgentMark | None = None
+    """The most urgent Agent state among its windows and how many are in it; None for none, or only `idle` ones."""
 
 
 def workspace_rows(snapshot: OSWindowSnapshot) -> tuple[WorkspaceRow, ...]:
-    """The open Workspaces in Workspace order: the order of each Workspace's first tab."""
+    """The open Workspaces in Workspace order (the order of each Workspace's first tab), each with its agent mark."""
     tab_counts = Counter(tab.workspace for tab in snapshot.tabs if tab.workspace is not None)
+    agents: defaultdict[str | None, list[AgentEntry]] = defaultdict(list)
+    for entry in snapshot.agents:
+        agents[entry.workspace].append(entry)
     return tuple(
-        WorkspaceRow(name=name, index=index, is_active=name == snapshot.active_workspace, tab_count=count)
+        WorkspaceRow(
+            name=name,
+            index=index,
+            is_active=name == snapshot.active_workspace,
+            tab_count=count,
+            agent=fold(agents.get(name, ())),
+        )
         for index, (name, count) in enumerate(tab_counts.items(), start=1)
     )
 
@@ -76,18 +94,6 @@ def ad_hoc_marked(rows: Iterable[WorkspaceRow], recipe_names: Container[str] | N
 def active_row(rows: Iterable[WorkspaceRow]) -> WorkspaceRow | None:
     """The active Workspace's row; None when the active tab belongs to no Workspace."""
     return next((row for row in rows if row.is_active), None)
-
-
-def visible_tab_count(snapshot: OSWindowSnapshot) -> int | None:
-    """How many tabs the tab bar shows (kitty.conf `tab_bar_filter session:~`); None when unknowable.
-
-    On a tab of a Workspace, kitty shows that Workspace's tabs and those of no
-    Workspace. On a tab of no Workspace, it also shows the tabs of the
-    Workspace switched to last, which `ls` does not report: None.
-    """
-    if snapshot.active_workspace is None:
-        return None
-    return sum(1 for tab in snapshot.tabs if tab.workspace in (None, snapshot.active_workspace))
 
 
 def new_name_problem(name: str) -> str | None:

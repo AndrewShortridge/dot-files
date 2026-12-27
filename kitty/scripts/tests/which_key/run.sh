@@ -8,6 +8,9 @@
 # `pytest scripts/tests/which_key`.)
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# scripts/ holds chord_keys, text_cells and kitty_float, which the kittens import.
-export PYTHONPATH="$here/../..${PYTHONPATH:+:$PYTHONPATH}"
+# scripts/ holds chord_keys, text_cells and kitty_float, which the kittens import;
+# tests/float holds float_fakes, which the Leader chord's fake kitty builds on.
+# test_mode_keys.py also runs a driver under kitty's own interpreter (skipped
+# when kitty is not on PATH).
+export PYTHONPATH="$here/../..:$here/../float${PYTHONPATH:+:$PYTHONPATH}"
 python3 -m unittest discover -s "$here" -p 'test_*.py' -v

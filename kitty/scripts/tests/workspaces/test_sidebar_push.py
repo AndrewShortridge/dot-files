@@ -16,6 +16,7 @@ from unittest import mock
 
 import kitty_workspaces_watcher as watcher
 from kitty_workspaces import kitty_objects
+from kitty_workspaces.agent_state import AgentMark
 from kitty_workspaces.domain import WorkspaceRow
 from kitty_workspaces.fakes import unused_kitty_pid
 from kitty_workspaces.kitty_objects import KittyObjectReader
@@ -34,6 +35,7 @@ from kitty_workspaces.sidebar_push import (
     SidebarRows,
     os_window_rows,
 )
+from kitty_workspaces.sidebar_view import AGENT_GLYPHS, render
 from kitty_workspaces.snapshot_fakes import (
     FakeChild,
     FakeGroup,
@@ -49,8 +51,11 @@ from kitty_workspaces.snapshot_fakes import (
 )
 from kitty_workspaces.transports import BossTransport
 from kitty_workspaces.workspace_repos import REPO_TOUCHED_VAR, WorkspaceRepos
+from kitty_workspaces_agents import AgentState, AgentTable
 from kitty_workspaces_recipes import RecipeNames
 from kitty_workspaces_reports import WindowReportStore
+from program_status_probe import ProgramStatusRecord
+from program_status_probe import program_status_record as record
 from repo_fixtures import git, new_repo, short_commit, stop_session, temp_dir, wait_for_ssh
 
 UID = os.getuid()
@@ -87,7 +92,8 @@ class PushTestCase(unittest.TestCase):
         self.kitty_pid = unused_kitty_pid()
         self.receiver = RowReceiver(UID, self.kitty_pid)
         self.addCleanup(self.receiver.close)
-        self.rows = SidebarRows(UID, self.kitty_pid, RecipeNames(), no_repos())  # never listed: no row Ad-hoc
+        self.agents = AgentTable()
+        self.rows = SidebarRows(UID, self.kitty_pid, RecipeNames(), no_repos(), self.agents)  # never listed: no Ad-hoc
 
     def pushed(self) -> tuple[WorkspaceRow, ...] | None:
         """The rows of the latest push, None when nothing was pushed."""
@@ -148,7 +154,7 @@ class SidebarRowsTest(PushTestCase):
     def test_without_a_listening_sidebar_a_push_is_silent(self) -> None:
         stderr = io.StringIO()
         with redirect_stderr(stderr):
-            SidebarRows(UID, unused_kitty_pid() + 1, RecipeNames(), no_repos()).push((), 0.0)
+            SidebarRows(UID, unused_kitty_pid() + 1, RecipeNames(), no_repos(), AgentTable()).push((), 0.0)
         self.assertEqual(stderr.getvalue(), "")
 
     def test_a_failed_send_is_printed_not_raised(self) -> None:
@@ -286,6 +292,162 @@ class WatcherTest(PushTestCase):
         self.assertIn("AttributeError", stderr.getvalue())
 
 
+def marked(gamma: AgentMark | None = None, delta: AgentMark | None = None) -> tuple[WorkspaceRow, ...]:
+    """SECOND_ROWS, the rows of the Sidebar's OS window of two_os_windows, with these agent marks."""
+    return (replace(SECOND_ROWS[0], agent=gamma), replace(SECOND_ROWS[1], agent=delta))
+
+
+BLOCKED_1: Final = AgentMark(AgentState.BLOCKED, 1)
+DONE_1: Final = AgentMark(AgentState.DONE, 1)
+MARK_CASES: Final[dict[str, tuple[str, str, AgentMark | None]]] = {
+    "blocked over done": ("done", "blocked", BLOCKED_1),
+    "blocked over error": ("blocked", "error", BLOCKED_1),
+    "error over done": ("error", "done", AgentMark(AgentState.ERROR, 1)),
+    "done over working": ("working", "done", DONE_1),
+    "working over idle": ("idle", "working", AgentMark(AgentState.WORKING, 1)),
+    "two done": ("done", "done", AgentMark(AgentState.DONE, 2)),
+    "only idle": ("idle", "idle", None),
+}
+"""Two windows of one Workspace each holding one record in these states, and the agent mark its row shows."""
+
+
+class AgentMarkTest(PushTestCase):
+    """two_os_windows through the watcher: kitty tells it a window's records, then marks the tab bar dirty.
+
+    In the Sidebar's OS window, gamma (active) holds windows 6 and 8, delta window 7; OS window 1 holds windows 1-5.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.loop = FakeMainLoop()
+        self.boss = two_os_windows()
+        self.use_reader(KittyObjectReader(self.boss))
+        self.enterContext(mock.patch.object(watcher, "_main_kitty", None))
+        self.enterContext(mock.patch.object(watcher, "PROCESS_AGENTS", self.agents))
+
+    def use_reader(self, reader: SidebarReader, fallback: SidebarReader | None = None) -> None:
+        """Run the row step through `reader`, then `fallback` (default: `reader`) once kitty's internals moved."""
+        passes = RowPasses(reader, lambda: fallback or reader, self.rows, self.loop.arm, self.loop.clock)
+        self.enterContext(mock.patch.object(watcher, "_row_passes", passes))
+
+    def told(self, window_id: int, *records: ProgramStatusRecord) -> tuple[WorkspaceRow, ...] | None:
+        """kitty's events for window `window_id` now holding `records`; the rows pushed a burst later, None for none."""
+        watcher.on_program_status_change(self.boss, WindowRef(window_id), {"program_status": list(records)})
+        watcher.on_tab_bar_dirty(self.boss, WindowRef(window_id), {"tab_manager": object()})
+        self.loop.advance(1.0)
+        return self.pushed()
+
+    def shown(self, window_id: int, *records: ProgramStatusRecord) -> tuple[WorkspaceRow, ...] | None:
+        """`told`, to a Sidebar that just started listening: the rows are pushed even when they repeat the last."""
+        self.rows.sidebar_listening()
+        return self.told(window_id, *records)
+
+    def test_a_blocked_window_of_a_workspace_i_am_not_in_marks_its_row_within_the_burst(self) -> None:
+        watcher.on_program_status_change(self.boss, WindowRef(7), {"program_status": [record("blocked")]})
+        watcher.on_tab_bar_dirty(self.boss, WindowRef(7), {"tab_manager": object()})
+        self.assertIsNone(self.pushed())
+        self.loop.advance(ROW_MAX_WAIT_S)
+        self.assertEqual(self.pushed(), marked(delta=BLOCKED_1))
+
+    def test_the_mark_is_the_most_urgent_state_among_the_workspaces_windows(self) -> None:
+        for name, (first, second, mark) in MARK_CASES.items():
+            with self.subTest(name):
+                self.told(6, record(first))
+                self.assertEqual(self.shown(8, record(second)), marked(gamma=mark))
+
+    def test_a_windows_state_is_the_most_urgent_of_its_records_sub_records_included(self) -> None:
+        self.assertEqual(
+            self.told(7, record("working"), record("blocked", sub_id="tool"), record("done", sub_id="tool/x")),
+            marked(delta=BLOCKED_1),
+        )
+        self.assertEqual(
+            self.told(7, record("error", sub_id="tool"), record("working")),
+            marked(delta=AgentMark(AgentState.ERROR, 1)),
+        )
+
+    def test_any_reporting_program_counts_whatever_its_app(self) -> None:
+        self.told(6, record("blocked", app="terraform"))
+        self.assertEqual(self.told(8, record("blocked")), marked(gamma=AgentMark(AgentState.BLOCKED, 2)))
+        self.assertEqual(self.told(7, record("done", app="omp")), marked(AgentMark(AgentState.BLOCKED, 2), DONE_1))
+
+    def test_the_count_follows_a_second_agent_blocking_and_one_being_answered(self) -> None:
+        glyph = AGENT_GLYPHS[AgentState.BLOCKED]
+        steps = (
+            (6, "blocked", BLOCKED_1, f"▸1 {'gamma':<17} {glyph} 2"),
+            (8, "blocked", AgentMark(AgentState.BLOCKED, 2), f"▸1 {'gamma':<15} {glyph} 2 2"),
+            (6, "working", BLOCKED_1, f"▸1 {'gamma':<17} {glyph} 2"),
+        )
+        for window_id, state, mark, drawn in steps:
+            with self.subTest(window=window_id, state=state):
+                pushed = self.told(window_id, record(state))
+                self.assertEqual(pushed, marked(gamma=mark))
+                self.assertEqual(render(pushed or (), width=24, height=10, selected=None).lines[1].text, drawn)
+
+    def test_with_no_record_or_only_idle_ones_the_rows_read_as_without_agents(self) -> None:
+        self.assertEqual(self.told(7, record("idle"), record("idle", sub_id="a")), SECOND_ROWS)
+        self.assertEqual(self.shown(6), SECOND_ROWS)
+
+    def test_the_mark_goes_when_kitty_drops_the_record_and_a_looked_at_blocked_keeps_it(self) -> None:
+        self.assertEqual(self.told(7, record("blocked"), record("done", sub_id="x")), marked(delta=BLOCKED_1))
+        # Seen: kitty drops done and error only, and tells what is left.
+        self.assertEqual(self.shown(7, record("blocked")), marked(delta=BLOCKED_1), "a looked-at blocked stays")
+        self.assertEqual(self.told(7), marked(), "the command ended: kitty dropped blocked")
+        self.assertEqual(self.told(7, record("done")), marked(delta=DONE_1))
+        self.assertEqual(self.told(7), marked(), "Seen: kitty dropped done")
+
+    def test_a_closed_window_takes_its_mark_with_it(self) -> None:
+        self.told(6, record("blocked"))
+        self.assertEqual(self.shown(8, record("done")), marked(gamma=BLOCKED_1))
+        self.boss.os_window_map[2].tabs.pop(0)  # window 6 was its tab's one window: delta's tab comes first now
+        watcher.on_close(self.boss, WindowRef(6), {})
+        watcher.on_tab_bar_dirty(self.boss, WindowRef(6), {"tab_manager": object()})
+        self.loop.advance(1.0)
+        delta, gamma = WorkspaceRow("delta", 1, False, 1), WorkspaceRow("gamma", 2, True, 1, agent=DONE_1)
+        self.assertEqual(self.pushed(), (delta, gamma))
+        self.assertNotIn(6, self.agents.held, "the Agent table holds no window kitty closed")
+
+    def test_workspace_order_and_numbering_are_unchanged_by_agent_state(self) -> None:
+        self.told(7, record("blocked"))
+        pushed = self.told(6, record("working")) or ()
+        self.assertEqual(
+            [(row.index, row.name, row.is_active, row.tab_count) for row in pushed],
+            [(row.index, row.name, row.is_active, row.tab_count) for row in SECOND_ROWS],
+        )
+        self.assertEqual(pushed, marked(AgentMark(AgentState.WORKING, 1), BLOCKED_1))
+
+    def test_a_progress_report_changes_no_state_and_sends_no_row_message(self) -> None:
+        self.assertEqual(self.told(7, record("working", progress=10)), marked(delta=AgentMark(AgentState.WORKING, 1)))
+        self.assertIsNone(self.told(7, record("working", progress=20)))
+        self.assertIsNone(self.told(7, record("working", progress=30)))
+
+    def test_a_window_in_a_tab_dock_counts_and_the_os_windows_own_dock_does_not(self) -> None:
+        delta_tab = self.boss.os_window_map[2].tabs[1]
+        delta_tab.windows.tab_docks.append(FakeGroup(50, [FakeKittyWindow(50, "delta")]))
+        readers: dict[str, SidebarReader] = {
+            "kitty objects": KittyObjectReader(self.boss),
+            "ls": LsReader(BossTransport(self.boss)),
+        }
+        for name, reader in readers.items():
+            with self.subTest(reader=name):
+                self.use_reader(reader)
+                self.assertEqual(self.shown(50, record("error")), marked(delta=AgentMark(AgentState.ERROR, 1)))
+                self.told(50)
+                self.assertEqual(self.shown(SIDEBAR_ID, record("blocked")), marked(), "the Sidebar is in no Workspace")
+                self.told(SIDEBAR_ID)
+
+    def test_a_window_of_another_os_window_leaves_the_sidebars_rows_unmarked(self) -> None:
+        self.assertEqual(self.told(2, record("blocked")), SECOND_ROWS)
+
+    def test_rows_read_through_ls_carry_the_same_marks(self) -> None:
+        stderr = io.StringIO()
+        self.use_reader(KittyObjectReader(BrokenBoss(self.boss)), LsReader(BossTransport(self.boss)))
+        with redirect_stderr(stderr):
+            self.told(6, record("blocked"))
+            pushed = self.told(7, record("done"))
+        self.assertEqual(pushed, marked(BLOCKED_1, DONE_1))
+        self.assertEqual(stderr.getvalue().count("internals changed"), 1)
+
+
 def gamma_delta(gamma: RepoStatus | None, delta: RepoStatus | None = None) -> tuple[WorkspaceRow, ...]:
     """SECOND_ROWS, the rows of the Sidebar's OS window of two_os_windows, with these Repo statuses."""
     return (replace(SECOND_ROWS[0], repo=gamma), replace(SECOND_ROWS[1], repo=delta))
@@ -394,7 +556,7 @@ class RepoStatusTestCase(PushTestCase):
             self.report(window_id, self.plain)
         self.spawner = FakeSpawner()
         self.repos = WorkspaceRepos(self.reports, OsRepoFiles(), self.spawner)
-        self.rows = SidebarRows(UID, self.kitty_pid, RecipeNames(), self.repos)
+        self.rows = SidebarRows(UID, self.kitty_pid, RecipeNames(), self.repos, self.agents)
 
     def window(self, window_id: int) -> FakeKittyWindow:
         """Window `window_id` of the Sidebar's OS window."""

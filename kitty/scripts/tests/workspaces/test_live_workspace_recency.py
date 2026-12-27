@@ -11,7 +11,7 @@ import unittest
 from collections.abc import Mapping
 from typing import Final, cast
 
-from kitty_remote.live_testing import QUIET_S, RC, settled, wait_until
+from kitty_remote.live_testing import QUIET_S, settled, wait_until
 from kitty_workspaces.kitten_command import LAST, NEXT, SIDEBAR_TOGGLE
 from live_support import ALPHA, BETA, GAMMA, LiveWorkspaceTestCase, WorkspaceKitty
 from test_live_snapshots import index, kill_hard, started_again, state_files, workspace_names
@@ -34,15 +34,12 @@ class LastWorkspaceTest(LiveWorkspaceTestCase):
             f"`g 0` went to {self.active_workspace()}, not {expected}",
         )
 
-    def focus_tab(self, tab_id: int) -> None:
-        RC.call(self.kitty.address, "focus-tab", {"match": f"id:{tab_id}"})
-
     def click_sidebar_row(self, sidebar: int, name: str) -> None:
         """Click the Sidebar's row of `name`: the SGR mouse report kitty writes to the Sidebar's tty for a left click."""
         lines = self.kitty.screen_text(sidebar).split("\n")
         y = next(index for index, line in enumerate(lines) if name in line) + 1
         report = f"\x1b[<0;2;{y}M\x1b[<0;2;{y}m"
-        RC.call(self.kitty.address, "send-text", {"match": f"id:{sidebar}", "data": f"text:{report}"})
+        self.kitty.send_text(report, sidebar)
 
     def test_g_0_follows_switches_by_keys_and_by_the_sidebar(self) -> None:
         self.open(ALPHA, BETA, GAMMA, ALPHA)
@@ -70,8 +67,8 @@ class LastWorkspaceTest(LiveWorkspaceTestCase):
         for step in (
             lambda: self.kitty.focus_window(shell),
             lambda: self.kitty.focus_window(split),
-            lambda: self.focus_tab(first),
-            lambda: self.focus_tab(second),
+            lambda: self.kitty.focus_tab(first),
+            lambda: self.kitty.focus_tab(second),
         ):
             step()
             self.assertEqual(self.active_workspace(), BETA)

@@ -1,19 +1,17 @@
 """Terminal cells: how wide text shows, and text cut or padded to a width. Pure, no I/O, stdlib only.
 
-The one display-width owner for every feature here: the which-key popup (kittens/) and the Workspaces Sidebar.
+The display-width owner for the Workspaces Sidebar (the Which-key popup's widths are in Rust, crates/which_key).
 Widths follow kitty's own: wide and fullwidth characters take two cells; combining marks, format and control
 characters none; everything else one.
 """
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from typing import Final
 
 ELLIPSIS: Final = "…"
 _ZERO_WIDTH_CATEGORIES: Final = frozenset({"Mn", "Me", "Mc", "Cf", "Cc"})
-_SGR: Final = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def char_width(char: str) -> int:
@@ -26,16 +24,6 @@ def char_width(char: str) -> int:
 def cell_width(text: str) -> int:
     """Terminal cells `text` takes."""
     return sum(char_width(char) for char in text)
-
-
-def strip_sgr(text: str) -> str:
-    """`text` without its SGR (colour and style) escapes."""
-    return _SGR.sub("", text)
-
-
-def visible_width(text: str) -> int:
-    """Terminal cells `text` takes, its SGR escapes left out."""
-    return cell_width(strip_sgr(text))
 
 
 def truncate(text: str, width: int) -> str:

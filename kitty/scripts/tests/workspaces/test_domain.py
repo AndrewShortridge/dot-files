@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from kitty_workspaces.domain import WorkspaceRow, active_row, new_name_problem, visible_tab_count, workspace_rows
+from kitty_workspaces.domain import WorkspaceRow, active_row, new_name_problem, workspace_rows
 from kitty_workspaces.fakes import snapshot
 
 
@@ -34,15 +34,6 @@ class WorkspaceRowsTest(unittest.TestCase):
         for tabs in ((), (None, None)):
             with self.subTest(tabs=tabs):
                 self.assertEqual(workspace_rows(snapshot(*tabs)), ())
-
-
-class VisibleTabCountTest(unittest.TestCase):
-    def test_counts_the_active_workspaces_tabs_and_tabs_of_no_workspace(self) -> None:
-        self.assertEqual(visible_tab_count(snapshot(None, "a", "b", "a", None, "b", active="a")), 4)
-
-    def test_is_unknown_on_a_tab_of_no_workspace(self) -> None:
-        # kitty then also shows the tabs of the Workspace switched to last, which `ls` does not tell.
-        self.assertIsNone(visible_tab_count(snapshot(None, "a", None, active=None)))
 
 
 class NewNameTest(unittest.TestCase):

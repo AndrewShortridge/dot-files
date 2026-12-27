@@ -13,3 +13,12 @@ The skills speak in terms of five canonical triage roles. This file maps those r
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
 Edit the right-hand column to match whatever vocabulary you actually use.
+
+## Closed states
+
+A `Status:` line also says why an issue or a PRD is no longer open. These are not triage roles:
+
+| Status       | Meaning                                                          |
+| ------------ | ---------------------------------------------------------------- |
+| `done`       | Built and in use                                                 |
+| `superseded` | Built or planned, then replaced; its Comments say by what        |

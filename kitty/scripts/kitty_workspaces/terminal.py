@@ -12,7 +12,12 @@ Styles use SGR attributes and the terminal's own palette colours, never RGB.
 A Repo status line is drawn faint whatever its row's style, so a selected or
 active Workspace still shows one line in its colours. A line's marks are
 drawn on top of its style, which resumes after each: the Ad-hoc `+` faint
-and never bold; on the faint Repo status line, at normal intensity, the
+and never bold; the agent mark, glyph and count, in its Agent state's
+colour (blocked and error palette red, working palette yellow, done
+palette blue) and out of reverse video, with the cell kitty draws a lone
+glyph across, so on a selected row it keeps its colour instead of becoming
+a block of it, the bar resuming after it; on
+the faint Repo status line, at normal intensity, the
 operation word in the error colour (palette red) and the dirty mark `●` in
 the warning colour (palette yellow), while the unknown mark `?`, in the
 dirty mark's place, stays faint like the `+`.
@@ -59,13 +64,26 @@ _SGR: Final = {
 }
 _MUTED_MARK_SGR: Final = "22;2"
 """The faint look of the ad hoc `+` and the unknown `?`, which stay alike."""
+_RED_AGENT_MARK_SGR: Final = "22;27;31"
+"""The red of the blocked and the error agent mark, which stay alike."""
 _MARK_SGR: Final = {
     MarkStyle.AD_HOC: _MUTED_MARK_SGR,
     MarkStyle.OPERATION: "22;31",
     MarkStyle.DIRTY: "22;33",
     MarkStyle.UNKNOWN: _MUTED_MARK_SGR,
+    MarkStyle.AGENT_BLOCKED: _RED_AGENT_MARK_SGR,
+    MarkStyle.AGENT_ERROR: _RED_AGENT_MARK_SGR,
+    MarkStyle.AGENT_WORKING: "22;27;33",
+    MarkStyle.AGENT_DONE: "22;27;34",
 }
-"""A mark's look on top of its line's: `22` first drops the line's bold or faint."""
+"""A mark's look on top of its line's: `22` first drops the line's bold or faint, `27` its reverse video.
+
+The agent marks leave reverse video because under it their colour would
+fill the cells behind a glyph in the background colour, and a done mark
+would vanish into the active selected row's blue bar. The cell after a lone
+glyph, which takes the glyph's colour in kitty, leaves the bar with it: the
+view's Mark covers it.
+"""
 
 
 def screen_frame(view: SidebarView) -> bytes:

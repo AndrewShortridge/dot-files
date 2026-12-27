@@ -34,11 +34,10 @@ kitty) are the only modules that touch them:
   opening one of the same kind only closes it (its key toggles it); one of
   another kind opens over the closed one's window once kitty has removed it
   (one Picker's key over another switches Pickers over the same Target window).
-  The float that took the place of another (which-key, the Leader pressed in a
-  Picker) knows the kind it replaced: while the action it picks runs
-  (pressed_again), the Target window names that kind (GAVE_WAY_MARK) and a
-  float of that kind opens nothing, so a Leader chord pressed in its own Picker
-  closes it too.
+- A float's Kind also says whether it gives way to the Leader chord (a Picker
+  does). Pressed in its tab, the launcher's key closes it with nothing in its
+  place (leader_chord_target), and the chord takes its Target window and
+  remembers its kind, which pressed_again names while the chord's leaf runs.
 - Everything is undone in the overlay's `actions_on_close`, which kitty runs
   before it removes the window and lays the tab out again (boss.py:1190). The
   float closes its overlay when kitty moves it to another tab (detach_window),
@@ -154,9 +153,12 @@ class Kind:
 
     name: str
     """Floats of one name are one key's: opening one while one floats closes that one instead (the key toggles it)."""
-    reopen: Callable[[int, str], None]
-    """Open this float over the window with this id, in the place of the float of the kind named second once that
-    one has closed (Float.give_way). Raises as opening it raises."""
+    reopen: Callable[[int], None]
+    """Open this float over the window with this id, in the place of a float that has closed for it (Float.give_way).
+    Raises as opening it raises."""
+    gives_way_to_leader_chord: bool
+    """Whether the launcher's key pressed in its tab closes it and the Leader chord takes its Target window (a
+    Picker), or the chord targets the float's own window (a float that holds a terminal; none exists yet)."""
 
 
 class Watchers(Protocol):
@@ -225,6 +227,12 @@ class KittyInternalsMissing(RuntimeError):
         super().__init__(f"kitty has no `{name}`, which {relied_on_by} relies on")
 
 
+def failure_report(error: Exception) -> str:
+    """What kitty's error window shows for `error`, called inside its `except`: a missing kitty internal as its message,
+    anything else as its traceback."""
+    return str(error) if isinstance(error, KittyInternalsMissing) else traceback.format_exc()
+
+
 _BOSS_INTERNALS: Final = ("window_id_map", "show_error", "mark_window_for_close")
 _WINDOW_INTERNALS: Final = (
     "id",
@@ -262,7 +270,7 @@ def load_internals() -> KittyInternals:
     launch = cast("Callable[..., object]", kitty_attribute(launch_module, "launch"))
     parse_launch_args = cast("Callable[[list[str]], _LaunchSpec]", kitty_attribute(launch_module, "parse_launch_args"))
     geometry = cast("Callable[..., object]", kitty_attribute(kitty_module("kitty.types"), "WindowGeometry"))
-    _require_fields("kitty.types.WindowGeometry", _fields(geometry)[: len(_GEOMETRY_FIELDS)], _GEOMETRY_FIELDS)
+    require_fields("kitty.types.WindowGeometry", _fields(geometry)[: len(_GEOMETRY_FIELDS)], _GEOMETRY_FIELDS)
     fast_data_types = kitty_module("kitty.fast_data_types")
     cell_size_for_window = cast(
         "Callable[[int], tuple[int, int]]", kitty_attribute(fast_data_types, "cell_size_for_window")
@@ -274,10 +282,10 @@ def load_internals() -> KittyInternals:
     borders_module = kitty_module("kitty.borders")
     kitty_attribute(borders_module, "set_borders_rects")
     border = kitty_attribute(borders_module, "Border")
-    _require_fields("kitty.borders.Border", tuple(f for f in _BORDER_FIELDS if f in _fields(border)), _BORDER_FIELDS)
+    require_fields("kitty.borders.Border", tuple(f for f in _BORDER_FIELDS if f in _fields(border)), _BORDER_FIELDS)
     layout = cast("type", kitty_attribute(kitty_module("kitty.layout.base"), "Layout"))
     tab_content_area = kitty_attribute(layout, "tab_content_area")
-    _require_fields("kitty.layout.base.Layout.tab_content_area", _parameters(tab_content_area), ("self", "all_windows"))
+    require_fields("kitty.layout.base.Layout.tab_content_area", parameters(tab_content_area), ("self", "all_windows"))
 
     def launch_window(boss: FloatBoss, args: Sequence[str], tab: KittyTab) -> KittyWindow | None:
         spec = parse_launch_args(list(args))
@@ -319,6 +327,7 @@ def open_float(
     the overlay.
 
     The overlay starts at the pane's size, hidden, with the largest box it can get in its environment (AREA_ENV).
+    `argv` as `_launch_args` takes it.
     Every user var its program sets besides the size goes to `on_user_var`, while the float is open; without one,
     they are dropped.
     A later failure of the float, `on_user_var`'s included, closes it and shows in kitty's error window under
@@ -327,7 +336,7 @@ def open_float(
     """
     pane, tab = claimed.pane, claimed.tab
     largest = largest_box(tab_area(tab), internals.cell_size(tab.os_window_id), MARGIN_CELLS)
-    overlay = _launch(internals, boss, _launch_args(pane.id, largest, argv), tab)
+    overlay = _launch(internals, boss, _launch_args(pane.id, argv, f"--env={AREA_ENV}={value(largest)}"), tab)
     Float(_Kitty(boss, internals, error_title, claimed.kind, on_user_var), overlay, pane, tab).install()
     return overlay
 
@@ -351,14 +360,14 @@ def open_placed(
     """Open `argv` in an overlay over the window `claimed` for it, shown at once as the box `placement` sizes; the
     overlay.
 
-    `argv` may start with `launch` options (`--color=…`): they follow the overlay's own, before the command.
+    `argv` as `_launch_args` takes it.
 
     The box keeps its size while it is open (size requests are ignored) and is placed at its anchor on every
     layout, shrunk to fit the tab area. Failures and KittyInternalsMissing as in open_float.
     """
     pane, tab = claimed.pane, claimed.tab
     size = placement.size(largest_box(tab_area(tab), internals.cell_size(tab.os_window_id), 0))
-    overlay = _launch(internals, boss, ["--type=overlay", f"--next-to=id:{pane.id}", *argv], tab)
+    overlay = _launch(internals, boss, _launch_args(pane.id, argv), tab)
     kitty = _Kitty(boss, internals, placement.error_title, claimed.kind, placement.on_user_var)
     Float(kitty, overlay, pane, tab, placement, size).install()
     return overlay
@@ -381,6 +390,47 @@ class _Floating(Protocol):
     def give_way(self, kind: Kind, error_title: str) -> None: ...
 
 
+@runtime_checkable
+class _GivingWayToLeaderChord(Protocol):
+    """The Float a tab floats, when its copy of this module knows the Leader chord. Kept apart from _Floating: a
+    Float made by an older copy lacks this, and claim must still find it, so a tab keeps one float."""
+
+    def give_way_to_leader_chord(self) -> tuple[int, str] | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class LeaderChordTarget:
+    """Where a Leader chord pressed in a window goes (leader_chord_target)."""
+
+    window_id: int
+    """The chord's Target window."""
+    replaced: str | None
+    """The kind of the float that gave way to the chord; None when none did."""
+
+
+def leader_chord_target(boss: FloatBoss, window_id: int, relied_on_by: str) -> LeaderChordTarget:
+    """The Target window of a Leader chord whose key was pressed in window `window_id`, the window kitty handed.
+
+    When that window's tab floats a float whose kind gives way to the Leader chord (a Picker), that float closes with
+    nothing in its place and the chord takes its Target window and kind; otherwise (no float, a kind that does not
+    give way, a float made by a copy of this module from before the Leader chord) the chord targets `window_id`.
+    Raises KittyInternalsMissing, for `relied_on_by`, before closing anything when kitty's objects lack what this
+    reads.
+    """
+    require_attributes(boss, "Boss", ("window_id_map", "mark_window_for_close"), relied_on_by)
+    window = boss.window_id_map.get(window_id)
+    if window is None:  # no window had focus (id 0), or it closed
+        return LeaderChordTarget(window_id, None)
+    require_attributes(window, "Window", ("tabref",), relied_on_by)
+    tab = window.tabref()
+    floating = None if tab is None else vars(tab).get(FLOAT_MARK)
+    if isinstance(floating, _GivingWayToLeaderChord):
+        gave_way = floating.give_way_to_leader_chord()
+        if gave_way is not None:
+            return LeaderChordTarget(*gave_way)
+    return LeaderChordTarget(window_id, None)
+
+
 def claim(boss: FloatBoss, window_id: int, kind: Kind, error_title: str) -> Claim | None:
     """Window `window_id` and its tab, for a float of `kind` to open over now; None when nothing may open.
 
@@ -390,12 +440,7 @@ def claim(boss: FloatBoss, window_id: int, kind: Kind, error_title: str) -> Clai
     Decides before anything is built for the float, so a toggle or a switch costs no open.
     Raises KittyInternalsMissing when kitty's objects lack what the float patches.
     """
-    _require(boss, "boss", _BOSS_INTERNALS)
-    pane = boss.window_id_map[window_id]
-    _require(pane, "window", _WINDOW_INTERNALS)
-    tab = pane.tabref()
-    assert tab is not None, f"window {window_id} is in no tab"
-    _require(tab, "tab", _TAB_INTERNALS)
+    pane, tab = _pane_and_tab(boss, window_id)
     floating = vars(tab).get(FLOAT_MARK)
     if isinstance(floating, _Floating):
         floating.give_way(kind, error_title)
@@ -405,11 +450,32 @@ def claim(boss: FloatBoss, window_id: int, kind: Kind, error_title: str) -> Clai
     return Claim(pane, tab, kind)
 
 
+def claim_unfloated(boss: FloatBoss, window_id: int, kind: Kind) -> Claim | None:
+    """Window `window_id` and its tab, for a float of `kind` to open over now; None while the tab floats anything,
+    which stays open: a float that opens only when nothing floats (the Which-key popup), never in another's place.
+    Raises KittyInternalsMissing when kitty's objects lack what the float patches."""
+    pane, tab = _pane_and_tab(boss, window_id)
+    if isinstance(vars(tab).get(FLOAT_MARK), _Floating):
+        return None
+    return Claim(pane, tab, kind)
+
+
+def _pane_and_tab(boss: FloatBoss, window_id: int) -> tuple[KittyWindow, KittyTab]:
+    """Window `window_id` and its tab, once both are known to have what the float patches (KittyInternalsMissing)."""
+    require_attributes(boss, "boss", _BOSS_INTERNALS)
+    pane = boss.window_id_map[window_id]
+    require_attributes(pane, "window", _WINDOW_INTERNALS)
+    tab = pane.tabref()
+    assert tab is not None, f"window {window_id} is in no tab"
+    require_attributes(tab, "tab", _TAB_INTERNALS)
+    return pane, tab
+
+
 @contextmanager
 def pressed_again(window: KittyWindow, replaced: str | None) -> Generator[None]:
-    """While entered, a float of the kind named `replaced` opens nothing over `window` (claim): run the action a
-    float picked in the place of a `replaced` one inside it, and that float's key, picked again, closes it. None:
-    the float replaced nothing, and this does nothing."""
+    """While entered, a float of the kind named `replaced` opens nothing over `window` (claim): a Leader chord's leaf
+    runs inside it when a float of that kind gave way to the chord (leader_chord_target), so that float's key, run as
+    the leaf, only closes it. None: nothing gave way, and this does nothing."""
     if replaced is None:
         yield
         return
@@ -496,13 +562,23 @@ class Float:
     def give_way(self, kind: Kind, error_title: str) -> None:
         """Close for a float of `kind` opening in the tab. Of this float's kind, only close: its key toggles it. Of
         another, open that one over this float's window once this one has closed, its failures shown under
-        `error_title`, telling it this float's kind. Asked again before kitty closed it, the last one asked for wins."""
+        `error_title`. Asked again before kitty closed it, the last one asked for wins."""
         if kind.name == self._kitty.kind.name:
             self._successor = None
         else:
-            replaced = self._kitty.kind.name
-            self._successor = partial(_take_place, self._kitty.boss, self._pane.id, kind.reopen, error_title, replaced)
+            self._successor = partial(_take_place, self._kitty.boss, self._pane.id, kind.reopen, error_title)
         self._close()
+
+    def give_way_to_leader_chord(self) -> tuple[int, str] | None:
+        """Close for a Leader chord pressed in the tab, with nothing in this float's place, when this float's kind
+        gives way to it: its Target window's id and its kind's name, plain values whichever copy of this module made
+        it. None, left open, when its kind does not give way. A float asked for before kitty closed it is dropped."""
+        kind = self._kitty.kind
+        if not kind.gives_way_to_leader_chord:
+            return None
+        self._successor = None
+        self._close()
+        return self._pane.id, kind.name
 
     # -- kitty's callbacks: each failure closes the float -------------------------------------------------------
 
@@ -652,44 +728,46 @@ class _Patches:
             self._undo.pop()()
 
 
-def _take_place(
-    boss: FloatBoss, window_id: int, reopen: Callable[[int, str], None], error_title: str, replaced: str
-) -> None:
-    """Open a float over window `window_id` with `reopen`, in the place of one of the kind named `replaced` that
-    closed for it; a failure shows in kitty's error window under `error_title`."""
+def _take_place(boss: FloatBoss, window_id: int, reopen: Callable[[int], None], error_title: str) -> None:
+    """Open a float over window `window_id` with `reopen`, in the place of a float that closed for it; a failure shows
+    in kitty's error window under `error_title`."""
     if window_id not in boss.window_id_map:
         boss.show_error(error_title, f"The window (id {window_id}) closed before the float could open over it.")
         return
     try:
-        reopen(window_id, replaced)
-    except KittyInternalsMissing as error:
-        boss.show_error(error_title, str(error))
-    except Exception:  # kitty's timer would only log it
-        boss.show_error(error_title, traceback.format_exc())
+        reopen(window_id)
+    except Exception as error:  # kitty's timer would only log it
+        boss.show_error(error_title, failure_report(error))
 
 
 def _ignore_layout_visibility(_visible: bool) -> None:
     """The pane's set_visible_in_layout while floated over: the overlay sets the pane's visibility with its own."""
 
 
-def _launch_args(window_id: int, largest: BoxSize, argv: Sequence[str]) -> list[str]:
-    return ["--type=overlay", "--cwd=current", f"--next-to=id:{window_id}", f"--env={AREA_ENV}={value(largest)}", *argv]
+def _launch_args(window_id: int, argv: Sequence[str], *own: str) -> list[str]:
+    """kitty's `launch` arguments for an overlay over window `window_id` running `argv`, the float host's own options
+    `own` after the overlay's. No directory: kitty's `--cwd=current` scans /proc for the Target window's and rewrites
+    the command into `kitten ssh` over a `kitten ssh` pane, and the no-fork launch never applies it anyway. `argv` may
+    start with its caller's own `launch` options (the Pickers' `--color=…`), which kitty reads after these, before
+    the command."""
+    return ["--type=overlay", f"--next-to=id:{window_id}", *own, *argv]
 
 
-def _require(owner: object, label: str, paths: Sequence[str]) -> None:
-    """Raise KittyInternalsMissing naming the first dotted attribute path `owner` lacks."""
+def require_attributes(owner: object, label: str, paths: Sequence[str], relied_on_by: str = _RELIED_ON_BY) -> None:
+    """Raise KittyInternalsMissing, for `relied_on_by`, naming the first dotted attribute path `owner` lacks."""
     for path in paths:
         value = owner
         for name in path.split("."):
             if not hasattr(value, name):
-                raise KittyInternalsMissing(f"{label}.{path}")
+                raise KittyInternalsMissing(f"{label}.{path}", relied_on_by)
             value = getattr(value, name)
 
 
-def _require_fields(name: str, found: Sequence[str], needed: Sequence[str]) -> None:
-    """Raise KittyInternalsMissing naming `name` with the `needed` fields (or parameters) unless `found` is them."""
+def require_fields(name: str, found: Sequence[str], needed: Sequence[str], relied_on_by: str = _RELIED_ON_BY) -> None:
+    """Raise KittyInternalsMissing, for `relied_on_by`, naming `name` with the `needed` fields (or parameters) unless
+    `found` is them."""
     if tuple(found) != tuple(needed):
-        raise KittyInternalsMissing(f"{name}({', '.join(needed)})")
+        raise KittyInternalsMissing(f"{name}({', '.join(needed)})", relied_on_by)
 
 
 def _fields(named_tuple: object) -> tuple[str, ...]:
@@ -697,7 +775,8 @@ def _fields(named_tuple: object) -> tuple[str, ...]:
     return cast("tuple[str, ...]", getattr(named_tuple, "_fields", ()))
 
 
-def _parameters(function: object) -> tuple[str, ...]:
+def parameters(function: object) -> tuple[str, ...]:
+    """The parameter names of `function` as called (a bound method's without `self`); none when it has no signature."""
     try:
         return tuple(inspect.signature(cast("Callable[..., object]", function)).parameters)
     except (TypeError, ValueError):

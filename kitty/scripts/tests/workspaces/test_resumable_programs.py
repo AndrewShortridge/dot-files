@@ -19,6 +19,7 @@ from kitty_workspaces.resumable_programs import (
     NO_RESUMABLE_PROGRAMS,
     RULES_FILE,
     RulesError,
+    coding_agent,
     command_argv,
     load_rules,
     parse_rules,
@@ -104,6 +105,43 @@ class MatcherTest(unittest.TestCase):
         for argv in ((), ("sleep", "600"), ("bash",), ("vim", "x"), ("make", "install"), ("",)):
             with self.subTest(argv=argv):
                 self.assertIsNone(resumed(*argv))
+
+
+class CodingAgentTest(unittest.TestCase):
+    """Which coding agent a command line runs, for the Agent picker's coding agents at rest."""
+
+    def test_a_coding_agent_is_named_by_its_programs_basename_whatever_its_flags(self) -> None:
+        cases = {
+            ("claude",): "claude",
+            ("omp",): "omp",
+            ("/home/u/.local/bin/opi", "--model", "x"): "opi",
+            ("claude", "--print", "hi"): "claude",
+            ("omp", "--continue"): "omp",
+        }
+        for argv, agent in cases.items():
+            with self.subTest(argv=argv):
+                self.assertEqual(coding_agent(argv, RULES), agent)
+
+    def test_a_script_runtime_is_looked_past_to_its_script_as_a_snapshot_looks(self) -> None:
+        self.assertEqual(coding_agent(("bun", "/home/u/.bun/bin/omp"), RULES), "omp")
+        self.assertEqual(coding_agent(("python3", "/home/u/bin/claude", "--print", "hi"), RULES), "claude")
+        self.assertIsNone(coding_agent(("bun", "omp"), RULES))
+        self.assertIsNone(coding_agent(("bun", "run", "omp"), RULES))
+        self.assertIsNone(coding_agent(("node",), RULES))
+
+    def test_a_shell_an_editor_a_viewer_or_any_other_program_is_none(self) -> None:
+        for argv in ((), ("",), ("-zsh",), ("/bin/sh",), ("nvim", "omp"), ("less", "claude.log"), ("sleep", "600")):
+            with self.subTest(argv=argv):
+                self.assertIsNone(coding_agent(argv, RULES))
+
+    def test_with_no_resumable_programs_nothing_is_a_coding_agent(self) -> None:
+        self.assertIsNone(coding_agent(("claude",), NO_RESUMABLE_PROGRAMS))
+
+    def test_a_missing_rules_file_says_what_it_means_to_its_reader(self) -> None:
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            load_rules(Path(directory) / "missing.json", stderr, consequence="no agent is listed at rest")
+        self.assertIn("no Resumable programs, no agent is listed at rest: cannot use", stderr.getvalue())
 
 
 class CommandArgvTest(unittest.TestCase):

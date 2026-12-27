@@ -17,53 +17,45 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Generator, Sequence
-from contextlib import contextmanager
 from pathlib import Path
-from typing import ClassVar, Final, Self, cast
+from typing import Final, cast
 
 from drawer_live import private_drawer
 from kitty_remote.live_testing import (
-    REPO,
+    KeyPress,
     KittyInstance,
     LiveKittyTestCase,
-    open_which_key,
     poll,
+    screen_text_lines,
+    shows,
     skip_unless_live,
     type_text,
     wait_until,
 )
-from picker_live import KITTEN, MARKER, open_picker, open_picker_asked, screen_lines, shows
+from picker_live import (
+    KITTEN,
+    MARKER,
+    MS,
+    RUNTIME_DIR,
+    WARM_UP,
+    PrivateRuntimeKitty,
+    TracedKitty,
+    first_line,
+    key_press_to_first_frame_us,
+    kitten_action_to_handler_us,
+    number,
+    numbers,
+    open_picker,
+    open_picker_asked,
+)
 from pickers.frecency import load
-from pickers.json_object import JsonObject, parse_json
 from pickers.launcher import BINARY, ROW_FILE_PREFIX, TRACE_LOG, usage_store
 from pickers.protocol import ACCENT_SLOT, BORDER_SLOT, MATCH_SLOT, MUTED_SLOT, SELECTED_SLOT
 from pickers.theme import LAUNCH_COLOURS
-from which_key_live import checkout_ctrl_space, which_key_from_checkout
+from which_key_live import LEADER, checkout_leader_map
 
 CONF: Final = ("map ctrl+shift+t new_tab_with_cwd",)
 """A direct key for a Command the Chord spec also binds (`␣ t`), as the user's kitty.conf has it."""
-RUNTIME_DIR: Final = "runtime"
-"""A private kitty's $XDG_RUNTIME_DIR, in its config dir: its row files and trace log never land in yours."""
-
-
-class PrivateRuntimeKitty(KittyInstance):
-    """A private kitty (KittyInstance.private: its kitty.conf lines and all) with its own $XDG_RUNTIME_DIR."""
-
-    ENV: ClassVar[tuple[str, ...]] = ()
-    """More of kitty's own environment, as `name=value`."""
-
-    @classmethod
-    @contextmanager
-    def running(cls, argv: Sequence[str], address: str, config_dir: Path, log_name: str) -> Generator[Self]:
-        """KittyInstance.running, $XDG_RUNTIME_DIR in `config_dir` (RUNTIME_DIR, made once) and ENV set; Wayland's
-        socket is still found in the caller's runtime dir, WAYLAND_DISPLAY made a path to it."""
-        runtime_dir = config_dir / RUNTIME_DIR
-        runtime_dir.mkdir(mode=0o700, exist_ok=True)
-        wayland = Path(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
-        env = ["env", f"XDG_RUNTIME_DIR={runtime_dir}", f"WAYLAND_DISPLAY={wayland}", *cls.ENV]
-        with super().running([*env, *argv], address, config_dir, log_name) as instance:
-            yield instance
 
 
 class _PaletteCase(LiveKittyTestCase):
@@ -91,7 +83,7 @@ class _PaletteCase(LiveKittyTestCase):
 
     def line_with(self, window_id: int, text: str) -> str | None:
         """The first line on screen holding `text`."""
-        lines = screen_lines(self.kitty, window_id)
+        lines = screen_text_lines(self.kitty, window_id)
         return None if lines is None else next((line for line in lines if text in line), None)
 
     def new_row_files(self) -> set[Path]:
@@ -265,7 +257,7 @@ class LiveCommandPaletteTest(_PaletteCase):
         self.kitty.press("escape", palette)
         self.closes(palette)
 
-    def test_typing_go_to_finds_the_three_go_to_commands(self) -> None:
+    def test_typing_go_to_finds_the_four_go_to_commands(self) -> None:
         """No "go to" Command is run here: their actions name the live config's kitten."""
         palette = open_picker(self, self.kitty, "commands")
         type_text(self.kitty.address, "go to")
@@ -303,27 +295,13 @@ class LiveCommandPaletteTest(_PaletteCase):
         self.assertEqual(self.new_row_files(), set())
         self.assertLogClean(self.kitty)
 
-    def test_ctrl_space_question_mark_opens_the_palette(self) -> None:
-        self.enterContext(checkout_ctrl_space())
-        open_which_key(self.kitty, which_key_from_checkout(self.kitty))
-        before = self.kitty.window_ids()
-        type_text(self.kitty.address, "?")
-        palette = self.kitty.opened_since(before, timeout_s=5)
-        assert palette is not None, f"the palette never opened; kitty's log:\n{self.kitty.log.read_text()}"
-        self.assertIsNotNone(
-            poll(lambda: shows(self.kitty, palette, "Command palette")), self.kitty.screen_text(palette)
-        )
-        self.kitty.press("escape", palette)
-        self.closes(palette)
-        self.assertLogClean(self.kitty)
-
 
 HARMLESS: Final = "scroll home"
 HARMLESS_ACTION: Final = "scroll_home"
 """A Command that changes nothing in a fresh pane."""
 FIRST_ROW_LINE: Final = 4
 """The first row's line in a full box, counted from 1 as the terminal reports it."""
-GO_TO: Final = ("go to window", "go to tab", "go to workspace")
+GO_TO: Final = ("go to window", "go to tab", "go to agent", "go to workspace")
 """The Command palette's "go to" Commands' titles."""
 GO_TO_PAGES: Final = 8
 """How many pages of matches the "go to" test reads at most: `go to` also matches the numbered Go to tab and Go to
@@ -338,6 +316,30 @@ def click(line: int) -> str:
 
 
 DRAWER_LINES: Final = 10
+
+
+@skip_unless_live("PICKER_LIVE")
+class LeaderChordPaletteTest(_PaletteCase):
+    """The palette opened by its Leader chord: this checkout's ctrl+space map (the launcher), its keys handed to kitty's
+    key dispatch as one turn of kitty's main loop."""
+
+    def start_kitty(self) -> KittyInstance:
+        conf = (*CONF, checkout_leader_map(self))
+        return self.enterContext(PrivateRuntimeKitty.private(conf, prefix="picker-chord-live-"))
+
+    def test_ctrl_space_question_mark_opens_the_palette_over_the_target_window(self) -> None:
+        before = self.kitty.window_ids()
+        self.kitty.dispatch_keys([LEADER, KeyPress.typing("?")])
+        palette = self.kitty.opened_since(before, timeout_s=5)
+        assert palette is not None, f"the palette never opened; kitty's log:\n{self.kitty.log.read_text()}"
+        self.assertIsNotNone(
+            poll(lambda: shows(self.kitty, palette, "Command palette")), self.kitty.screen_text(palette)
+        )
+        in_tab = {window["id"] for window in self.kitty.ls()[0]["tabs"][0]["windows"]}
+        self.assertLessEqual({self.target, palette}, in_tab, "the palette is not in the Target window's tab")
+        self.kitty.press("escape", palette)
+        self.closes(palette)
+        self.assertLogClean(self.kitty)
 
 
 @skip_unless_live("PICKER_LIVE")
@@ -363,47 +365,6 @@ class LiveDrawerPaletteTest(_PaletteCase):
         self.assertTrue(wait_until(lambda: self.kitty.window_ids() == {self.other}), self.kitty.window_ids())
 
 
-WARM_UP: Final = REPO / "scripts" / "picker_warmup_watcher.py"
-MS: Final = 1_000
-"""Microseconds in a millisecond: the trace line's unit."""
-
-
-class TracedKitty(PrivateRuntimeKitty):
-    """A private kitty started with KITTY_PICKER_TRACE=1: kitty itself must have it (kitty.conf `env` reaches only
-    its children), and KittyInstance.running drops the caller's KITTY_ variables."""
-
-    ENV: ClassVar[tuple[str, ...]] = ("KITTY_PICKER_TRACE=1",)
-
-
-def first_line(log: Path) -> JsonObject | None:
-    """The first line of `log`, parsed; None until one is there whole."""
-    try:
-        with log.open("rb") as file:
-            line = file.readline()
-    except FileNotFoundError:
-        return None
-    if not line.endswith(b"\n"):
-        return None
-    value = parse_json(line.decode())
-    assert isinstance(value, JsonObject), f"the trace line is {value!r}"
-    return value
-
-
-def number(line: JsonObject, name: str) -> int:
-    value = line[name]
-    assert isinstance(value, int), f"{name} is {value!r}"
-    return value
-
-
-def numbers(line: JsonObject, name: str) -> list[int]:
-    value = line[name]
-    assert isinstance(value, list), f"{name} is {value!r}"
-    items = cast("list[object]", value)
-    whole = [item for item in items if isinstance(item, int)]
-    assert len(whole) == len(items), f"{name} is {value!r}"
-    return whole
-
-
 @skip_unless_live("PICKER_LIVE")
 class LiveTraceTest(_PaletteCase):
     """The latency budgets, met: the first open after a traced kitty starts (with the start-up warm-up), its query
@@ -426,14 +387,13 @@ class LiveTraceTest(_PaletteCase):
 
         line = poll(lambda: first_line(log))
         assert line is not None, "no trace line"
-        before_handler = (number(line, "start_ns") - asked) // 1_000
-        first_frame = number(line, "first_frame_us")
+        to_first_frame = key_press_to_first_frame_us(line, asked)
         print(
-            f"\ntrace: {json.dumps(line)}\nthe kitten action sent to the handler's start: {before_handler} µs; "
-            f"to the first frame: {before_handler + first_frame} µs"
+            f"\ntrace: {json.dumps(line)}\nthe kitten action sent to the handler's start: "
+            f"{kitten_action_to_handler_us(line, asked)} µs; to the first frame: {to_first_frame} µs"
         )
         self.assertEqual((line["title"], line["end"]), ("Command palette", "run"))
-        self.assertLessEqual(before_handler + first_frame, 16 * MS, "the key press to the first frame")
+        self.assertLessEqual(to_first_frame, 16 * MS, "the key press to the first frame")
         self.assertLessEqual(number(line, "launcher_us"), 3 * MS, "the warm launcher, on the first open after a start")
         self.assertLessEqual(number(line, "exec_to_frame_us"), 5 * MS, "the binary's start to its first frame")
         keys = numbers(line, "keys_us")

@@ -19,6 +19,15 @@ pub(crate) fn row(title: &str, search: &[&str]) -> Row {
   }
 }
 
+/// A row titled `x` whose footer shows `fields`, none of them searched, as the Agent picker writes them.
+pub(crate) fn footed(fields: &[&str]) -> Row {
+  Row {
+    title: "x".to_owned(),
+    footer: fields.iter().map(|&text| field(text, false)).collect(),
+    ..Row::default()
+  }
+}
+
 /// A Command's row as the launcher writes it: its keys and (searched) category on the right, its help and
 /// (searched) action in the footer.
 pub(crate) fn command(title: &str, keys: &str, category: &str, action: &str) -> Row {

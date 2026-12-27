@@ -1,17 +1,24 @@
-"""What the Picker tests share besides the float host's fakes (float_fakes): the time, and kitty's windows, tabs,
-Sessions and Boss as the Window, Tab and Session pickers read them and the Session picker's load mode loads them."""
+"""What the Picker tests share besides the float host's fakes (float_fakes): the time, kitty's windows, tabs,
+Sessions and Boss as the Window, Tab, Agent and Session pickers read them and the Session picker's load mode loads
+them, and a float host kitty with the Picker's binary installed, as the launcher opens a Picker in it."""
 
 from __future__ import annotations
 
+import stat
+import tempfile
+import unittest
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Final
+from typing import Final, Generic, TypeVar
 
-from float_fakes import ActionRunningBoss, FakeBordersModule, FakeTab, FakeWindow
-from kitty_float.host import KittyWindow, Later
+from float_fakes import OVERLAY_ID, ActionRunningBoss, FakeBordersModule, FakeTab, FakeWindow, Kitty
+from kitty_float.host import KittyWindow, Later, LeaderChordTarget, leader_chord_target
+from kitty_float.runner import combine_against
+from pickers.launcher import ROW_FILE_PREFIX
+from pickers.protocol import REPLY_VAR, VERSION
 from pickers.session_load import KittySession, Loader
 from pickers.sessions import Places, Restored
 from pickers.windows import ListedTab
@@ -22,6 +29,18 @@ HOME: Final = "/home/user"
 """The home directory the Window picker shows as `~`."""
 DOCK_EDGE: Final = "left"
 """What a fake WindowList says of a dock: kitty returns its dock group."""
+LEADER_CHORD_TITLE: Final = "Leader chord failed"
+"""What the Leader chord's failures show under, as the launcher shows them."""
+
+
+def run_reply(row: int) -> str:
+    """The binary's reply that runs row `row`."""
+    return f'{{"version":{VERSION},"run":{row}}}'
+
+
+def delete_reply(row: int) -> str:
+    """The binary's reply that deletes row `row`."""
+    return f'{{"version":{VERSION},"delete":{row}}}'
 
 
 @dataclass
@@ -49,12 +68,17 @@ class FakeWindowList:
 
     windows: list[FakeKittyWindow]
     docks: frozenset[int] = frozenset()
+    os_window_docks: frozenset[int] = frozenset()
+    """The docks among `docks` that dock to the OS window, not the tab."""
 
     def __iter__(self) -> Iterator[FakeKittyWindow]:
         return iter(self.windows)
 
     def dock_for_window_id(self, window_id: int) -> str | None:
         return DOCK_EDGE if window_id in self.docks else None
+
+    def iter_tab_windows(self) -> Iterator[FakeKittyWindow]:
+        return (window for window in self.windows if window.id not in self.os_window_docks)
 
 
 @dataclass
@@ -79,6 +103,13 @@ class FakeTabManager:
         return iter(self.tabs)
 
 
+class Unreadable:
+    """kitty's OS windows, which the test must not read."""
+
+    def __iter__(self) -> Iterator[FakeTabManager]:
+        raise AssertionError("kitty's windows were read")
+
+
 def kitty_tab(
     *windows: FakeKittyWindow,
     title: str = "",
@@ -86,10 +117,14 @@ def kitty_tab(
     active: int | None = None,
     docks: tuple[FakeKittyWindow, ...] = (),
     tab_id: int = 0,
+    os_window_docks: tuple[FakeKittyWindow, ...] = (),
 ) -> FakeKittyTab:
-    """Tab `tab_id` of `windows`, the one with id `active` its active window, hosting the dock windows `docks` (listed
-    after them, as kitty does)."""
-    window_list = FakeWindowList([*windows, *docks], frozenset(dock.id for dock in docks))
+    """Tab `tab_id` of `windows`, the one with id `active` its active window, hosting the dock windows `docks` and
+    the OS window's dock windows `os_window_docks` (listed after them, as kitty does)."""
+    hosted = (*docks, *os_window_docks)
+    window_list = FakeWindowList(
+        [*windows, *hosted], frozenset(dock.id for dock in hosted), frozenset(dock.id for dock in os_window_docks)
+    )
     active_window = next((window for window in windows if window.id == active), None)
     return FakeKittyTab(window_list, title, name, active_window, tab_id)
 
@@ -103,17 +138,22 @@ def float_windows(*window_ids: int) -> dict[int, FakeWindow]:
 @dataclass
 class WindowsBoss(ActionRunningBoss):
     """kitty's Boss as the Window picker uses it: its OS windows' tab managers, and focusing a window, which `log`
-    records as ("focus", window id, whether its OS window is raised)."""
+    records as ("focus", window id, whether its OS window is raised), and `activation_tokens` by the activation token
+    it carried."""
 
     tab_managers: list[FakeTabManager] = field(default_factory=list[FakeTabManager])
     log: list[tuple[object, ...]] = field(default_factory=list[tuple[object, ...]])
+    activation_tokens: list[str] = field(default_factory=list[str])
 
     @property
     def all_tab_managers(self) -> Iterator[FakeTabManager]:
         return iter(self.tab_managers)
 
-    def set_active_window(self, window: KittyWindow, switch_os_window_if_needed: bool = False) -> None:
+    def set_active_window(
+        self, window: KittyWindow, switch_os_window_if_needed: bool = False, *, activation_token: str = ""
+    ) -> None:
         self.log.append(("focus", window.id, switch_os_window_if_needed))
+        self.activation_tokens.append(activation_token)
 
 
 @dataclass
@@ -123,6 +163,18 @@ class RemoteWindowsBoss(WindowsBoss):
     def call_remote_control(self, self_window: None, args: tuple[str, ...]) -> object:
         self.log.append(("remote", *args))
         return None
+
+
+SWITCH_TO_BETA: Final = ("remote", "action", "goto_session workspaces/beta.kitty-session")
+"""The Workspaces port's switch to beta, as a RemoteWindowsBoss logs it."""
+
+
+@dataclass
+class ActivatingBoss(RemoteWindowsBoss):
+    """A RemoteWindowsBoss that also names the window it counts active (`Boss.active_window`), as a click on a waiting
+    notification reads it."""
+
+    active_window: KittyWindow | None = None
 
 
 @dataclass
@@ -275,6 +327,56 @@ def fake_loader(kitty: LoadingBoss, tabs: FakeLoadingTabs, later: Later) -> Load
     """Load mode's Loader over `kitty`, parsing with parse_session, a tab per tick of `later`, each tab's windows
     started without forking kitty into `tabs`."""
     return Loader(kitty, parse_session, later, partial(starting_without_fork, tabs))
+
+
+BossT = TypeVar("BossT", bound=ActionRunningBoss)
+
+
+class FloatHost(Generic[BossT]):
+    """A kitty whose float host is faked (float_fakes.Kitty), run by `boss`, with the Picker's binary installed in a
+    temporary runtime dir."""
+
+    def __init__(self, case: unittest.TestCase, kitty: Kitty, boss: BossT) -> None:
+        self.kitty = kitty
+        self.boss = boss
+        kitty.boss = boss
+        self.runtime_dir = Path(case.enterContext(tempfile.TemporaryDirectory()))
+        self.binary = self.runtime_dir / "bin" / "kitty-picker"
+        self.binary.parent.mkdir()
+        self.binary.write_text("#!/bin/sh\n")
+        self.binary.chmod(stat.S_IRWXU)
+
+    def overlay(self) -> FakeWindow:
+        return self.boss.window_id_map[OVERLAY_ID]
+
+    def row_files(self) -> list[Path]:
+        return sorted(self.runtime_dir.glob(f"{ROW_FILE_PREFIX}*"))
+
+    def reply(self, value: str) -> None:
+        """The binary replies, then exits: kitty closes the overlay, then runs what was left for later."""
+        overlay = self.overlay()
+        overlay.set_user_var(REPLY_VAR, value)
+        self.kitty.close(overlay)
+        self.kitty.tick()
+
+    def press_leader(self, over: int) -> LeaderChordTarget:
+        """`ctrl+space` pressed in window `over`, as the launcher takes the chord's Target window there
+        (leader_chord_target): a Picker over it gives way and closes, kitty then removing it. Where the chord goes."""
+        closing = len(self.boss.closing)
+        target = leader_chord_target(self.boss, over, LEADER_CHORD_TITLE)
+        for window in self.boss.closing[closing:]:
+            assert isinstance(window, FakeWindow)
+            self.kitty.close(window)
+        self.kitty.tick()
+        return target
+
+    def run_chord(self, target: LeaderChordTarget, action: str) -> None:
+        """A chord's leaf running `action` against the chord's Target window `target`, as the launcher runs one
+        (combine_against, with the kind of the float that gave way to the chord), then kitty's later ticks."""
+        window = self.boss.window_id_map[target.window_id]
+        show = partial(self.boss.show_error, LEADER_CHORD_TITLE)
+        _ = combine_against(self.boss, action, window, show, replaced=target.replaced)
+        self.kitty.tick()
 
 
 def places_under(home: Path, roots: tuple[Path, ...] = ()) -> Places:

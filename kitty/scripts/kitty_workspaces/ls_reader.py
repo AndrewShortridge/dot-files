@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import cast
 
-from kitty_remote.tree import OSWindow, Tab, Window, focused_os_window
+from kitty_remote.tree import OSWindow, Tab, Window, focused_os_window, os_window_dock_ids
 
 from kitty_workspaces.kitty_objects import SESSION_SKIP_VAR, internals_changed
 from kitty_workspaces.kitty_read import KittyRead, TabRead, WindowPlace, WindowReports, focused_last, runs_ssh
@@ -68,6 +68,7 @@ def _read_tab(tab: Tab, workspace: str | None) -> TabRead:
     groups = _layout_groups(tab)
     fields = _fields(tab)
     capture = _capture(tab, groups)
+    tab_windows = _tab_windows(tab)
     return TabRead(
         tab_id=tab["id"],
         workspace=workspace,
@@ -79,7 +80,14 @@ def _read_tab(tab: Tab, workspace: str | None) -> TabRead:
         capture=lambda reports: _with_reports(capture, reports),
         window_tab_ids=_window_tab_ids(tab, groups),
         active_window=lambda: _active_window(tab, groups),
+        tab_windows=lambda: tab_windows,
     )
+
+
+def _tab_windows(tab: Tab) -> tuple[int, ...]:
+    """The ids of the tab's windows but those of the OS-window docks, which `ls` lists with the tab showing them."""
+    os_window_docks = os_window_dock_ids(tab)
+    return tuple(window["id"] for window in tab["windows"] if window["id"] not in os_window_docks)
 
 
 def _active_window(tab: Tab, groups: tuple[tuple[int, ...], ...]) -> WindowPlace | None:

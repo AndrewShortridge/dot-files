@@ -29,9 +29,10 @@ from kitty_workspaces.snapshot_fakes import (
     no_repos,
 )
 from kitty_workspaces.terminal import screen_frame
+from kitty_workspaces_agents import AgentTable
 from kitty_workspaces_recipes import RecipeNames, recipes_changed
-from test_terminal import unmarked
-from text_cells import cell_width, strip_sgr
+from test_terminal import strip_sgr, unmarked
+from text_cells import cell_width
 
 UID = os.getuid()
 SIDEBAR_ID = 99
@@ -213,7 +214,7 @@ class RowStepTest(unittest.TestCase):
         self.loop = FakeMainLoop()
         self.names = RecipeNames()
         reader = KittyObjectReader(sidebar_kitty())
-        rows = SidebarRows(UID, self.kitty_pid, self.names, no_repos())
+        rows = SidebarRows(UID, self.kitty_pid, self.names, no_repos(), AgentTable())
         self.passes = RowPasses(reader, lambda: reader, rows, self.loop.arm, self.loop.clock)
         self.names.start(self.recipes.list, self.passes.recipe_saved)  # as sidebar_push.start_rows wires it
 

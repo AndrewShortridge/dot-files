@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import socket
 import statistics
@@ -18,21 +19,26 @@ import tempfile
 import time
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Final, cast
 
 from drawer_live import private_drawer
 from kitty_remote.fake_kitty import unused_address
-from kitty_remote.live_testing import QUIET_S, REPO, binary, real_conf_line, settled, wait_until
+from kitty_remote.live_testing import QUIET_S, REPO, binary, settled, wait_until
+from kitty_workspaces.agent_state import AgentMark
 from kitty_workspaces.domain import WorkspaceRow
-from kitty_workspaces.kitten_command import SIDEBAR_TOGGLE
+from kitty_workspaces.kitten_command import SIDEBAR_FOCUS, SIDEBAR_TOGGLE
 from kitty_workspaces.nudge import nudge_address
-from kitty_workspaces.row_codec import VERSION
+from kitty_workspaces.row_codec import ROWS_DID_NOT_FIT, VERSION
 from kitty_workspaces.sidebar_push import ROW_MAX_WAIT_S
+from kitty_workspaces.sidebar_view import AGENT_GLYPHS
 from kitty_workspaces.snapshot_pass import BUDGET_S
-from live_support import ALPHA, BETA, GAMMA, WATCHER, WorkspaceKitty
+from kitty_workspaces_agents import AgentState
+from live_support import ALPHA, BETA, GAMMA, WorkspaceKitty, private_kitty, report
 from repo_fixtures import new_repo
-from test_live_sidebar import LiveSidebarTestCase, rows
+from test_live_sidebar import LiveSidebarTestCase, rows, screen, selected_lines
+from test_terminal import state_colour
 
 _READ_LOGGER: Final = '''\
 """Logs each `ls` this process sends over remote control, with its outcome (test_live_sidebar_push)."""
@@ -70,6 +76,10 @@ _KITTY_UNREACHABLE_S: Final = 2.5
 """Longer than the Sidebar's remote-control timeout (KittyRemoteControl.timeout, 2 s)."""
 PUSH_BOUND_S: Final = 0.15
 """How soon a pushed change shows, the action included: the row step's burst timer (30 ms quiet, 100 ms at most)."""
+BLOCKED_REPORT: Final = f"printf '{report('blocked', kind='permission')}'"
+"""A shell command printing an OSC 7501 `blocked` report, as an agent asking for approval does."""
+CLEAR_REPORT: Final = f"printf '{report('clear')}'"
+"""A shell command printing the OSC 7501 clear of every record of its window."""
 _COST_RUNS: Final = 200
 _COST_KITTEN: Final = '''\
 """No-UI kitten for the live push tests: times the row step on kitty's main thread."""
@@ -118,13 +128,7 @@ def logged_kitty() -> Generator[tuple[WorkspaceKitty, Path]]:
         site = Path(scratch)
         (site / "sitecustomize.py").write_text(_READ_LOGGER.format(scripts=str(REPO / "scripts")))
         reads = site / "reads.jsonl"
-        conf = (
-            real_conf_line("tab_bar_filter"),
-            f"watcher {WATCHER}",
-            f"env PYTHONPATH={site}",
-            f"env SIDEBAR_READS_LOG={reads}",
-        )
-        with WorkspaceKitty.private(conf, prefix="ws-live-push-") as kitty:
+        with private_kitty(extra_conf=(f"env PYTHONPATH={site}", f"env SIDEBAR_READS_LOG={reads}")) as kitty:
             yield kitty, reads
 
 
@@ -260,6 +264,85 @@ class UnreachableKittyTest(PushTestCase):
         self.assertEqual(outcomes()[0], "ok", "no start-up read")
         self.assertShows(self.rendered(rows(ALPHA, (ALPHA, 2))))
         self.assertRefreshed(lambda: self.open(BETA), rows(BETA, (ALPHA, 2), (BETA, 2)))
+
+
+class AgentMarkPushTest(PushTestCase):
+    def alpha_window(self) -> int:
+        """The window of Workspace alpha's tab."""
+        alpha_tab = next(tab for tab in self.os_window()["tabs"] if tab["windows"][0]["session_name"] == ALPHA)
+        return alpha_tab["windows"][0]["id"]
+
+    def alpha_line(self) -> str:
+        """The Sidebar's line of Workspace alpha, with its SGR."""
+        return next(line for line in self.kitty.screen_text(self.sidebar, ansi=True).split("\n") if ALPHA in line)
+
+    def test_a_report_in_a_workspace_i_am_not_in_marks_its_row_within_the_push_bound(self) -> None:
+        self.open(ALPHA, BETA)
+        plain = rows(BETA, (ALPHA, 2), (BETA, 2))
+        self.show_sidebar(plain)
+        alpha_window = self.alpha_window()
+        blocked = (replace(plain[0], agent=AgentMark(AgentState.BLOCKED, 1)), plain[1])
+
+        self.assertRefreshed(lambda: self.kitty.send_text(f"{BLOCKED_REPORT}\r", alpha_window), blocked)
+        alpha_line = self.alpha_line()
+        colour = re.search(rf"\x1b\[([\d;]*)m{AGENT_GLYPHS[AgentState.BLOCKED]}", alpha_line)
+        assert colour is not None, f"the mark on {alpha_line!r} is drawn in the line's own look"
+        self.assertIn(state_colour(AgentState.BLOCKED), colour.group(1).split(";"), "kitty draws the mark red")
+        self.assertRefreshed(lambda: self.kitty.send_text(f"{CLEAR_REPORT}\r", alpha_window), plain)
+        settled(self.sidebar_reads, QUIET_S)
+        self.assertEqual(self.sidebar_reads(), ["ok"], "the mark came with the pushed rows, not a read of kitty")
+        self.assertLogClean(self.kitty)
+
+    def test_a_mark_of_one_agent_on_the_selected_row_keeps_its_colour_and_its_cells_out_of_the_bar(self) -> None:
+        self.open(ALPHA, BETA)
+        plain = rows(BETA, (ALPHA, 2), (BETA, 2))
+        self.show_sidebar(plain)
+        alpha_window = self.alpha_window()
+        blocked = (replace(plain[0], agent=AgentMark(AgentState.BLOCKED, 1)), plain[1])
+        self.assertRefreshed(lambda: self.kitty.send_text(f"{BLOCKED_REPORT}\r", alpha_window), blocked)
+
+        self.kitty.kitten(SIDEBAR_FOCUS)
+        self.assertSidebarFocused()
+        self.kitty.press("k")  # the selection starts on the active beta
+
+        alpha_shown = self.rendered(blocked)[1]
+        selected = wait_until(lambda: selected_lines(self.kitty, self.sidebar) == [alpha_shown])
+        self.assertTrue(selected, f"selected lines: {selected_lines(self.kitty, self.sidebar)}, not alpha's")
+        alpha_line = self.alpha_line()
+        # kitty draws the lone glyph across the space after it: both cells in one look, with no SGR between them.
+        drawn = re.search(rf"\x1b\[([\d;]*)m{re.escape(AGENT_GLYPHS[AgentState.BLOCKED])} \x1b\[([\d;]*)m2", alpha_line)
+        assert drawn is not None, f"on {alpha_line!r} the cell after the glyph is not in the glyph's look"
+        look, after = (group.split(";") for group in drawn.groups())
+        self.assertIn("27", look, "the glyph and its second cell leave the selection bar")
+        self.assertIn(state_colour(AgentState.BLOCKED), look, "kitty draws the mark red")
+        self.assertIn("7", after, "the selection bar resumes at the tab count")
+        self.assertLogClean(self.kitty)
+
+    def test_a_read_of_kitty_itself_shows_the_mark_a_push_showed(self) -> None:
+        self.open(ALPHA, BETA)
+        plain = rows(BETA, (ALPHA, 2), (BETA, 2))
+        self.show_sidebar(plain)
+        alpha_window = self.alpha_window()
+        blocked = (replace(plain[0], agent=AgentMark(AgentState.BLOCKED, 1)), plain[1])
+        self.assertRefreshed(lambda: self.kitty.send_text(f"{BLOCKED_REPORT}\r", alpha_window), blocked)
+        kitty_pid = parent_pid(window_pid(self.kitty, self.sidebar))
+
+        def read_once_after(count: int) -> Callable[[], bool]:
+            """Whether the Sidebar read kitty once, successfully, after its first `count` reads."""
+            return lambda: self.sidebar_reads()[count:] == ["ok"]
+
+        pushes = {"another version": bytes([VERSION + 1, 0]), "rows that did not fit": ROWS_DID_NOT_FIT}
+        for name, message in pushes.items():
+            with self.subTest(push=name):
+                read_once = read_once_after(len(self.sidebar_reads()))
+                with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+                    sender.sendto(message, nudge_address(os.getuid(), kitty_pid))
+                self.assertTrue(
+                    wait_until(read_once, 5.0), f"the Sidebar's reads: {self.sidebar_reads()}; it never read kitty"
+                )
+                # The screen showed the mark before the read: it must still show it once the read is drawn.
+                self.assertEqual(settled(lambda: screen(self.kitty, self.sidebar), QUIET_S), self.rendered(blocked))
+        self.assertLogClean(self.kitty)
 
 
 class NoSidebarTest(PushTestCase):

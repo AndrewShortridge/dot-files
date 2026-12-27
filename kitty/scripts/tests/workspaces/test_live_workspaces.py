@@ -9,12 +9,11 @@ Runs only with WORKSPACES_LIVE=1 in a Wayland session.
 from __future__ import annotations
 
 import unittest
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Final, cast
+from typing import Final
 
-from kitty_remote.live_testing import REPO, columns, settled, type_text, wait_until
-from kitty_remote.tree import Window, dock_window_ids
+from kitty_remote.live_testing import REPO, columns, settled, type_text, wait_until, window_cwd
+from kitty_remote.tree import dock_window_ids
 from kitty_workspaces.adapter import RECIPE_SUFFIX, SESSION_SKIP_VAR
 from kitty_workspaces.create import NAME_QUESTION
 from kitty_workspaces.kitten_command import NEXT, PREVIOUS, SAVE_RECIPE, SELECT, SIDEBAR_TOGGLE
@@ -88,11 +87,6 @@ class WorkspaceRecipeTest(LiveWorkspaceTestCase):
         self.assertEqual(tab["id"], new_tab["id"])
         self.assertEqual(len(tab["windows"]), 2)
         self.assertEqual(tab_sessions(tab), {BETA})
-
-
-def window_cwd(window: Window) -> str:
-    """The window's working directory; `ls` sends it, the tree's Window type leaves it out."""
-    return cast("str", cast("Mapping[str, object]", window)["cwd"])
 
 
 class WorkspaceCreateTest(LiveWorkspaceTestCase):

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Picker tests (scripts/pickers, scripts/picker_kitten.py): the protocol contract with
-# crates/picker, the Command palette's, the Workspace picker's, the Window picker's, the Tab picker's and the
-# Session picker's Picker sources (the ssh host enumeration against the fixtures in scripts/tests/ssh_hosts), and
+# crates/picker, the Command palette's, the Workspace picker's, the Window picker's, the Tab picker's, the Agent
+# picker's and the Session picker's Picker sources (the ssh host enumeration against the fixtures in scripts/tests/ssh_hosts), and
 # the launcher over the float host's fakes (scripts/tests/float/float_fakes.py). The live tests
 # reuse the Workspace suite's live support (scripts/tests/workspaces). Stdlib unittest.
 #

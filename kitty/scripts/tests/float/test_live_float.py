@@ -1,40 +1,34 @@
-"""Live float tests: a program floated over a tab in a private kitty, as the ctrl+space map runs it.
+"""Live float tests: a program floated over a tab in a private kitty by the float host (kitty_float.host).
 
 Each test builds a tab whose panes (and dock, standing in for the Sidebar)
-count the resizes (SIGWINCH) they get, then runs the float kitten over the
-first pane. The compositor re-tiles the private kitty as windows open and
-close, which resizes every pane: each float runs as a step from settled
-baselines, retried once if the OS window was resized meanwhile
-(live_testing.retry_on_compositor_resize). Most float float_stub.py, which asks for box sizes on keys (`1`
-30x8, `2` 50x12, `3` more than fits, `q` quits); one floats the real which-key
-popup. float_probe.py reads, in kitty's process, what remote control cannot:
-layout visibility, the box shown, the border rects kitty sends, the tab area
-and the installed patches. Runs only with WHICH_KEY_LIVE=1 in a Wayland session.
+count the resizes (SIGWINCH) they get, then runs stub_float_kitten.py over the
+first pane, which floats float_stub.py through the float host as the Which-key
+popup's launcher floats its binary (open_float: hidden until its program asks
+for a box); the stub asks for box sizes on keys (`1` 30x8,
+`2` 50x12, `3` more than fits, `q` quits). The compositor re-tiles the private
+kitty as windows open and close, which resizes every pane: each float runs as
+a step from settled baselines, retried once if the OS window was resized
+meanwhile (live_testing.retry_on_compositor_resize). float_probe.py reads, in
+kitty's process, what remote control cannot: layout visibility, the box shown,
+the border rects kitty sends, the tab area and the installed patches. Runs only
+with WHICH_KEY_LIVE=1 in a Wayland session.
 """
 
 from __future__ import annotations
 
-import json
-import os
 import sys
-import tempfile
 import time
 import unittest
 from collections.abc import Callable
 from itertools import count
 from pathlib import Path
-from typing import Final, cast
-from unittest import mock
+from typing import Final
 
 from float_probe import OverlayState, Probe
 from float_stub import QUIT, SIZES
-from kitty_float.geometry import CellSize, Rect, largest_box
-from kitty_float.host import MARGIN_CELLS
 from kitty_float.protocol import BoxSize, value
 from kitty_remote.live_testing import (
     QUIET_S,
-    REPO,
-    WHICH_KEY,
     KittyInstance,
     LiveKittyTestCase,
     real_conf_line,
@@ -43,12 +37,11 @@ from kitty_remote.live_testing import (
     skip_unless_live,
     wait_until,
 )
-from which_key_live import checkout_conf_line, which_key_with_chord
+from which_key_live import bottom_right_box, largest_box_of, run_probe
 
-FLOAT_KITTEN: Final = REPO / "scripts" / "which_key_float.py"
 HERE: Final = Path(__file__).resolve().parent
+STUB_FLOAT_KITTEN: Final = HERE / "stub_float_kitten.py"
 STUB: Final = HERE / "float_stub.py"
-PROBE: Final = HERE / "float_probe.py"
 COUNTER: Final = HERE / "winch_counter.py"
 REAL_OPTIONS: Final = (
     "enabled_layouts",
@@ -119,13 +112,13 @@ class LiveFloatTestCase(LiveKittyTestCase):
 
     # -- the float ------------------------------------------------------------------------------------------------
 
-    def floating(self, step: Callable[[int], None], *, opens: Callable[[], int] | None = None) -> None:
-        """Run `step` on a float opened (by `opens`, default the stub) from fresh baselines; once more if the
-        compositor resized kitty during a failing try. The float is closed after each try."""
+    def floating(self, step: Callable[[int], None]) -> None:
+        """Run `step` on the stub's float, opened from fresh baselines; once more if the compositor resized kitty
+        during a failing try. The float is closed after each try."""
 
         def attempt() -> None:
             self.take_baselines()
-            overlay = (opens or self.open_float)()
+            overlay = self.open_float()
             try:
                 step(overlay)
             finally:
@@ -136,12 +129,12 @@ class LiveFloatTestCase(LiveKittyTestCase):
         retry_on_compositor_resize(self.kitty, attempt)
 
     def open_float(self) -> int:
-        """Run the float kitten as the ctrl+space map does, with the stub; the overlay's id once the stub runs."""
+        """Float the stub over the focused pane (STUB_FLOAT_KITTEN); the overlay's id once the stub runs."""
         self.stub_log = self.scratch / f"stub-{next(self.stub_runs)}.log"
         before = self.kitty.window_ids()
-        self.kitty.action("kitten", str(FLOAT_KITTEN), sys.executable, str(STUB), str(self.stub_log))
+        self.kitty.action("kitten", str(STUB_FLOAT_KITTEN), sys.executable, str(STUB), str(self.stub_log))
         overlay = self.kitty.opened_since(before)
-        assert overlay is not None, "the float kitten opened no overlay"
+        assert overlay is not None, "the float host opened no overlay"
         self.assertTrue(wait_until(lambda: self.stub_log.exists() and "size" in self.stub_log.read_text()))
         return overlay
 
@@ -153,11 +146,7 @@ class LiveFloatTestCase(LiveKittyTestCase):
 
     def probe(self, overlay: int) -> Probe:
         """The float over the first pane as kitty sees it; `overlay` 0 before one opens."""
-        out = self.scratch / "probe.json"
-        out.unlink(missing_ok=True)
-        self.kitty.action("kitten", str(PROBE), str(out), str(overlay), str(self.panes[0]))
-        self.assertTrue(wait_until(out.exists), "the probe kitten never ran")
-        return cast("Probe", json.loads(out.read_text()))
+        return run_probe(self.kitty, self.scratch / "probe.json", overlay, self.panes[0])
 
     def overlay_state(self, overlay: int) -> OverlayState:
         state = self.probe(overlay)["overlay"]
@@ -190,10 +179,7 @@ class LiveFloatTestCase(LiveKittyTestCase):
     def assertAnchoredBottomRight(self, probe: Probe, size: BoxSize) -> None:
         overlay = probe["overlay"]
         assert overlay is not None and overlay["box"] is not None, f"no box: {probe}"
-        area, (cell_width, cell_height) = Rect(*probe["area"]), probe["cell"]
-        right, bottom = area.right - MARGIN_CELLS * cell_width, area.bottom - MARGIN_CELLS * cell_height
-        box = [right - size.columns * cell_width, bottom - size.lines * cell_height, right, bottom]
-        self.assertEqual(overlay["box"], box)
+        self.assertEqual(overlay["box"], bottom_right_box(probe, size))
         self.assertEqual(overlay["screen"], [size.columns, size.lines])
         self.assertTrue(probe["pane_visible"])
 
@@ -224,7 +210,7 @@ class ThreeSplitTest(LiveFloatTestCase):
         hidden = self.probe(overlay)
         self.assertHidden(hidden)
         self.assertEqual(self.kitty.size(overlay), self.sizes_before[0])
-        largest = _largest(hidden)
+        largest = largest_box_of(hidden)
         self.assertIn(f"area {value(largest)}", self.stub_log.read_text().splitlines())
         self.assertNoPaneResized()
 
@@ -240,7 +226,7 @@ class ThreeSplitTest(LiveFloatTestCase):
     def test_resizing_the_kitty_window_keeps_the_box_anchored_and_clamped(self) -> None:
         self.kitty.settle()
         overlay = self.open_float()
-        largest = _largest(self.probe(overlay))
+        largest = largest_box_of(self.probe(overlay))
         self.request(overlay, TOO_BIG, largest)
         area_before = self.probe(overlay)["area"]
 
@@ -251,7 +237,7 @@ class ThreeSplitTest(LiveFloatTestCase):
             "the compositor never resized the kitty window",
         )
         probe = settled(lambda: self.probe(overlay), QUIET_S)
-        resized = _largest(probe)
+        resized = largest_box_of(probe)
         self.assertNotEqual(resized, largest)
         self.assertEqual(self.kitty.size(overlay), (resized.columns, resized.lines))
         self.assertAnchoredBottomRight(probe, resized)
@@ -266,15 +252,15 @@ class ThreeSplitTest(LiveFloatTestCase):
         self.floating(show_then_close)
         self.assertLogClean(self.kitty)
 
-    def test_the_leader_again_closes_the_float_instead_of_opening_another(self) -> None:
-        def leader_again(overlay: int) -> None:
+    def test_the_same_float_again_closes_it_instead_of_opening_another(self) -> None:
+        def again(overlay: int) -> None:
             before = self.kitty.window_ids()
-            self.kitty.action("kitten", str(FLOAT_KITTEN), sys.executable, str(STUB), str(self.stub_log))
+            self.kitty.action("kitten", str(STUB_FLOAT_KITTEN), sys.executable, str(STUB), str(self.stub_log))
             self.assertTrue(wait_until(lambda: overlay not in self.kitty.window_ids()), "the open float stayed")
             self.assertEqual(self.kitty.window_ids(), before - {overlay})
             self.assertRestored(self.probe(overlay))
 
-        self.floating(leader_again)
+        self.floating(again)
         self.assertLogClean(self.kitty)
 
 
@@ -302,53 +288,6 @@ class HiddenFloatTest(LiveFloatTestCase):
 
         self.open_tab(VSPLIT)
         self.floating(hidden)
-
-
-class FastChordTest(LiveFloatTestCase):
-    """A chord typed before the which-key popup's delay dispatches without the box ever showing."""
-
-    def setUp(self) -> None:
-        self.which_key_log = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="float-live-"))) / "which_key"
-        self.enterContext(mock.patch.dict(os.environ, {"WK_TEST_LOG": str(self.which_key_log)}))
-        super().setUp()
-        self.open_tab(VSPLIT)
-
-    def test_a_fast_chord_dispatches_with_no_box_and_no_pane_resized(self) -> None:
-        marker = self.scratch / "chord-ran"
-        chord_kitten = self.scratch / "chord_kitten.py"
-        chord_kitten.write_text(
-            "def main(args):\n    pass\n\n\n"
-            "def handle_result(args, answer, target_window_id, boss):\n"
-            f"    __import__('pathlib').Path({str(marker)!r}).touch()\n\n\n"
-            "handle_result.no_ui = True\n"
-        )
-        which_key = which_key_with_chord(self.kitty, "z", f"kitten {chord_kitten}")
-
-        def open_popup_and_type_the_chord() -> int:
-            marker.unlink(missing_ok=True)
-            self.which_key_log.unlink(missing_ok=True)
-            name, *args = checkout_conf_line("map ctrl+space").split()[2:]
-            before = self.kitty.window_ids()
-            self.kitty.action(name, *(str(which_key) if arg == str(WHICH_KEY) else arg for arg in args))
-            popup = self.kitty.opened_since(before)
-            assert popup is not None, "the which-key popup never opened"
-            self.kitty.press("z", popup)
-            return popup
-
-        def dispatched_unseen(popup: int) -> None:
-            self.assertTrue(wait_until(marker.exists, timeout_s=5), "the chord never ran")
-            self.assertTrue(wait_until(lambda: popup not in self.kitty.window_ids()), "the popup stayed open")
-            self.assertNotIn("t_draw", self.which_key_log.read_text())
-            self.assertRestored(self.probe(popup))
-            self.assertNoPaneResized()
-
-        self.floating(dispatched_unseen, opens=open_popup_and_type_the_chord)
-        self.assertLogClean(self.kitty)
-
-
-def _largest(probe: Probe) -> BoxSize:
-    """The largest box the probed tab area holds."""
-    return largest_box(Rect(*probe["area"]), CellSize(*probe["cell"]), MARGIN_CELLS)
 
 
 if __name__ == "__main__":

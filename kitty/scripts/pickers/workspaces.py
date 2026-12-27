@@ -96,7 +96,7 @@ class RemoteControlled(RemoteControlBoss, Protocol):
 REMOTE_CONTROL: Final = (RemoteControlled, "Boss.call_remote_control")
 
 
-def workspaces_port(boss: PickerBoss) -> Workspaces:
+def workspaces_port(boss: object) -> Workspaces:
     """The Workspaces port over kitty's Boss `boss`, in its process; raises KittyInternalsMissing when the Boss
     cannot run remote-control commands."""
     if not isinstance(boss, RemoteControlled):

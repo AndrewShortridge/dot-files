@@ -41,15 +41,16 @@ RECIPES_DIR: Final = "workspaces"
 RECIPE_SUFFIX: Final = ".kitty-session"
 SESSION_SKIP_VAR: Final = "ksession_skip"
 SIDEBAR_PROGRAM: Final = str(Path(__file__).resolve().parent.parent / "sidebar.py")
-LAUNCH_ARGS: Final = (
+SIDEBAR_DOCK_ARGS: Final = (
     "--type=os-window-dock",
     "--dock-edge=left",
     "--dock-size=24",
     "--dock-skip-focus",
     f"--var={SIDEBAR_VAR}=1",
     f"--var={SESSION_SKIP_VAR}=1",
-    shlex.quote(SIDEBAR_PROGRAM),
 )
+"""Where kitty docks the Sidebar's window, and the vars that mark it: `launch`'s options, before the program."""
+LAUNCH_ARGS: Final = (*SIDEBAR_DOCK_ARGS, shlex.quote(SIDEBAR_PROGRAM))
 CLOSE_PROGRAM: Final = str(Path(__file__).resolve().parent.parent / "workspace_close.py")
 
 

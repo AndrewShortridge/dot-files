@@ -1,9 +1,11 @@
-# The Picker's Rust side (ADR-0001): a pure `picker` library and the thin `kitty-picker` binary over it.
+# The Rust side of the Picker (ADR-0001) and the Which-key popup (ADR-0007): the pure `picker` and `which_key`
+# libraries, the `kitty_picker` package holding the thin binaries over them, `kitty-picker` and `kitty-which-key`, and
+# `crate_graph`, the crate-graph walk the libraries' boundary tests share (a dev-dependency only).
 # rustfmt.toml and clippy.toml live in crates/, not here: rustfmt and clippy read the nearest one up the tree, and
 # one here would also restyle the nested scripts/ksession-rs repository.
 
 [workspace]
-members = ["crates/picker", "crates/kitty_picker"]
+members = ["crates/picker", "crates/which_key", "crates/kitty_picker", "crates/crate_graph"]
 exclude = ["scripts/ksession-rs"] # its own repository and Cargo project, not a member
 resolver = "3"
 
@@ -15,16 +17,21 @@ publish = false
 
 [workspace.dependencies]
 picker = { path = "crates/picker" }
+which_key = { path = "crates/which_key" }
+crate_graph = { path = "crates/crate_graph" }
 base64 = "0.22.1"
 # Benches only (crates/picker/benches): without its default plotting and rayon.
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 crossterm = "0.29.0"
 fastrand = "2.3.0"
 nucleo-matcher = "0.3.1"
-# Already in the build through crossterm; the binary's trace reads CLOCK_MONOTONIC and moves stderr with it.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "stdio", "time"] }
+# Already in the build through crossterm; kitty-picker's trace reads CLOCK_MONOTONIC and moves stderr with it, and
+# kitty-which-key reads its size and sets its modes on stdout's terminal alone (termios), never opening /dev/tty.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "stdio", "time", "termios"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
+# Already in the build through crossterm; kitty-which-key hears SIGWINCH without reading its terminal's input.
+signal-hook = "0.3.18"
 unicode-segmentation = "1.13.3"
 unicode-width = "0.2.2"
 
@@ -40,4 +47,10 @@ cognitive_complexity = "warn"
 lto = true
 codegen-units = 1
 strip = true
-# panic stays "unwind", so the binary's terminal guard restores the terminal on a panic.
+# panic stays "unwind", so each binary's terminal guard restores the terminal on a panic.
+
+# which_key's tests frame levels holding texts past 65,535 cells (`tests/property.rs`), each frame about 0.1 s
+# unoptimized: optimized, the whole `cargo test` runs in 2.9 s instead of 9 s, with debug assertions and overflow
+# checks still on and every level kept. The cost: rebuilding which_key for tests takes 4.1 s instead of 1.7 s.
+[profile.test.package.which_key]
+opt-level = 2

@@ -31,24 +31,31 @@ from float_fakes import (
     box_at_bottom_right,
 )
 from kitty_float.geometry import CellSize, Rect, square_outlines_under
-from kitty_float.host import FLOAT_MARK, KittyInternalsMissing, KittyWindow, load_internals
+from kitty_float.host import (
+    FLOAT_MARK,
+    Claim,
+    Kind,
+    KittyInternalsMissing,
+    KittyWindow,
+    claim_unfloated,
+    load_internals,
+)
 from kitty_float.protocol import AREA_ENV, BOX_VAR, BoxSize
 
 
 class HiddenUntilRequestTest(unittest.TestCase):
     def test_launches_an_overlay_over_the_pane_with_the_largest_box_in_its_environment(self) -> None:
         kitty = Kitty()
-        kitty.open(["kitten", "which_key.py"])
+        kitty.open(["stub", "--flag"])
         (args,) = kitty.launched
         self.assertEqual(
             list(args),
             [
                 "--type=overlay",
-                "--cwd=current",
                 f"--next-to=id:{PANE_ID}",
                 f"--env={AREA_ENV}=78x28",
-                "kitten",
-                "which_key.py",
+                "stub",
+                "--flag",
             ],
         )
 
@@ -237,6 +244,28 @@ class OneFloatPerTabTest(unittest.TestCase):
         self.assertEqual(vars(kitty.tab), tab_before | {"layouts": kitty.tab.layouts})
         self.assertEqual(kitty.last_borders(), BORDERS)
         self.assertIsNotNone(kitty.open(over=OTHER_PANE_ID))  # the tab floats again once that one closed
+
+
+class UnfloatedClaimTest(unittest.TestCase):
+    """A float that opens only while its tab floats nothing (the Which-key popup), never in another's place."""
+
+    KIND = Kind("unfloated", lambda _window_id: None, gives_way_to_leader_chord=True)
+
+    def test_a_tab_floating_something_gives_no_claim_and_its_float_stays_open(self) -> None:
+        kitty = Kitty()
+        kitty.open_overlay()
+
+        self.assertIsNone(claim_unfloated(kitty.boss, PANE_ID, self.KIND))
+        self.assertIsNone(claim_unfloated(kitty.boss, OTHER_PANE_ID, self.KIND))
+
+        self.assertEqual(kitty.boss.closing, [])
+
+    def test_a_tab_floating_nothing_gives_the_window_and_its_tab(self) -> None:
+        kitty = Kitty()
+
+        claimed = claim_unfloated(kitty.boss, PANE_ID, self.KIND)
+
+        self.assertEqual(claimed, Claim(kitty.pane, kitty.tab, self.KIND))
 
 
 class MovedToAnotherTabTest(unittest.TestCase):

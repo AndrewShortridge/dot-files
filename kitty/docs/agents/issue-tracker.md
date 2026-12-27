@@ -7,8 +7,9 @@ Issues and PRDs for this repo live as markdown files in `.scratch/`.
 - One feature per directory: `.scratch/<feature-slug>/`
 - The PRD is `.scratch/<feature-slug>/PRD.md`
 - Implementation issues are `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`
-- Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
+- Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings and the closed states)
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
+- A feature whose PRD is `done` or `superseded` moves to `.scratch/archive/<feature-slug>/`; one with open issues stays where it is
 
 ## When a skill says "publish to the issue tracker"
 

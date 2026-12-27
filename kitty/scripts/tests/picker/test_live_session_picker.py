@@ -21,9 +21,9 @@ import time
 from pathlib import Path
 from typing import Final
 
-from kitty_remote.live_testing import LiveKittyTestCase, skip_unless_live, wait_until
+from kitty_remote.live_testing import LiveKittyTestCase, shows, skip_unless_live, wait_until
 from live_support import WorkspaceKitty, private_kitty
-from picker_live import ls_field, open_on, private_session_home, shows
+from picker_live import ls_field, open_on, private_session_home
 from pickers.launcher import BINARY
 from pickers.sessions import PROJECT_CLASS
 

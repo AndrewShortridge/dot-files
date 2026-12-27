@@ -27,6 +27,25 @@ the Workspace kitten's `save-recipe` as well as by the pass) until the window
 closes; in the Main kitty they go through the change tracker, which also
 marks the window's Workspace changed.
 
+In every kitty, each change of a window's program status records, kitty's
+own clears included (`on_program_status_change`), goes to the Agent table
+(kitty_workspaces_agents.PROCESS_AGENTS, ADR-0006), stamped with the time
+it was told (kitty_workspaces_agents.agent_clock), and a closed window
+leaves it (`on_close`): kitty tells no change for a window that closes. The
+handler updates the table first and starts no process. kitty marks the tab
+bar dirty right after, which runs the row step, so the Sidebar shows each
+Workspace's agent mark. Then, only when the window's Agent state changed,
+the change goes to the waiting notification (NOTIFICATIONS, started at
+load; kitty_workspaces.waiting_notification): an Agent that starts waiting
+while its OS window is not focused raises one desktop notification through
+kitty's notification manager. That alone reads more of the window (its OS
+window, then its tab), and its failures never reach the table. The table
+holds the id of the notification up, and hands it back with the window's
+next change of state, which withdraws or replaces it, or on close, when it
+is withdrawn (NOTIFICATIONS.withdraw). A click on
+the notification goes to its Agent through the go-to port, the Window
+picker's way of going to a window (pickers.windows.notification_go_to).
+
 In a kitty that shows a Sidebar, a directory reported (`on_cwd_change`), a
 command finishing (`on_cmd_startstop`) and focus moving (`on_focus_change`,
 for the window left and the window entered) touch the Workspace repo of the
@@ -51,7 +70,8 @@ does kitty's exit, however it comes: the `atexit` hook registered at load
 runs on the quit action, on the last window closing and on SIGTERM, where
 `on_quit` covers only the first.
 
-kitty runs this file with runpy in its own process, so it adds its own
+kitty runs this file with runpy in its own process (once: a reload of kitty's
+config does not run it again), so it adds its own
 directory to sys.path, once (the Sidebar autostart watcher may have already),
 to import kitty_workspaces. kitty catches exceptions from neither
 `on_tab_bar_dirty` nor its timers, so every entry point catches and prints.
@@ -64,7 +84,7 @@ import os
 import sys
 import traceback
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 sys.path.extend({os.path.dirname(os.path.abspath(__file__))}.difference(sys.path))
 
@@ -74,9 +94,12 @@ from kitty_workspaces.nudge import LISTENING_VAR
 from kitty_workspaces.sidebar_push import RowPasses, start_rows, this_kittys_rows
 from kitty_workspaces.snapshot_pass import MainKitty, start
 from kitty_workspaces.transports import RemoteControlBoss
+from kitty_workspaces.waiting_notification import WaitingNotifications
 from kitty_workspaces.workspace_repos import REPO_TOUCHED_VAR
+from kitty_workspaces_agents import PROCESS_AGENTS, agent_clock
 from kitty_workspaces_recency import PROCESS_RECENCY
 from kitty_workspaces_reports import PROCESS_REPORTS
+from pickers.windows import notification_go_to
 
 if TYPE_CHECKING:
     from kitty_workspaces.change_tracker import ChangeTracker
@@ -88,6 +111,8 @@ _row_passes: RowPasses | None = None
 """This kitty's row step; None only when it could not start."""
 _reads_focus = True
 """False once kitty_objects reported that kitty's internals moved; Workspace recency then stops."""
+NOTIFICATIONS: Final = WaitingNotifications()
+"""This kitty's waiting notification: started at load, told each change of Agent state."""
 
 
 def on_load(boss: RemoteControlBoss, _data: object) -> None:
@@ -100,6 +125,10 @@ def on_load(boss: RemoteControlBoss, _data: object) -> None:
         rows = this_kittys_rows(boss)
         _row_passes = start_rows(boss, rows)
         atexit.register(rows.repos.close)
+    except Exception:
+        traceback.print_exc()
+    try:
+        NOTIFICATIONS.start(boss, notification_go_to(boss))
     except Exception:
         traceback.print_exc()
 
@@ -182,9 +211,23 @@ def on_set_user_var(_boss: object, _window: object, data: Mapping[str, object]) 
         traceback.print_exc()
 
 
+def on_program_status_change(_boss: object, window: KittyWindowRef, data: Mapping[str, object]) -> None:
+    try:
+        change = PROCESS_AGENTS.reported(window.id, data.get("program_status"), agent_clock())
+    except Exception:
+        traceback.print_exc()
+        return
+    try:
+        if change is not None and (notification := NOTIFICATIONS.changed(window, change)) is not None:
+            PROCESS_AGENTS.notified(window.id, notification)
+    except Exception:
+        traceback.print_exc()
+
+
 def on_close(_boss: object, window: KittyWindowRef, _data: object) -> None:
     try:
         PROCESS_REPORTS.forget(window.id)
+        NOTIFICATIONS.withdraw(PROCESS_AGENTS.closed(window.id))
     except Exception:
         traceback.print_exc()
 

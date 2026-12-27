@@ -1,49 +1,47 @@
 # kittens/which_key_nav.py
-# Pure navigation + layout core for the which-key kitten (issue 03).
+# The Leader chord's navigation reducer and numbered-row filters.
 #
-# This module holds the STICKY half of the popup FSM as a pure function over an
-# explicit path-stack (`nav_step`), plus the minimal single-column layout
-# (`layout_block`) and key resolution (`resolve_key`). It is the testable core
-# of the sticky-popup slice: the driver in which_key.py imports it, and the unit
-# tests import it directly.
+# `nav_step` is a pure function over an explicit path-stack: what a key does at
+# the current level of the chord trie (descend, run a leaf, go up, end the
+# chord, or nothing). The numbered-row filters trim a level's "Go to tab" and
+# "Go to Workspace" rows to the live counts. The launcher (scripts/leader_chord,
+# chord_code.py) loads this file by path beside the Chord spec; the unit tests
+# import it directly.
 #
 # PURE: no kitty imports, no terminal, no I/O. Stdlib only, plus chord_keys
-# from <config>/scripts (on sys.path in the kitten and the tests alike: the key
-# name <-> glyph table it shares with the Command palette), so it imports under
-# plain python3 and the unit tests run with zero third-party deps.
-#
-# Slice boundaries (per PRD):
-#   - The WAIT_FIRST / 100ms timing half of the FSM is issue 04; this module is
-#     only the STICKY descent reducer (shown immediately).
-#   - The richer wcwidth / multi-column grid layout is issue 06; `layout_block`
-#     here is a deliberately minimal single-column block.
+# from <config>/scripts (on sys.path in the launcher's load and the tests
+# alike), so it imports under plain python3 and the unit tests run with zero
+# third-party deps.
 
-from chord_keys import char_to_key, display_key
+# Re-exported, not used here: the launcher's level builder reads display_key
+# from this module (chord_code.py), so a level shows keys through the
+# chord_keys copy the reducer imported.
+from chord_keys import display_key as display_key
 
-# Same dual import idiom as which_key.py: top-level when path-launched as a
-# custom kitten, package-qualified under the test sys.path.
+# Top-level when loaded by path beside the Chord spec, package-qualified under
+# the test sys.path.
 try:
-    from chord_trie import navigate, Leaf, Prefix, NO_MATCH
+    from chord_trie import navigate, Leaf, Prefix
     from which_key_spec import GOTO_TAB, GOTO_WORKSPACE
 except ImportError:  # imported as kittens.* under the test sys.path
-    from kittens.chord_trie import navigate, Leaf, Prefix, NO_MATCH
+    from kittens.chord_trie import navigate, Leaf, Prefix
     from kittens.which_key_spec import GOTO_TAB, GOTO_WORKSPACE
 
 
 # --- normalized control-key tokens -----------------------------------------
-# The driver passes these in directly from on_key for Esc / Backspace, distinct
+# The launcher hands Esc and Backspace to the reducer as these tokens, distinct
 # from any printable trie key name. They are intentionally not valid trie keys.
 KEY_ESC = "<esc>"
 KEY_BACKSPACE = "<backspace>"
 
 
-# --- STICKY decision result tags -------------------------------------------
-# Distinct from chord_trie's Prefix/Leaf so the driver branches on INTENT
-# (descend / dispatch / pop / cancel / stay), not on raw trie shape.
+# --- result tags -----------------------------------------------------------
+# Distinct from chord_trie's Prefix/Leaf so the launcher branches on INTENT
+# (descend / run / go up / end / nothing), not on raw trie shape.
 
 
 class Descend:
-    """nav_step result: key led into a sub-prefix; driver pushes + redraws."""
+    """nav_step result: key led into a sub-prefix; the chord goes one level down."""
 
     __slots__ = ("node",)
 
@@ -52,7 +50,7 @@ class Descend:
 
 
 class Dispatch:
-    """nav_step result: key chose a leaf; driver dispatches the action+exits."""
+    """nav_step result: key chose a leaf; the chord ends running its action."""
 
     __slots__ = ("action",)
 
@@ -61,7 +59,7 @@ class Dispatch:
 
 
 class Pop:
-    """nav_step result: Backspace above root; driver pops to `node` + redraws."""
+    """nav_step result: Backspace below the root; the chord goes up to `node`."""
 
     __slots__ = ("node",)
 
@@ -70,7 +68,7 @@ class Pop:
 
 
 class _Cancel:
-    """Singleton: Esc, or Backspace at root -> close popup with no action."""
+    """Singleton: Esc, or Backspace at the root -> the chord ends running nothing."""
 
     __slots__ = ()
 
@@ -79,7 +77,7 @@ class _Cancel:
 
 
 class _Stay:
-    """Singleton: unbound key -> ignore, popup stays open (no redraw needed)."""
+    """Singleton: unbound key -> ignored, the chord stays pending."""
 
     __slots__ = ()
 
@@ -91,18 +89,18 @@ CANCEL = _Cancel()
 STAY = _Stay()
 
 
-# --- nav_step (the testable STICKY reducer) --------------------------------
+# --- nav_step (the reducer) --------------------------------------------------
 
 
 def nav_step(stack, key):
-    """Pure STICKY-state transition.
+    """Pure state transition.
 
     `stack` is a non-empty list of trie Nodes: stack[0] is the root and
     stack[-1] is the current node. `key` is a normalized token — a trie key
-    name (already through char_to_key), KEY_ESC, or KEY_BACKSPACE.
+    name (kitty's name for the key), KEY_ESC, or KEY_BACKSPACE.
 
     Returns one of: Descend(child) / Dispatch(action) / Pop(parent) / CANCEL /
-    STAY. PURE — it does NOT mutate `stack`; the driver applies the push/pop
+    STAY. PURE — it does NOT mutate `stack`; the launcher applies the push/pop
     based on the result.
     """
     if key == KEY_ESC:
@@ -117,63 +115,22 @@ def nav_step(stack, key):
         return Descend(result.node)
     if isinstance(result, Leaf):
         return Dispatch(result.action)
-    # NO_MATCH: unbound key — popup stays open, nothing happens.
+    # NO_MATCH: unbound key — the chord stays pending, nothing happens.
     return STAY
 
 
-# --- spawn-window buffered-key decision (issue 07) -------------------------
-# When the overlay launches, a key the user typed before the Loop grabbed the
-# tty may already sit in the kitten's input buffer. The driver drains it on
-# startup and asks this PURE function what to do with each buffered token,
-# BEFORE the 100ms deadline is armed. The rule: a buffered key is honored only
-# if it maps to a real transition at the current (root) level — a Descend,
-# Dispatch, Pop, or an explicit cancel (Esc/Backspace). An unbound key (STAY)
-# is DROPPED rather than fed in, so a stray/garbled byte from the spawn race
-# never mis-dispatches into the wrong action or leaves a half-consumed chord.
-
-HONOR = "honor"  # apply this key through the normal _apply path
-DROP = "drop"  # discard this buffered key (unbound / unsafe)
-
-
-def buffered_key_decision(stack, key):
-    """Pure: decide the fate of a key found already buffered at spawn time.
-
-    Returns (HONOR, result) where result is the nav_step() outcome to apply,
-    or (DROP, STAY) when the key is unbound at the current level and must be
-    discarded rather than mis-dispatched.
-
-    Esc / Backspace are always honored (they are unambiguous control intents).
-    A bound key (Descend/Dispatch/Pop) is honored. NO_MATCH (STAY) -> DROP.
-    PURE — does NOT mutate `stack`; it only inspects via nav_step.
-    """
-    result = nav_step(stack, key)
-    if result is STAY:  # unbound at this level -> unsafe to apply
-        return (DROP, STAY)
-    return (HONOR, result)
-
-
-# --- soft-bell policy (issue 07) -------------------------------------------
-# An unbound key at the current level (once the popup is the active surface)
-# emits a soft (audible/visible) bell and leaves the popup open. A single tuned
-# constant, not runtime-configurable (same stance as DELAY_S). The driver
-# writes BEL ("\a") to the tty when this is on.
-SOFT_BELL = True
-BEL = "\a"
-
-
-# --- numbered-row filters (popup shows only targets that exist) -------------
+# --- numbered-row filters (the popup shows only targets that exist) --------
 # The spec binds `1`..`9` -> goto_tab N and `0` -> goto_tab -1 (last-visited
 # tab) at the root, and `g 1`..`g 9` -> select Workspace N, unconditionally;
-# the trie is static and cached, so those chords always dispatch. The POPUP,
+# the trie is static, so those chords always run. The Which-key popup,
 # however, should only list targets that really exist. These are pure display
 # filters over chord_trie.sections() output, each scoped to its own section so
 # a count never hides another node's digits (`g 0` stays regardless of tabs).
-# The driver feeds the live counts (fetched over remote control in the
-# background capture thread): the tabs `goto_tab N` can reach under
-# tab_bar_filter, and the open Workspaces. Unknown count (None: the socket
-# query failed, or the active tab is in no Workspace, where kitty also shows
-# the tabs of the Workspace switched to last) -> show everything rather than
-# hide valid chords.
+# The launcher feeds the live counts (leader_chord.live_counts): the tabs
+# `goto_tab N` can reach under tab_bar_filter, and the open Workspaces.
+# Unknown count (None: the active tab is in no Workspace, where kitty also
+# shows the tabs of the Workspace switched to last) -> show everything rather
+# than hide valid chords.
 
 _DIGITS = frozenset("123456789")
 
@@ -223,81 +180,3 @@ def filter_numbered_sections(secs, tab_count, workspace_count):
             rows = filter_workspace_entries(rows, workspace_count)
         out.append((label, rows))
     return out
-
-
-# --- resolve_key (key-event -> spec key name; issue 08 cutover) -------------
-# The full migrated spec (issue 08) introduces shifted/named keys —
-# shift+h/j/k/l, shift+n/p/r/s, slash, shift+slash — that the plain glyph map
-# (char_to_key) cannot name. kitty's KeyEvent.matches("shift+h") /
-# matches("slash") DOES recognise those, but matches() is unreliable for
-# bar/minus typed as shift+\ etc., which the glyph map handles correctly.
-#
-# resolve_key bridges both: given the candidate key names valid at the current
-# node and a matches_fn (injected — the real driver passes key_event.matches,
-# tests pass a fake), it returns the first candidate whose matches_fn is True,
-# else falls back to char_to_key(text). Keeping the impure KeyEvent OUT of this
-# function makes the resolution unit-testable with a plain callable.
-
-
-def resolve_key(candidates, matches_fn, text):
-    """Pure: resolve a key-event to a spec key name.
-
-    `candidates` is the ordered list of key names valid at the current node
-    (node.order). `matches_fn(candidate) -> bool` reports whether the live
-    key-event matches that kitty key name (the driver injects
-    key_event.matches). `text` is the key-event's printable text, used for the
-    glyph fallback.
-
-    Resolution order:
-      1. The first `candidate` in declared order for which matches_fn(candidate)
-         is True (handles shift+h, slash, shift+slash, plain letters typed with
-         no glyph remap).
-      2. Otherwise char_to_key(text) (handles '|' -> bar, '-' -> minus, and any
-         plain printable not surfaced via matches).
-
-    Returns the resolved key name, or "" when nothing resolves (unbound key
-    with no usable text) — the driver treats "" as STAY/no-op.
-    """
-    for candidate in candidates:
-        try:
-            if matches_fn(candidate):
-                return candidate
-        except Exception:
-            # A malformed candidate name must not abort resolution; skip it.
-            continue
-    return char_to_key(text)
-
-
-# --- layout_block (minimal single-column layout; issue 06 replaces) --------
-
-_SEP = "->"  # plain ASCII separator; wcwidth concerns are deferred to issue 06
-
-
-def layout_block(entries):
-    """Render trie `entries` (chord_trie.entries(node) -> [(key, desc,
-    is_group)]) into an aligned single-column block: list[str].
-
-    - Plain (leaf) rows come first in declared order, then `+group` rows in
-      declared order. Stable partition: order within each class is preserved.
-      (Full groups-last grid layout is issue 06; this is the minimal version.)
-    - The key column renders display_key(key); group rows prefix it with '+'.
-      The label column is the description for leaves, the group name for groups.
-    - The key column is left-aligned/padded to the max key-cell width so the
-      separators line up. No truncation / multi-column logic (issue 06).
-    """
-    # Stable partition: plain rows first, then group rows, order preserved.
-    plain = [(k, d, g) for (k, d, g) in entries if not g]
-    groups = [(k, d, g) for (k, d, g) in entries if g]
-    ordered = plain + groups
-
-    # Build the key cell for each row (group rows get a leading '+').
-    cells = []
-    for key, desc, is_group in ordered:
-        keycell = ("+" + display_key(key)) if is_group else display_key(key)
-        cells.append((keycell, desc))
-
-    width = max((len(kc) for kc, _ in cells), default=0)
-    lines = []
-    for keycell, label in cells:
-        lines.append("%s  %s  %s" % (keycell.ljust(width), _SEP, label))
-    return lines

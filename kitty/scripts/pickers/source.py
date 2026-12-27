@@ -49,10 +49,11 @@ def failure_title(title: str) -> str:
     return f"{title} failed"
 
 
-def missing_internals(boss: object, parts: Iterable[Part]) -> KittyInternalsMissing:
-    """The KittyInternalsMissing naming each of `parts` kitty's Boss `boss` lacks, in order."""
+def missing_internals(boss: object, parts: Iterable[Part], relied_on_by: str = RELIED_ON_BY) -> KittyInternalsMissing:
+    """The KittyInternalsMissing naming each of `parts` kitty's Boss `boss` lacks, in order, which `relied_on_by`
+    relies on."""
     missing = (name for part, name in parts if not isinstance(boss, part))
-    return KittyInternalsMissing(", ".join(missing), RELIED_ON_BY)
+    return KittyInternalsMissing(", ".join(missing), relied_on_by)
 
 
 class PickerSource(Protocol):

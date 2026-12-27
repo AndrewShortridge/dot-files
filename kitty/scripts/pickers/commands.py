@@ -37,9 +37,9 @@ from typing import Final, Protocol, cast
 
 from chord_keys import display_key
 from kitty_float.host import KittyInternalsMissing, KittyWindow
+from kitty_float.last_built import LastBuilt
 
 from pickers.frecency import frecent_first
-from pickers.last_built import LastBuilt
 from pickers.protocol import Field, Row
 from pickers.source import RELIED_ON_BY, Opening, PickerBoss, kitty_function, kitty_options
 

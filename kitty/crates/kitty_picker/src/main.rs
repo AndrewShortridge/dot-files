@@ -23,7 +23,6 @@
 //! overlay out: `kitty_float/spawn.py`), the binary reads that fd to end-of-file before it touches the terminal:
 //! kitty has then sized the overlay as the box, so the first frame is drawn at the box's size.
 
-use std::ffi::OsString;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -39,13 +38,14 @@ use crossterm::event::{
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor};
 use crossterm::terminal::{self, Clear, ClearType};
 use crossterm::{Command, execute, queue};
+use kitty_picker::clock::{launcher_stamp, monotonic_ns};
+use kitty_picker::ready::{READY_ENV, wait_for_kitty};
 use picker::layout::{Ink, Labels, Style, frame, row_slots, slot_at};
 use picker::protocol::{
-  ACCENT_SLOT, BORDER_SLOT, MATCH_SLOT, MUTED_SLOT, READY_ENV, Reply, RowFile, SELECTED_SLOT, parse_row_file,
+  ACCENT_SLOT, BORDER_SLOT, MATCH_SLOT, MUTED_SLOT, Reply, RowFile, SELECTED_SLOT, parse_row_file,
 };
 use picker::state::{Key, Outcome, State};
 use picker::trace::{End, Recorder};
-use rustix::time::{ClockId, clock_gettime};
 
 fn main() -> ExitCode {
   let Some((launched, path)) = arguments(std::env::args().skip(1)) else {
@@ -53,7 +53,7 @@ fn main() -> ExitCode {
     return ExitCode::from(2);
   };
   // When the launcher asked kitty for the overlay, and when this started, while traced.
-  let started = launched.map(|launched| (launched, now()));
+  let started = launched.map(|launched| (launched, monotonic_ns()));
   let mut row_file = match read_row_file(&path) {
     Ok(row_file) => row_file,
     Err(message) => return reply_error(&message),
@@ -62,7 +62,7 @@ fn main() -> ExitCode {
     Ok(tracer) => tracer,
     Err(message) => return reply_error(&message),
   };
-  match wait_for_kitty(std::env::var_os(READY_ENV)) {
+  match wait_for_kitty(std::env::var_os(READY_ENV).as_deref(), "kitty-picker") {
     Ok(true) => tracer.stamp(Recorder::waited),
     Ok(false) => {}
     Err(message) => {
@@ -88,7 +88,7 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Option<(Option<u64>, Str
   match (args.next(), args.next(), args.next()) {
     (Some(path), None, None) => Some((None, path)),
     (Some(flag), Some(path), None) => {
-      let launched = flag.strip_prefix("--trace=")?.parse().ok()?;
+      let launched = launcher_stamp(&flag)?;
       Some((Some(launched), path))
     }
     _ => None,
@@ -98,23 +98,6 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Option<(Option<u64>, Str
 fn read_row_file(path: &str) -> Result<RowFile, String> {
   let text = std::fs::read_to_string(path).map_err(|error| format!("kitty-picker cannot read {path}: {error}"))?;
   parse_row_file(&text).map_err(|error| error.to_string())
-}
-
-/// Wait until the fd `ready` names reaches end-of-file: kitty has sized the overlay as the box. Whether there was
-/// one to wait on; an error names an fd that cannot be read.
-fn wait_for_kitty(ready: Option<OsString>) -> Result<bool, String> {
-  let Some(ready) = ready else {
-    return Ok(false);
-  };
-  let fd: u32 = ready
-    .to_str()
-    .and_then(|fd| fd.parse().ok())
-    .ok_or_else(|| format!("kitty-picker: {READY_ENV} is not an fd: {}", ready.display()))?;
-  // `/dev/fd/<n>` opens the same pipe again: no unsafe adoption of a raw fd.
-  File::open(format!("/dev/fd/{fd}"))
-    .and_then(|mut pipe| io::copy(&mut pipe, &mut io::sink()))
-    .map(|_| true)
-    .map_err(|error| format!("kitty-picker cannot wait for kitty on fd {fd}: {error}"))
 }
 
 fn reply_error(message: &str) -> ExitCode {
@@ -194,15 +177,6 @@ fn run(row_file: RowFile, tracer: &mut Tracer) -> io::Result<Option<Reply>> {
   }
 }
 
-/// Now on `CLOCK_MONOTONIC`, in nanoseconds: the clock the launcher stamps on (Python's `time.monotonic_ns`).
-fn now() -> u64 {
-  let time = clock_gettime(ClockId::Monotonic);
-  // CLOCK_MONOTONIC counts up from boot: never negative, and its nanoseconds are below a second.
-  let seconds = u64::try_from(time.tv_sec).unwrap_or_default();
-  let nanoseconds = u64::try_from(time.tv_nsec).unwrap_or_default();
-  seconds * 1_000_000_000 + nanoseconds
-}
-
 /// The open's trace, while traced: its stamps, and the trace log the line goes to. Untraced, every call does
 /// nothing and reads no clock.
 struct Tracer(Option<(Recorder, File)>);
@@ -229,7 +203,7 @@ impl Tracer {
   /// Stamp `mark` now, while traced; untraced, no clock is read.
   fn stamp(&mut self, mark: fn(&mut Recorder, u64)) {
     if let Some((recorder, _)) = &mut self.0 {
-      mark(recorder, now());
+      mark(recorder, monotonic_ns());
     }
   }
 
@@ -528,17 +502,6 @@ mod tests {
       parsed(&["--trace=1234567", "/run/rows.json"]),
       Some((Some(1_234_567), "/run/rows.json".to_owned()))
     );
-  }
-
-  #[test]
-  fn waits_for_end_of_file_on_the_fd_kitty_names_and_not_without_one() {
-    use std::os::fd::AsRawFd as _;
-    let (reader, writer) = io::pipe().expect("a pipe");
-    drop(writer);
-    let fd = reader.as_raw_fd().to_string();
-    assert_eq!(wait_for_kitty(Some(fd.into())), Ok(true));
-    assert_eq!(wait_for_kitty(None), Ok(false));
-    assert!(wait_for_kitty(Some("stdin".into())).is_err());
   }
 
   #[test]

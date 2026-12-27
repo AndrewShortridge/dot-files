@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import unittest
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from kitty_workspaces.agent_state import AgentMark
 from kitty_workspaces.domain import OSWindowSnapshot, WorkspaceRow
 from kitty_workspaces.fakes import FakeWorkspaces, snapshot
 from kitty_workspaces.repo_status import RepoStatus
 from kitty_workspaces.sidebar import Sidebar
-from kitty_workspaces.sidebar_view import LineStyle, SidebarView
+from kitty_workspaces.sidebar_view import LineStyle, MarkStyle, SidebarView
 from kitty_workspaces.terminal_input import DOWN, ENTER, ESCAPE, LEFT_BUTTON, UP, Focus, InputEvent, Key, Mouse
+from kitty_workspaces_agents import AgentState
 
 SIDEBAR_ID = 9
 RELEASE = ("release_sidebar_focus",)
@@ -340,6 +342,38 @@ class RepoStatusRowsTest(unittest.TestCase):
             self.assertEqual(selected(sidebar), expected)
         sidebar.handle(Key("3"))
         self.assertEqual(workspaces.calls, [RELEASE, switch("gamma")])
+
+
+MARKED_ROWS = (
+    REPO_ROWS[0],
+    replace(REPO_ROWS[1], agent=AgentMark(AgentState.BLOCKED, 2)),
+    replace(REPO_ROWS[2], agent=AgentMark(AgentState.DONE, 1)),
+)
+"""REPO_ROWS with an agent mark on beta, two Agents blocked, and on gamma, one done."""
+
+
+class MarkedRowsTest(unittest.TestCase):
+    NARROW = 8
+    """Too narrow for beta's name beside its mark, wide enough for one cell of gamma's."""
+
+    def test_a_click_on_the_mark_of_a_row_in_a_narrow_sidebar_switches_to_its_workspace(self) -> None:
+        for y, name in ((3, "beta"), (5, "gamma")):
+            with self.subTest(name=name):
+                workspaces = kitty()
+                sidebar = started(workspaces)
+                sidebar.pushed(MARKED_ROWS)
+                line = sidebar.view(self.NARROW, HEIGHT).lines[y]
+                (mark,) = [located for located in line.marks if located.style is not MarkStyle.AD_HOC]
+                sidebar.handle(Mouse(LEFT_BUTTON, x=mark.start, y=y, pressed=True))
+                self.assertEqual(workspaces.calls, [switch(name)])
+
+    def test_a_click_on_the_repo_status_line_under_a_marked_row_switches_to_its_workspace(self) -> None:
+        workspaces = kitty()
+        sidebar = started(workspaces)
+        sidebar.pushed(MARKED_ROWS)
+        sidebar.view(self.NARROW, HEIGHT)
+        sidebar.handle(left_click(y=4))
+        self.assertEqual(workspaces.calls, [switch("beta")])
 
 
 if __name__ == "__main__":

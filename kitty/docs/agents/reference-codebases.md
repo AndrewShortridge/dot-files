@@ -11,6 +11,8 @@ Distilled findings, with file-level evidence and what applies to this config: `d
 | `reference/ghostling/` | [ghostty-org/ghostling](https://github.com/ghostty-org/ghostling) | Minimal terminal built on the libghostty C API (`main.c`) |
 | `reference/zed/` | [zed-industries/zed](https://github.com/zed-industries/zed) | GPUI, shared-state ownership, incremental derived views |
 | `reference/zen-term/` | [praxis-labs-io/zen-term](https://github.com/praxis-labs-io/zen-term) | macOS terminal on libghostty: panes, drawers, floats, workspaces, control protocol |
+| `reference/neorex/` | [alexrlocke/neorex](https://github.com/alexrlocke/neorex) | Neovim frontend (Zig) that shows each Neovim window in a terminal pane of its own: one background Neovim, pane hand-off by fd passing, multigrid rendering |
+| `reference/neopane/` | [spiritledsoftware/neopane](https://github.com/spiritledsoftware/neopane) | neorex's Rust successor: the same frontend behind a pane provider contract (tmux, zellij, Rex, herdr, Tern, your own), tab pages, attach from several terminals, latency budgets |
 
 ## Where to look
 
@@ -42,6 +44,19 @@ Distilled findings, with file-level evidence and what applies to this config: `d
 - `docs/control-protocol.md`, `docs/nvim-navigator-protocol.md`, `docs/nvim-theme-protocol.md`, `docs/design-system.md`.
 - `CLAUDE.md`, `docs/swift-conventions.md` — upstream conventions.
 
+### neorex
+- `src/daemon/Daemon.zig` — the event loop: Neovim redraws in, `reconcile` (a pane per window), then draw; `Session.zig` is its side of the terminal's control API.
+- `src/handoff/` — a helper in each pane passes its terminal's fd to the daemon (`SCM_RIGHTS`); terminal-agnostic.
+- `src/model/` — decisions as pure functions over plain values (`policy.zig`, `sizing.zig`, `layers.zig`), no I/O.
+- `src/nvim/windows.lua`, `src/nvim_ui/` — windows made external under `ext_multigrid`, grids, float groups, per-pane diff rendering.
+- `src/rex/` — the only terminal-specific part (WebSocket control client, layout tree).
+
+### neopane
+- `docs/capabilities.md`, `docs/adr/0006-*`, `docs/adr/0022-*` — what a terminal must provide (`open_beside`, `place_beside`, `resize`, `focus`, `report_layout`, `events`), as one-shot commands or a built-in speaking a socket.
+- `docs/latency.md` — trace points, per-path budgets (key, focus, split, resize) and measured baselines.
+- `src/providers/` — one module per terminal; `src/daemon/focus_gate.rs` — holding keys behind a window switch.
+- `docs/adr/0011-*`, `0012-*` — Neovim tab pages against external windows. `GLOSSARY.md` — its vocabulary.
+
 ## Refresh
 
 ```sh
@@ -56,4 +71,6 @@ git clone --depth 1 https://github.com/ghostty-org/ghostty.git
 git clone --depth 1 https://github.com/ghostty-org/ghostling.git
 git clone --depth 1 https://github.com/zed-industries/zed.git
 git clone --depth 1 https://github.com/praxis-labs-io/zen-term.git
+git clone --depth 1 https://github.com/alexrlocke/neorex.git
+git clone --depth 1 https://github.com/spiritledsoftware/neopane.git
 ```

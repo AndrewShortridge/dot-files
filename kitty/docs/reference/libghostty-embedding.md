@@ -291,10 +291,10 @@ Zig `App.Options` (`reference/ghostty/src/apprt/embedded.zig:30-100`): `wakeup`,
   (`reference/zen-term/docs/architecture.md`, "The backend"). Callbacks may arrive on the IO thread
   (ZenTerm's external IO callbacks "go to separate host callbacks on the IO thread", same file).
 - **Applies here.** kitty watchers are this config's effects table: a watcher file defines only the `on_*` hooks it
-  needs (`scripts/kitty_workspaces_watcher.py:69-140`), and kitty skips the rest [INFERENCE: kitty looks hooks up
+  needs (`scripts/kitty_workspaces_watcher.py:93-197`), and kitty skips the rest [INFERENCE: kitty looks hooks up
   by name]. Like libghostty callbacks they run on the thread that raised them, kitty's main thread, and the
   watcher's docstring records that "kitty catches exceptions from neither `on_tab_bar_dirty` nor its timers"
-  (`kitty_workspaces_watcher.py:28-32`). Same discipline as ZenTerm: record the event, schedule the work (the
+  (`kitty_workspaces_watcher.py:56-57`). Same discipline as ZenTerm: record the event, schedule the work (the
   watcher's burst timer), never close or create windows re-entrantly inside the hook.
 
 ### 9. A pulled, update-in-place render state with two-level dirty tracking
@@ -425,7 +425,7 @@ cannot be borrowed:
 | libghostty seam | kitty's nearest seam (as used here) | Borrowable? |
 |---|---|---|
 | Effects callbacks, NULL = ignore | Global watchers with `on_*` hooks (`kitty.conf` `watcher` lines; `scripts/kitty_workspaces_watcher.py`) | Yes, the discipline: optional hooks, run on kitty's thread, queue work out |
-| `action_cb` tagged union to host | Kitten `handle_result` running in kitty with `boss` (`scripts/picker_kitten.py:45`, `kittens/which_key.py:622-629`) | Yes: a typed request applied by the owner |
+| `action_cb` tagged union to host | Kitten `handle_result` running in kitty with `boss` (`scripts/picker_kitten.py:45`, `scripts/leader_chord_kitten.py:36`) | Yes: a typed request applied by the owner |
 | `ghostty_terminal_get`/`_get_multi` | Remote control commands framed `ESC P @kitty-cmd <json> ESC \` (`scripts/kitty_remote/client.py:7-8`) | Yes: batch reads, one round trip |
 | Render state with dirty rows and row ids | None. kitty draws its own windows; outside code sees text through remote control (`get-text`) [INFERENCE] | No; only inside this config's own drawn surfaces (the Picker, which-key box) |
 | Formatter (plain/VT/HTML) | `get-text` with ANSI escapes [INFERENCE] | Partly: text out, no styles-as-data |
