@@ -20,10 +20,11 @@ On each open it:
 
 One Picker floats per tab, and nothing is built for an open the float host
 turns down (host.claim). A Picker's key pressed while it is open closes it:
-its key map over the Picker, or its Leader chord in which-key, opened by the
-Leader in the Picker (host.pressed_again). Pressed while another Picker (or
-which-key) is open, it closes that one and opens over the same Target window
-once kitty has removed it (the float host's Kind).
+its key map over the Picker, or its Leader chord, whose Leader key closed the
+Picker (host.leader_chord_target) and whose leaf then opens nothing
+(host.pressed_again). Pressed while another Picker or the Which-key popup is
+open, it closes that one and opens over the same Target window once kitty has
+removed it (the float host's Kind).
 
 While the trace is on (World.trace: kitty started with KITTY_PICKER_TRACE=1),
 the row file also carries when the kitten's handler started and when the rows
@@ -39,6 +40,12 @@ reply from another protocol version, a vanished Target window, a row that
 cannot run or be deleted (source.RunFailed, source.DeleteFailed, their
 message alone), a run that cannot be recorded or a delete whose use cannot be
 forgotten. Nothing falls back to kitty's built-in palette.
+
+Given `next-waiting-agent` instead of a Picker source, it runs Next waiting
+agent (next_waiting_agent) from the same copy; when no Waiting agent other
+than the Target window exists, that opens the Agent picker over the Target
+window as the source's own name opens it (AGENT_PICKER), its World made only
+then.
 """
 
 from __future__ import annotations
@@ -57,9 +64,9 @@ from kitty_float.host import Kind, KittyInternals, KittyWindow, Placement, claim
 from kitty_float.host import KittyInternalsMissing as KittyInternalsMissing  # picker_kitten.py catches it from here
 from kitty_float.protocol import BoxSize
 from kitty_float.runner import RunAfterClose, require_combine
-from kitty_float.spawn import load_no_fork
+from kitty_float.spawn import INSTALL_DIR, load_no_fork, not_installed
 
-from pickers import commands, frecency, session_load, sessions, tabs, windows, workspaces
+from pickers import agents, commands, frecency, next_waiting_agent, session_load, sessions, tabs, windows, workspaces
 from pickers.files import write_new
 from pickers.protocol import (
     CHROME_LINES,
@@ -86,9 +93,8 @@ from pickers.source import (
 )
 from pickers.theme import LAUNCH_COLOURS
 
-BINARY: Final = Path.home() / ".local" / "bin" / "kitty-picker"
-"""Where `cargo install` puts the binary; not looked up on PATH, which kitty may start without ~/.local/bin."""
-INSTALL: Final = "cargo install --path ~/.config/kitty/crates/kitty_picker --root ~/.local"
+BINARY: Final = INSTALL_DIR / "kitty-picker"
+"""The Pickers' binary, where kitty_float.spawn.INSTALL puts it."""
 SourceFactory = Callable[[Opening], PickerSource]
 """A Picker source for one open: its Target window and the frecency ranks of its usage keys."""
 
@@ -106,11 +112,14 @@ class Registered:
     """The name of the source whose usage store this one shares, for rows run either way; None for its own."""
 
 
+AGENT_PICKER: Final = "agents"
+"""The Picker source Next waiting agent opens when no Waiting agent other than the Target window exists."""
 SOURCES: Final[Mapping[str, Registered]] = {
     "commands": Registered(commands.TITLE, commands.PLACEHOLDER, commands.source),
     "workspaces": Registered(workspaces.TITLE, workspaces.PLACEHOLDER, workspaces.source),
     "windows": Registered(windows.TITLE, windows.PLACEHOLDER, windows.source),
     "tabs": Registered(tabs.TITLE, tabs.PLACEHOLDER, tabs.source),
+    AGENT_PICKER: Registered(agents.TITLE, agents.PLACEHOLDER, agents.source),
     "sessions": Registered(sessions.TITLE, sessions.PLACEHOLDER, sessions.source),
     "load-session": Registered(session_load.TITLE, session_load.PLACEHOLDER, session_load.source, usage="sessions"),
 }
@@ -165,18 +174,40 @@ class World:
 def open_in_kitty(
     boss: PickerBoss, target_window_id: int, args: Sequence[str], error_title: str, started: int | None
 ) -> None:
-    """The kitten's entry: open the Picker source `args` names over window `target_window_id`; `started` is when
+    """The kitten's entry: open the Picker source `args` names over window `target_window_id`, or, for
+    next_waiting_agent.NEXT_WAITING_AGENT, run Next waiting agent from it (run_next_waiting_agent); `started` is when
     the kitten's handler started (time.monotonic_ns) while the trace is on, else None.
 
     A usage error shows in kitty's error window under `error_title`.
-    Raises KittyInternalsMissing when kitty lacks something the Pickers or the float rely on.
+    Raises KittyInternalsMissing when kitty lacks something the Pickers, the float or Next waiting agent rely on.
     """
-    if len(args) != 1 or args[0] not in SOURCES:
-        boss.show_error(error_title, f"usage: picker_kitten.py {'|'.join(SOURCES)} (got {list(args)})")
+    if len(args) == 1 and args[0] == next_waiting_agent.NEXT_WAITING_AGENT:
+        run_next_waiting_agent(boss, target_window_id, partial(_world, usage_name(AGENT_PICKER), started))
         return
-    require_combine(boss, RELIED_ON_BY)
+    if len(args) != 1 or args[0] not in SOURCES:
+        usage = "|".join((*SOURCES, next_waiting_agent.NEXT_WAITING_AGENT))
+        boss.show_error(error_title, f"usage: picker_kitten.py {usage} (got {list(args)})")
+        return
     name = args[0]
-    open_picker(boss, target_window_id, name, SOURCES[name], _world(usage_name(name), started))
+    _open_source(boss, target_window_id, name, partial(_world, usage_name(name), started))
+
+
+def run_next_waiting_agent(boss: PickerBoss, target_window_id: int, world: Callable[[], World]) -> None:
+    """Run Next waiting agent from window `target_window_id` (next_waiting_agent.in_kitty); with no Waiting agent other
+    than that window, open the Agent picker over it as its own chord does, in the World `world` makes then: going to
+    an Agent makes none, so it loads no kitty internals and opens no Picker.
+
+    Raises KittyInternalsMissing when kitty lacks something Next waiting agent, the Pickers or the float rely on.
+    """
+    open_agent_picker = partial(_open_source, boss, target_window_id, AGENT_PICKER, world)
+    next_waiting_agent.in_kitty(boss, target_window_id, open_agent_picker)
+
+
+def _open_source(boss: PickerBoss, target_window_id: int, name: str, world: Callable[[], World]) -> None:
+    """Open the Picker source `name` over window `target_window_id`, in the World `world` makes once kitty is known to
+    run the kitten inside `combine`."""
+    require_combine(boss, RELIED_ON_BY)
+    open_picker(boss, target_window_id, name, SOURCES[name], world())
 
 
 def usage_name(name: str) -> str:
@@ -216,12 +247,13 @@ def open_picker(boss: PickerBoss, target_window_id: int, name: str, registered: 
     """Open the Picker of the source `registered` as `name` over window `target_window_id`; failures show in kitty's
     error window. Raises KittyInternalsMissing when kitty lacks something the source or the float relies on."""
     error_title = failure_title(registered.title)
-    kind = Kind(KIND_PREFIX + name, _Reopening(boss, name, registered, world).reopen)
+    kind = Kind(KIND_PREFIX + name, _Reopening(boss, name, registered, world).reopen, gives_way_to_leader_chord=True)
     claimed = claim(boss, target_window_id, kind, error_title)
     if claimed is None:  # the tab floated something, which closes instead, or this Picker's key was pressed again
         return
-    if not os.access(world.binary, os.X_OK):
-        boss.show_error(error_title, f"{world.binary} is not installed. Install it with:\n\n    {INSTALL}")
+    report = not_installed(world.binary)
+    if report is not None:
+        boss.show_error(error_title, report)
         return
     source = registered.make(Opening(boss, target_window_id, _ranks(world)))
     rows = source.rows()
@@ -266,9 +298,8 @@ class _Reopening:
     registered: Registered
     world: World
 
-    def reopen(self, target_window_id: int, _replaced: str) -> None:
-        """Kind.reopen: open the Picker over window `target_window_id` once the float that gave way has closed; the
-        kind that float was makes no difference, since a row picked in it is not this Picker's key."""
+    def reopen(self, target_window_id: int) -> None:
+        """Kind.reopen: open the Picker over window `target_window_id` once the float that gave way has closed."""
         open_picker(self.boss, target_window_id, self.name, self.registered, self.world)
 
 

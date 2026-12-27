@@ -23,7 +23,17 @@ from drawer_live import private_drawer
 from kitty_drawer.flock_lock import try_flock
 from kitty_remote.client import RemoteControlError
 from kitty_remote.fake_kitty import unused_address
-from kitty_remote.live_testing import QUIET_S, RC, REPO, binary, settled, type_text, wait_until
+from kitty_remote.live_testing import (
+    QUIET_S,
+    RC,
+    REPO,
+    binary,
+    foreground_commands,
+    settled,
+    type_text,
+    wait_until,
+    window_cwd,
+)
 from kitty_remote.tree import OSWindow, Window
 from kitty_workspaces.main_kitty import lock_path
 from kitty_workspaces.ports import rows_in
@@ -150,16 +160,6 @@ def started_again(kitty: WorkspaceKitty, *args: str, log_name: str = "kitty-agai
 
 def workspace_names(kitty: WorkspaceKitty) -> list[str]:
     return [row.name for row in rows_in(kitty.workspaces, None)]
-
-
-def window_cwd(window: Window) -> str:
-    """The window's shell's directory; `ls` sends it, the tree's Window type leaves it out."""
-    return cast("str", cast("Mapping[str, object]", window)["cwd"])
-
-
-def foreground_commands(window: Window) -> list[list[str]]:
-    processes = cast("list[Mapping[str, object]]", cast("Mapping[str, object]", window)["foreground_processes"])
-    return [cast("list[str]", process["cmdline"]) for process in processes]
 
 
 def workspace_tabs(tree: Sequence[OSWindow], name: str) -> list[tuple[str, list[str]]]:

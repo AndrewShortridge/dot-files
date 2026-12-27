@@ -20,11 +20,19 @@ from pathlib import Path
 from typing import Final
 
 from kitty_float.host import KittyInternalsMissing
-from kitty_float.spawn import READY_ENV, READY_FD, SCOPE_DELAY_S, SESSION_WINDOW, NoFork
+from kitty_float.spawn import PIPE_ENV, PIPE_FD, READY_ENV, READY_FD, SCOPE_DELAY_S, SESSION_WINDOW, NoFork
 
 CLOSEFROM = 3
 """os.POSIX_SPAWN_CLOSEFROM in kitty's Python 3.14."""
 PID = 4242
+
+Identity = tuple[int, int]
+"""What an open fd is (st_dev, st_ino), whatever its number: both ends of one pipe share it."""
+
+
+def identity(fd: int) -> Identity:
+    stat = os.fstat(fd)
+    return stat.st_dev, stat.st_ino
 
 
 @dataclass
@@ -83,6 +91,10 @@ class FakePosixSpawn:
         self.calls: list[Spawned] = []
         self.ready: list[int] = []
         """The program's READY_FD, one per call: a copy of what the file actions put there."""
+        self.handed: list[dict[int, Identity]] = []
+        """What the program holds on each fd from READY_FD on, one per call: the file actions' dups done in order."""
+        self.sources: list[list[int]] = []
+        """The fds the dups onto READY_FD and on are copied from, in order, one list per call."""
 
     def __call__(
         self,
@@ -97,16 +109,26 @@ class FakePosixSpawn:
         setsigmask: Sequence[int],
     ) -> int:
         self.calls.append(Spawned(path, argv, env, file_actions, setsid, setsigdef, setsigmask))
+        handed: dict[int, Identity] = {}
+        sources: list[int] = []
         for action in file_actions:
             match action:
-                case (os.POSIX_SPAWN_DUP2, int(source), int(target)) if target == READY_FD:
-                    ready = os.dup(source)
-                    self.case.addCleanup(os.close, ready)
-                    os.set_blocking(ready, False)
-                    self.ready.append(ready)
+                case (os.POSIX_SPAWN_DUP2, int(source), int(target)) if target >= READY_FD:
+                    sources.append(source)
+                    handed[target] = handed[source] if source in handed else identity(source)
+                    if target == READY_FD:
+                        self._keep_ready(source)
                 case _:
                     pass
+        self.handed.append(handed)
+        self.sources.append(sources)
         return PID
+
+    def _keep_ready(self, source: int) -> None:
+        ready = os.dup(source)
+        self.case.addCleanup(os.close, ready)
+        os.set_blocking(ready, False)
+        self.ready.append(ready)
 
 
 class Pty:
@@ -166,6 +188,60 @@ class LaunchingTest(unittest.TestCase):
         expected_defaults = {signal.SIGINT, signal.SIGTERM, signal.SIGPIPE, signal.SIGXFSZ}
         self.assertEqual(set(spawned.setsigdef), expected_defaults)
         self.assertEqual(tuple(spawned.setsigmask), ())
+
+    def test_a_launchers_pipe_reaches_the_program_as_its_pipe_fd_named_in_its_environment(self) -> None:
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        self.addCleanup(os.close, write)
+        with self.no_fork.launching(read):
+            self.kitty.spawn(*spawn_args(self.pty.slave))
+        (spawned,) = self.posix_spawn.calls
+        self.assertEqual(spawned.env[PIPE_ENV], str(PIPE_FD))
+        _open_tty, *dups, closefrom = spawned.file_actions
+        self.assertEqual([action[2] for action in dups], [1, 2, READY_FD, PIPE_FD])
+        self.assertGreater(
+            min(self.posix_spawn.sources[0]), PIPE_FD, "copies above the fds they hand, so no dup overwrites one"
+        )
+        self.assertEqual(self.posix_spawn.handed[0][PIPE_FD], identity(read))
+        self.assertEqual(closefrom, (CLOSEFROM, PIPE_FD + 1), "every fd past the pipe closed")
+
+    def test_a_pipe_already_on_the_ready_fds_number_reaches_the_program_as_its_pipe_fd(self) -> None:
+        read, write = os.pipe()
+        self.addCleanup(os.close, write)
+        self.move_onto(READY_FD, read)  # kitty's own fd 3 free: os.pipe gave the launcher's pipe that number
+        with self.no_fork.launching(READY_FD):
+            self.kitty.spawn(*spawn_args(self.pty.slave))
+            (handed,) = self.posix_spawn.handed
+            (ready,) = self.posix_spawn.ready
+            self.assertNotEqual(identity(ready), identity(write))
+            self.assertEqual(handed, {READY_FD: identity(ready), PIPE_FD: identity(write)})
+            (copies,) = self.posix_spawn.sources
+            self.assertGreater(min(copies), PIPE_FD, "no dup's source is an fd a dup overwrites")
+            for copy in copies:
+                with self.assertRaises(OSError, msg="the copy closed once the program started"):
+                    os.fstat(copy)
+
+    def move_onto(self, fd: int, source: int) -> None:
+        """Move the open fd `source` onto `fd` until the test ends, putting back what `fd` held."""
+        if source == fd:
+            self.addCleanup(os.close, fd)
+            return
+        try:
+            held = os.dup(fd)
+        except OSError:
+            self.addCleanup(os.close, fd)
+        else:
+            self.addCleanup(os.close, held)
+            self.addCleanup(os.dup2, held, fd)
+        os.dup2(source, fd)
+        os.close(source)
+
+    def test_without_a_pipe_the_program_gets_no_pipe_fd(self) -> None:
+        with self.no_fork.launching():
+            self.kitty.spawn(*spawn_args(self.pty.slave))
+        (spawned,) = self.posix_spawn.calls
+        self.assertNotIn(PIPE_ENV, spawned.env)
+        self.assertNotIn(PIPE_FD, [action[2] for action in spawned.file_actions[1:-1]])
 
     def test_the_programs_ready_fd_reaches_end_of_file_once_the_launch_is_done(self) -> None:
         with self.no_fork.launching():
@@ -233,7 +309,10 @@ class StartingSessionWindowsTest(unittest.TestCase):
         self.assertEqual(spawned.env, {"HOME": "/home/u", "OPTS": "a=b"}, "kitty's environment, as it is")
         open_tty, *dups, closefrom = spawned.file_actions
         self.assertEqual(open_tty, (os.POSIX_SPAWN_OPEN, 0, os.ttyname(self.pty.slave), os.O_RDWR, 0))
-        self.assertEqual([action[1:] for action in dups], [(0, 1), (0, 2), (self.ready, READY_FD)])
+        self.assertEqual([action[1:] for action in dups[:2]], [(0, 1), (0, 2)])
+        self.assertEqual(dups[2][2], READY_FD)
+        self.assertGreater(min(self.posix_spawn.sources[0]), READY_FD, "a copy above the fd it hands")
+        self.assertEqual(self.posix_spawn.handed, [{READY_FD: identity(self.ready)}])
         self.assertEqual(closefrom, (CLOSEFROM, READY_FD + 1))
         self.assertTrue(spawned.setsid)
         self.assertEqual(set(spawned.setsigdef), {signal.SIGINT, signal.SIGTERM, signal.SIGPIPE, signal.SIGXFSZ})

@@ -2,9 +2,15 @@
 
 The Sidebar reads the Workspaces from kitty at start and after kitty could
 not be asked; in between, kitty pushes it the rows after each burst of
-changes (sidebar_push), switches made from the Sidebar included. Only pushed
-rows carry a Repo status (a second line, sidebar_view): a row the Sidebar
-read itself has none, so it is one line until the next push. Clicks map
+changes (sidebar_push), switches made from the Sidebar included. It also
+reads them when a push carries no rows it can show: rows that did not fit
+in a row message, or a message of another version. A row carries its agent
+mark whichever way it came: kitty's `ls` lists each window's program status
+records, which the read folds as the row step folds the Agent table's
+(kitty_snapshot), its count capped as a row message caps it
+(`row_codec.carried`). Only pushed rows carry a Repo status (a second line,
+sidebar_view): a row the Sidebar read itself has none, so it is one line
+until the next push. Clicks map
 through the lines on screen, so either line of a row selects it; keys move
 by Workspace.
 
@@ -27,12 +33,13 @@ cannot be listed, no row is marked.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Final
 
 from kitty_workspaces import terminal_input
 from kitty_workspaces.domain import OSWindowSnapshot, WorkspaceRow, active_row, ad_hoc_marked, workspace_rows
 from kitty_workspaces.ports import Workspaces
+from kitty_workspaces.row_codec import carried
 from kitty_workspaces.sidebar_view import SidebarView, render
 from kitty_workspaces.terminal_input import Focus, InputEvent, Key, Mouse
 from kitty_workspaces.workspace_order import numbered
@@ -114,7 +121,11 @@ class Sidebar:
             self._show(error)
             return None
         self._error = None
-        self._take(() if snapshot is None else ad_hoc_marked(workspace_rows(snapshot), self._recipe_names()))
+        if snapshot is None:
+            self._take(())
+            return None
+        rows = tuple(_carried(row) for row in workspace_rows(snapshot))
+        self._take(ad_hoc_marked(rows, self._recipe_names()))
         return snapshot
 
     def _recipe_names(self) -> frozenset[str] | None:
@@ -171,6 +182,12 @@ class Sidebar:
     def _show(self, error: Exception) -> None:
         """Show `error` until the Workspaces are read again."""
         self._error = str(error) or type(error).__name__
+
+
+def _carried(row: WorkspaceRow) -> WorkspaceRow:
+    """`row` as a row message carries it (`row_codec.carried`); copied only when its agent count is over the cap."""
+    mark = carried(row.agent)
+    return row if mark is row.agent else replace(row, agent=mark)
 
 
 def _stepped(selection: int | None, step: int, count: int) -> int | None:

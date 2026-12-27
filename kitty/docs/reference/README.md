@@ -73,19 +73,21 @@ Suggestions collected from all eight documents, merged where several arrived at 
 
 ### kitty.conf
 
-- `listen_on unix:/tmp/kitty` (`kitty.conf:2197`) puts the control socket in shared `/tmp`; a path under `$XDG_RUNTIME_DIR` is private to the user (features, "Odds and ends").
+- `listen_on unix:/tmp/kitty` (`kitty.conf:2197`) puts the control socket in shared `/tmp`, as `/tmp/kitty-<pid>` with mode `srwxrwxr-x` under umask 0002; only the user's group membership keeps others out. A path under `$XDG_RUNTIME_DIR` is private to the user (features §14, Limits).
 - `scrollback_lines 20000` (`kitty.conf:422`) bounds scrollback by lines only; `scrollback_pager_history_size` adds a cap in megabytes (core 7).
-- The which-key cache (`kittens/which_key_cache.py`) is keyed by the Chord spec's mtime; a content hash survives touches and checkouts (gpui 8).
+- The Leader chord's kept mode (`scripts/leader_chord/chord_code.py`) is keyed by a stamp of the mtime and size of the Chord spec and the files loaded beside it; a content hash survives touches and checkouts (gpui 8).
 
 ### Features from ZenTerm, ranked
 
-From [zenterm-features-for-kitty.md](zenterm-features-for-kitty.md#ranked-shortlist-what-to-build-next), which also gives each one's kitty mechanism and cost:
+From [zenterm-features-for-kitty.md](zenterm-features-for-kitty.md#ranked-shortlist-what-to-build-next), which also gives each one's kitty mechanism and cost. Each open item has a pre-PRD brief for a grilling session under `.scratch/<feature>/BRIEF.md`, newer than the reference documents where they disagree:
 
-1. Agent state in the tab bar and Sidebar, with next-waiting-agent and an Agent picker, pushed through a user var and the existing watcher, never polled.
-2. nvim navigator on `alt+hjkl` via `map --when-focus-on var:IS_NVIM`, with no process per key press.
+1. Agent state in the tab bar and Sidebar, with next-waiting-agent and an Agent picker. Built: kitty 0.51.1 tracks each agent's state itself through OSC 7501 program status, and omp and Claude Code report it, so nothing is polled and no hook is needed (`.scratch/archive/agent-state/`).
+2. nvim navigator on `alt+hjkl` via `map --when-focus-on var:IS_NVIM`, with no process per key press (`.scratch/nvim-navigator/`).
 3. The per-tab Drawer (already designed in the PRD), then Scratch on the float host.
-4. Tool floats defined in one table, with an opt-in lifetime per tool (`persist: none|dir|window`).
-5. A `kw` CLI over remote control, with waits pushed as events from the watcher.
-6. Worktrees in the Workspace picker.
-7. One theme state file shared by kitty, the Picker and nvim, replacing the hard-coded One Dark in `scripts/pickers/theme.py`.
-8. The git branch on Sidebar rows, read from `HEAD` on cwd changes, without running git.
+4. Tool floats defined in one table, with an opt-in lifetime per tool (`persist: none|dir|window`) (`.scratch/tool-floats/`).
+5. A `kw` CLI over remote control, with waits pushed as events from the watcher (`.scratch/kw-cli/`).
+6. Worktrees in the Workspace picker (`.scratch/worktree-workspaces/`).
+7. One theme state file shared by kitty, the Picker and nvim, replacing the hard-coded One Dark in `scripts/pickers/theme.py` (`.scratch/theme-state-file/`).
+8. The git branch on Sidebar rows: built, as Repo status (ADR-0005).
+
+From Ghostty: reopening a recently closed tab, after its `undo` of a close (`.scratch/undo-close-tab/`).

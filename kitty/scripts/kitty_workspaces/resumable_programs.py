@@ -24,6 +24,11 @@ differential test (test_resumable_programs_differential) holds the two equal.
 A missing or unreadable rules file makes every window a shell; the reason goes
 to kitty's stderr once, and the snapshot never fails.
 
+`coding_agent` names the coding agent a command line runs by the same rule,
+past a script runtime too: the Agent picker (pickers.agents) lists a window
+whose foreground process runs one, and that holds no record, as a coding
+agent at rest.
+
 A command line a shell reported through shell integration is the text the
 user typed. Only a plain command is matched (`command_argv`): one with a
 pipe, a redirection, a list, an expansion, a glob or a leading variable
@@ -83,12 +88,19 @@ def resume_command(argv: Sequence[str], rules: ResumableRules) -> tuple[str, ...
     name = _program_name(argv, rules)
     if name is None:
         return None
-    agent = next((rule for rule in rules.agents if name in rule.basenames), None)
+    agent = _agent_rule(name, rules)
     if agent is not None:
         if any(arg == flag or arg.startswith(flag + "=") for arg in argv for flag in agent.skip_flags):
             return tuple(argv)
         return (*argv, agent.resume_flag)
     return tuple(argv) if name in rules.editors or name in rules.viewers else None
+
+
+def coding_agent(argv: Sequence[str], rules: ResumableRules) -> str | None:
+    """The coding agent `argv` runs, its program's basename (past a script runtime: `bun /home/u/.bun/bin/omp` runs
+    `omp`); None for any other program."""
+    name = _program_name(argv, rules)
+    return name if name is not None and _agent_rule(name, rules) is not None else None
 
 
 def command_argv(cmdline: str) -> tuple[str, ...] | None:
@@ -122,13 +134,16 @@ def parse_rules(text: str) -> ResumableRules:
     )
 
 
-def load_rules(path: Path = RULES_FILE, stderr: TextIO | None = None) -> ResumableRules:
-    """The rules at `path`; with a missing or unreadable file, no Resumable programs and the reason on `stderr`."""
+def load_rules(
+    path: Path = RULES_FILE, stderr: TextIO | None = None, *, consequence: str = "every window comes back as a shell"
+) -> ResumableRules:
+    """The rules at `path`; with a missing or unreadable file, no Resumable programs and the reason on `stderr`, with
+    what that means to the reader, its `consequence`."""
     try:
         return parse_rules(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, RulesError) as error:
         print(
-            f"{_PREFIX} no Resumable programs, every window comes back as a shell: cannot use {path}: {error}",
+            f"{_PREFIX} no Resumable programs, {consequence}: cannot use {path}: {error}",
             file=sys.stderr if stderr is None else stderr,
         )
         return NO_RESUMABLE_PROGRAMS
@@ -142,6 +157,11 @@ def _program_name(argv: Sequence[str], rules: ResumableRules) -> str | None:
     if first in rules.script_runtimes:
         return _basename(argv[1]) if len(argv) > 1 and "/" in argv[1] else None
     return first
+
+
+def _agent_rule(name: str, rules: ResumableRules) -> AgentRule | None:
+    """The coding agent whose basenames hold program `name`; None when it is none."""
+    return next((rule for rule in rules.agents if name in rule.basenames), None)
 
 
 def _basename(path: str) -> str:

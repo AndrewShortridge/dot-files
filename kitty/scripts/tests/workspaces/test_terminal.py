@@ -10,13 +10,17 @@ import termios
 import unittest
 from dataclasses import replace
 
+from kitty_workspaces.agent_state import AgentMark
 from kitty_workspaces.domain import WorkspaceRow
 from kitty_workspaces.repo_status import Dirty, Operation, RepoStatus
-from kitty_workspaces.sidebar_view import GIT_BRANCH, LineStyle, MarkStyle, SidebarView, render
+from kitty_workspaces.sidebar_view import AGENT_GLYPHS, GIT_BRANCH, LineStyle, MarkStyle, SidebarView, render
 from kitty_workspaces.terminal import RESTORE, SETUP, open_terminal, screen_frame
-from text_cells import strip_sgr
+from kitty_workspaces_agents import AgentState
+from test_tab_titles import STATE_COLOURS
 
 SYNC_START, SYNC_END, CLEAR = "\x1b[?2026h", "\x1b[?2026l", "\x1b[2J"
+SGR = re.compile(r"\x1b\[[0-9;]*m")
+"""An SGR (colour and style) escape."""
 # A line: cursor to the start of screen line y, an SGR, the text, then every attribute reset.
 LINE = re.compile(r"\x1b\[(\d+);1H\x1b\[([\d;]*)m([^\x1b]*)\x1b\[0m")
 ROWS = (
@@ -30,9 +34,32 @@ def drawn_lines(view: SidebarView) -> list[tuple[int, str, str]]:
     return [(int(y), sgr, text) for y, sgr, text in LINE.findall(screen_frame(view).decode())]
 
 
+def strip_sgr(text: str) -> str:
+    """`text` without its SGR escapes."""
+    return SGR.sub("", text)
+
+
 def unmarked(view: SidebarView) -> SidebarView:
     """`view` with no marks on any line: the same text, drawn in each line's style alone."""
     return SidebarView(tuple(replace(line, marks=()) for line in view.lines), view.line_rows)
+
+
+def state_colour(state: AgentState) -> str:
+    """The SGR foreground of `state`'s palette slot, the one kitty's tab bar draws the state's symbol in."""
+    return str(30 + int(STATE_COLOURS[state.name.lower()].removeprefix("color")))
+
+
+def marked(state: AgentState, count: int = 1, *, active: bool = False) -> WorkspaceRow:
+    """Workspace `nvim` (numbered 1, three tabs) with an agent mark of `count` Agents in `state`."""
+    return WorkspaceRow("nvim", 1, is_active=active, tab_count=3, agent=AgentMark(state, count))
+
+
+def drawn_and_tail(glyph: str) -> dict[int, tuple[str, str]]:
+    """For 1 and 2 Agents, the part of `marked`'s line drawn in the mark's look and the tab count after it.
+
+    A lone glyph's look takes the space after it, the second cell kitty draws the glyph across.
+    """
+    return {1: (f"{glyph} ", "3"), 2: (f"{glyph} 2", " 3")}
 
 
 class ScreenFrameTest(unittest.TestCase):
@@ -96,7 +123,10 @@ class ScreenFrameTest(unittest.TestCase):
             WorkspaceRow("a", 1, True, 1, is_ad_hoc=True, repo=dirty),
             WorkspaceRow("b", 2, False, 1, repo=RepoStatus("main", dirty=Dirty.UNKNOWN)),
         )
-        view = render(rows, width=18, height=5, selected=None)
+        rows += tuple(
+            replace(marked(state), index=index) for index, state in enumerate(AGENT_GLYPHS, start=len(rows) + 1)
+        )
+        view = render(rows, width=18, height=10, selected=None)
         styles = [mark.style for line in view.lines for mark in line.marks]
         mark_sgrs = re.findall(r"\x1b\[(22;[\d;]*)m", screen_frame(view).decode())
         looks = dict(zip(styles, mark_sgrs, strict=True))
@@ -104,6 +134,41 @@ class ScreenFrameTest(unittest.TestCase):
         colours = {looks[MarkStyle.OPERATION], looks[MarkStyle.DIRTY], looks[MarkStyle.AD_HOC]}
         self.assertEqual(len(colours), 3, "error colour, warning colour and muted differ")
         self.assertEqual(looks[MarkStyle.UNKNOWN], looks[MarkStyle.AD_HOC], "the unknown mark is muted like the `+`")
+        agent_colours = {looks[MarkStyle.AGENT_BLOCKED], looks[MarkStyle.AGENT_WORKING], looks[MarkStyle.AGENT_DONE]}
+        self.assertEqual(len(agent_colours), 3, "blocked, working and done differ")
+        self.assertEqual(looks[MarkStyle.AGENT_ERROR], looks[MarkStyle.AGENT_BLOCKED], "error is the red of blocked")
+
+    def test_each_agent_mark_is_drawn_in_its_state_colour_and_the_line_style_resumes(self) -> None:
+        for state, glyph in AGENT_GLYPHS.items():
+            for count, (drawn, tail) in drawn_and_tail(glyph).items():
+                with self.subTest(state=state, count=count):
+                    view = render((marked(state, count, active=True),), width=16, height=3, selected=None)
+                    frame = screen_frame(view).decode()
+                    name = f"{'nvim':<{16 - len('▸1 ') - len(f' {drawn}{tail}')}}"
+                    self.assertIn(
+                        f"\x1b[2;1H\x1b[1;34m▸1 {name} \x1b[22;27;{state_colour(state)}m{drawn}\x1b[0;1;34m{tail}\x1b[0m",
+                        frame,
+                    )
+                    self.assertEqual(strip_sgr(frame), strip_sgr(screen_frame(unmarked(view)).decode()))
+
+    def test_an_agent_mark_keeps_its_colour_on_a_selected_row(self) -> None:
+        for active, bar in {False: "7", True: "1;34;7"}.items():
+            for state, glyph in AGENT_GLYPHS.items():
+                for count, (drawn, tail) in drawn_and_tail(glyph).items():
+                    with self.subTest(active=active, state=state, count=count):
+                        view = render((marked(state, count, active=active),), width=16, height=3, selected=1)
+                        match = re.search(
+                            rf"\x1b\[{re.escape(bar)}m[ ▸]1 nvim +"
+                            rf"\x1b\[([\d;]+)m{drawn}\x1b\[0;{re.escape(bar)}m{tail}\x1b\[0m",
+                            screen_frame(view).decode(),
+                        )
+                        assert match is not None, (
+                            "the bar, the mark (with the cell kitty draws a lone glyph across) in a look of its own,"
+                            " then the bar again at the tab count"
+                        )
+                        params = match.group(1).split(";")
+                        self.assertIn("27", params, "out of reverse video, so its colour is not a block behind it")
+                        self.assertEqual(params[-1], state_colour(state))
 
 
 class OpenTerminalTest(unittest.TestCase):

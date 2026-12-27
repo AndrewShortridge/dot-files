@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-# Fixture-table unit tests for the pure navigation + layout core (issue 03).
-# Covers the STICKY nav reducer (nav_step: Descend/Dispatch/Pop/CANCEL/STAY,
-# root-aware Backspace, stack purity) and the minimal single-column
-# layout_block (groups-after-plain partition, declared-order preservation,
-# aligned key column), plus the char_to_key / display_key maps.
+# Fixture-table unit tests for the navigation reducer (issue 03) and the
+# numbered-row filters: nav_step (Descend/Dispatch/Pop/CANCEL/STAY, root-aware
+# Backspace, stack purity), the display_key map, and the filters that trim the
+# numbered rows to the live counts.
 #
 # Asserts only via the public interface of which_key_nav + chord_trie. Stdlib
 # unittest, no terminal / socket / real-time wait, so it runs under both
@@ -17,12 +16,11 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 sys.path.insert(1, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from chord_keys import char_to_key, display_key  # noqa: E402
+from chord_keys import display_key  # noqa: E402
 from kittens import which_key_spec  # noqa: E402
 from kittens.chord_trie import build, navigate, entries, sections, Prefix  # noqa: E402
 from kittens.which_key_nav import (  # noqa: E402
     nav_step,
-    layout_block,
     filter_tab_entries,
     filter_workspace_entries,
     filter_numbered_sections,
@@ -129,51 +127,6 @@ class NavStep(unittest.TestCase):
                 self.assertEqual([id(n) for n in stack], before_ids)
 
 
-class LayoutBlock(unittest.TestCase):
-    def test_groups_sorted_after_plain_order_preserved(self):
-        # entries() returns declared order (c, bar, minus, w); layout_block
-        # keeps the three plain rows first in declared order, then the group.
-        root = build(FIXTURE_SPEC)
-        lines = layout_block(entries(root))
-        keycells = [line.split("  ")[0].strip() for line in lines]
-        self.assertEqual(keycells, ["c", "|", "-", "+w"])
-
-    def test_groups_after_plain_with_interleaved_input(self):
-        # A group declared BEFORE some plain rows must still land after them.
-        interleaved = [
-            ("w", "window", True),
-            ("c", "close window", False),
-            ("bar", "split vertical", False),
-        ]
-        lines = layout_block(interleaved)
-        keycells = [line.split("  ")[0].strip() for line in lines]
-        self.assertEqual(keycells, ["c", "|", "+w"])
-
-    def test_key_column_aligned(self):
-        # The separator must appear at the same index on every line (the key
-        # column is left-padded to a common width).
-        root = build(FIXTURE_SPEC)
-        lines = layout_block(entries(root))
-        sep_positions = {line.index("->") for line in lines}
-        self.assertEqual(len(sep_positions), 1)
-
-    def test_group_label_prefixed_and_named(self):
-        root = build(FIXTURE_SPEC)
-        lines = layout_block(entries(root))
-        group_line = [ln for ln in lines if ln.strip().startswith("+w")][0]
-        self.assertTrue(group_line.strip().startswith("+w"))
-        self.assertTrue(group_line.rstrip().endswith("window"))
-
-    def test_leaf_shows_description(self):
-        root = build(FIXTURE_SPEC)
-        lines = layout_block(entries(root))
-        c_line = [ln for ln in lines if ln.startswith("c")][0]
-        self.assertTrue(c_line.rstrip().endswith("close window"))
-
-    def test_empty_entries(self):
-        self.assertEqual(layout_block([]), [])
-
-
 class DisplayKey(unittest.TestCase):
     def test_display_key_map(self):
         cases = [
@@ -189,26 +142,6 @@ class DisplayKey(unittest.TestCase):
         for key_name, expected in cases:
             with self.subTest(key_name=key_name):
                 self.assertEqual(display_key(key_name), expected)
-
-
-class CharToKey(unittest.TestCase):
-    def test_char_to_key_map(self):
-        cases = [
-            ("|", "bar"),
-            ("-", "minus"),
-            ("/", "slash"),
-            ("a", "a"),
-            ("", ""),
-            # Shifted glyphs (the on_text / no-keyboard-protocol path): a shifted
-            # key arrives as its glyph, which must still name the shift+ chord.
-            ("?", "shift+slash"),
-            ("H", "shift+h"),
-            ("S", "shift+s"),
-            ("Z", "shift+z"),
-        ]
-        for ch, expected in cases:
-            with self.subTest(ch=ch):
-                self.assertEqual(char_to_key(ch), expected)
 
 
 class FilterTabEntries(unittest.TestCase):

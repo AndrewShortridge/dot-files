@@ -8,6 +8,7 @@ from float_fakes import ActionRunningBoss
 from kitty_float.host import KittyInternalsMissing
 from kitty_workspaces.fakes import FakeWorkspaces
 from picker_fakes import (
+    SWITCH_TO_BETA,
     FakeKittyWindow,
     FakeTabManager,
     RemoteTabsBoss,
@@ -167,7 +168,7 @@ class SourceTest(unittest.TestCase):
             boss.log,
             [
                 ("focus", 3, True),
-                ("remote", "action", "goto_session workspaces/beta.kitty-session"),
+                SWITCH_TO_BETA,
                 ("focus", 3, True),
             ],
         )

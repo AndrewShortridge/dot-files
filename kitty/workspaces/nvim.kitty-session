@@ -1,21 +1,20 @@
+# Workspace recipe saved with `g s` (kitty_workspaces.snapshot_writer); opening the Workspace starts it from this.
 
 new_tab
 layout splits
 enabled_layouts splits,stack
-set_layout_state {"pairs": {"one": 3, "two": 4}, "opts": {"split_axis": "horizontal", "equalize_on_window_close": "n", "proportional": "n"}, "class": "Splits", "all_windows": {"active_group_idx": 0, "active_group_history": [4, 3, 7], "window_groups": [{"id": 3, "window_ids": [6]}, {"id": 4, "window_ids": [7]}]}}
+set_layout_state {"all_windows": {"active_group_history": [15], "active_group_idx": 0, "window_groups": [{"id": 6, "window_ids": [14]}, {"id": 7, "window_ids": [15]}]}, "class": "Splits", "opts": {"equalize_on_window_close": "n", "proportional": "n", "split_axis": "horizontal"}, "pairs": {"one": 6, "two": 7}}
 cd ~/.config/nvim
-
-launch 'kitty-unserialize-data={"id": 6}'
+launch 'kitty-unserialize-data={"id": 14}'
 focus
-launch 'kitty-unserialize-data={"id": 7}'
+launch 'kitty-unserialize-data={"id": 15}'
 
-new_tab
+new_tab testing-rename
 layout splits
 enabled_layouts splits,stack
-set_layout_state {"pairs": {"one": 8}, "opts": {"split_axis": "horizontal", "equalize_on_window_close": "n", "proportional": "n"}, "class": "Splits", "all_windows": {"active_group_idx": 0, "active_group_history": [], "window_groups": [{"id": 8, "window_ids": [30]}]}}
+set_layout_state {"all_windows": {"active_group_history": [], "active_group_idx": 0, "window_groups": [{"id": 8, "window_ids": [16]}]}, "class": "Splits", "opts": {"equalize_on_window_close": "n", "proportional": "n", "split_axis": "horizontal"}, "pairs": {"one": 8}}
 cd ~/.config/nvim
-
-launch 'kitty-unserialize-data={"id": 30}'
+launch 'kitty-unserialize-data={"id": 16}'
 focus
 
-focus_tab 0
+focus_tab 1

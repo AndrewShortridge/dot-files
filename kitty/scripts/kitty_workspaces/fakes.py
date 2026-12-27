@@ -8,7 +8,7 @@ scripts/tests has no package name of its own (see kitty_remote.fake_kitty).
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -42,9 +42,9 @@ def unused_kitty_pid() -> int:
     return os.getpid() + (1 << 22)
 
 
-def sidebar_window(window_id: int) -> Window:
-    """The Sidebar dock's window as `ls` reports it."""
-    return window(window_id, user_vars={SIDEBAR_VAR: "1"})
+def sidebar_window(window_id: int, *, program_status: Sequence[Mapping[str, object]] | None = None) -> Window:
+    """The Sidebar dock's window as `ls` reports it; with `program_status`, it lists those records."""
+    return window(window_id, user_vars={SIDEBAR_VAR: "1"}, program_status=program_status)
 
 
 def snapshot(

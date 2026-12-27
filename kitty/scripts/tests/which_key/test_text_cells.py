@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "scripts"))
 
-from text_cells import cell_width, char_width, fit, pad, strip_sgr, truncate, visible_width
+from text_cells import cell_width, char_width, fit, pad, truncate
 
 
 class CharWidthTest(unittest.TestCase):
@@ -77,13 +77,6 @@ class PadAndFitTest(unittest.TestCase):
             for width in range(8):
                 with self.subTest(text=text, width=width):
                     self.assertEqual(cell_width(fit(text, width)), width)
-
-
-class StyledTextTest(unittest.TestCase):
-    def test_sgr_escapes_take_no_cells(self):
-        styled = "\x1b[1;35ma\x1b[22;39m  →  你"
-        self.assertEqual(strip_sgr(styled), "a  →  你")
-        self.assertEqual(visible_width(styled), 8)
 
 
 if __name__ == "__main__":

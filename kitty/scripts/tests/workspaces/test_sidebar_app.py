@@ -7,7 +7,7 @@ import os
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stderr
+from contextlib import closing, redirect_stderr
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -92,13 +92,42 @@ def error_shown(view: SidebarView) -> bool:
     return any(line.style is LineStyle.ERROR for line in view.lines)
 
 
-class RunTest(unittest.TestCase):
+class SidebarLoopCase(unittest.TestCase):
     """The loop runs until its input ends, on a clock that never moves, so a read due after an error is due at once.
 
     The input ends on the loop's second read when something was typed, so an ignored key ("x") lets the loop
     handle a preloaded resize or pushed message before it stops.
     """
 
+    def run_loop(
+        self,
+        sidebar: Sidebar,
+        *,
+        typed: bytes = b"",
+        resized: bool = False,
+        pushed: tuple[bytes, ...] = (),
+        retry_after_s: float = 0.0,
+    ) -> PipeScreen:
+        """The screen after `sidebar`'s loop ran over this input, resize and pushed messages."""
+        kitty_pid = unused_kitty_pid()
+        input_read, input_write = os.pipe()
+        resize_read, resize_write = os.pipe()
+        for fd in (input_read, resize_read, resize_write):
+            self.addCleanup(os.close, fd)
+        os.write(input_write, typed)
+        os.close(input_write)
+        if resized:
+            os.write(resize_write, b"\x1c")
+        screen = PipeScreen(input_read, resize_read)
+        # Closed at once: the next run listens for the same kitty.
+        with closing(RowReceiver(UID, kitty_pid)) as receiver:
+            for message in pushed:
+                send_rows(UID, kitty_pid, message)
+            run(sidebar, screen, receiver, ReadRetry(retry_after_s, FakeClock()))
+        return screen
+
+
+class RunTest(SidebarLoopCase):
     def run_sidebar(
         self,
         workspaces: FakeWorkspaces,
@@ -108,24 +137,9 @@ class RunTest(unittest.TestCase):
         pushed: tuple[bytes, ...] = (),
         retry_after_s: float = 0.0,
     ) -> PipeScreen:
-        kitty_pid = unused_kitty_pid()
-        receiver = RowReceiver(UID, kitty_pid)
-        self.addCleanup(receiver.close)
-        input_read, input_write = os.pipe()
-        resize_read, resize_write = os.pipe()
-        for fd in (input_read, resize_read, resize_write):
-            self.addCleanup(os.close, fd)
-        os.write(input_write, typed)
-        os.close(input_write)
-        if resized:
-            os.write(resize_write, b"\x1c")
-        for message in pushed:
-            send_rows(UID, kitty_pid, message)
-        screen = PipeScreen(input_read, resize_read)
         recipes = frozenset(("alpha", "beta", "gamma"))  # none Ad-hoc: test_ad_hoc_marker covers those
         sidebar = Sidebar(workspaces, SIDEBAR_ID, transient_errors=(Unreachable,), recipe_names=lambda: recipes)
-        run(sidebar, screen, receiver, ReadRetry(retry_after_s, FakeClock()))
-        return screen
+        return self.run_loop(sidebar, typed=typed, resized=resized, pushed=pushed, retry_after_s=retry_after_s)
 
     def test_reads_kitty_and_draws_on_startup(self) -> None:
         workspaces = kitty()

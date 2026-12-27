@@ -12,12 +12,15 @@ group from its terminal (`tcgetpgrp`), then that process's
 It is the one module reading private kitty attributes for Workspace
 snapshots (kitty 0.51.1): `Boss.os_window_map`, `Boss.active_tab_manager`,
 `TabManager.tabs`/`active_tab`/`os_window_docks` (where the Sidebar is),
-`Tab.id`/`name`/`current_layout.name`/
+`Tab.id`/`name`/`title`/`current_layout.name`/
 `enabled_layouts`/`windows`/`serialize_layout_state_for_session()`,
-`WindowList.groups`/`active_main_group`, `WindowGroup.windows`, and
+`WindowList.groups`/`active_main_group`/`iter_tab_windows()` (the last
+for the row step's agent marks and the waiting notification),
+`WindowGroup.windows`, and
 `Window.id`/`created_in_session_name`/`user_vars`/`last_focused_at`/
-`child.child_fd`/`child.pid`; for Workspace recency, the focused window's
-`Window.tabref()`; plus, at load, `Boss.args`, kitty.conf's
+`child.child_fd`/`child.pid`; for Workspace recency and the waiting
+notification, a window's `Window.tabref()` (`Tab.title` and `Tab.id` for
+the latter only); plus, at load, `Boss.args`, kitty.conf's
 `startup_session`, `kitty.main.is_panel_kitten` and the main-loop timer. It
 checks the type of everything it reads; when a kitty upgrade moves any of
 it, it raises KittyInternalsChanged after writing the reason to kitty's
@@ -55,6 +58,10 @@ missed. A walk needing more than _WALK_READS reads answers remote: a
 branch line wrongly hidden is safer than a remote directory read on the
 local disk. The Workspace repos cache the answer per foreground group and
 directory (workspace_repos).
+
+The Agent picker (pickers.agents) reads a window's foreground command line
+the same way (`foreground_argv`, from kitty's `child.child_fd` and
+`child.pid`) to find coding agents at rest, when it opens.
 """
 
 from __future__ import annotations
@@ -63,7 +70,7 @@ import importlib
 import json
 import os
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from operator import methodcaller
 from pathlib import Path
@@ -77,6 +84,7 @@ from kitty_workspaces.kitty_read import (
     TabRead,
     WindowPlace,
     WindowReports,
+    WindowTab,
     active_first,
     focused_last,
     runs_ssh,
@@ -144,15 +152,37 @@ def focused_workspace(window: object) -> str | None:
     """The Workspace of the tab holding the kitty Window `window`, read as a pass reads a tab's; None for none."""
     try:
         tab = _call(window, "tabref")
-        if tab is None:
-            return None
-        window_list = _attr(tab, "windows")
-        groups = _groups(window_list)
-        active_group = _attr(window_list, "active_main_group")
-        active_index = next((index for index, group in enumerate(groups) if group is active_group), -1)
-        return _tab_workspace([_windows(group) for group in groups], active_index)
+        return None if tab is None else _window_list_workspace(_attr(tab, "windows"))
     except (AttributeError, TypeError, ValueError) as error:
         raise internals_changed(str(error)) from error
+
+
+def window_tab(window: object, consequence: str) -> WindowTab:
+    """The tab holding the kitty Window `window`: its Workspace as `focused_workspace` reads it, none for a window in an
+    OS-window dock (as for the marks), its title as kitty shows it, and its id.
+
+    KittyInternalsChanged, said on kitty's stderr with `consequence`, when kitty's tab internals moved.
+    """
+    try:
+        tab = _call(window, "tabref")
+        if tab is None:
+            return WindowTab(None, "", 0)
+        title = _str(_attr(tab, "name"), "tab name") or _str(_attr(tab, "title"), "tab title")
+        tab_id = _int(_attr(tab, "id"), "tab id")
+        window_list = _attr(tab, "windows")
+        # An OS-window dock is parked in its host tab's window list but is not one of the tab's windows.
+        of_tab = any(member is window for member in _iter_tab_windows(window_list))
+        return WindowTab(_window_list_workspace(window_list) if of_tab else None, title, tab_id)
+    except (AttributeError, TypeError, ValueError) as error:
+        raise internals_changed(str(error), consequence) from error
+
+
+def _window_list_workspace(window_list: object) -> str | None:
+    """The Workspace of the tab whose window list (`Tab.windows`) is `window_list`."""
+    groups = _groups(window_list)
+    active_group = _attr(window_list, "active_main_group")
+    active_index = next((index for index, group in enumerate(groups) if group is active_group), -1)
+    return _tab_workspace([_windows(group) for group in groups], active_index)
 
 
 def window_place(window: object) -> WindowPlace:
@@ -266,7 +296,24 @@ def _read_tab(tab: object, *, is_active: bool) -> TabRead:
         capture=lambda reports: _capture(tab, reports),
         window_tab_ids=tuple(_lasting_tab_id(window) for group in windows for window in group),
         active_window=lambda: _active_window(windows, active_index),
+        tab_windows=lambda: _tab_windows(window_list),
     )
+
+
+def _tab_windows(window_list: object) -> tuple[int, ...]:
+    """The ids of the tab's windows, docks included but the OS window's (kitty_read.TabRead.tab_windows)."""
+    try:
+        return tuple(_int(_attr(window, "id"), "window id") for window in _iter_tab_windows(window_list))
+    except (AttributeError, TypeError, ValueError) as error:
+        raise internals_changed(str(error)) from error
+
+
+def _iter_tab_windows(window_list: object) -> Iterable[object]:
+    """`WindowList.iter_tab_windows()`: the tab's windows, its tab docks included but not its OS window's."""
+    windows = _call(window_list, "iter_tab_windows")
+    if not isinstance(windows, Iterable):
+        raise TypeError(f"iter_tab_windows() gave {type(windows).__name__}, not an iterable")
+    return cast("Iterable[object]", windows)
 
 
 def _active_window(windows: Sequence[Sequence[object]], active_index: int) -> WindowPlace | None:
@@ -347,7 +394,7 @@ def _capture_window(window: object, reports: WindowReports) -> WindowCapture:
     return WindowCapture(
         window_id=window_id,
         cwd=_foreground_cwd(_foreground_pids(child)) if cwd is None else cwd,
-        cmdline=reports.cmdline(window_id, lambda: _foreground_argv(child)),
+        cmdline=reports.cmdline(window_id, lambda: foreground_argv(child)),
     )
 
 
@@ -373,8 +420,10 @@ def _foreground_cwd(pids: Sequence[Callable[[], int]]) -> str:
     return ""
 
 
-def _foreground_argv(child: object) -> tuple[str, ...] | None:
-    """The command line of the process in the foreground of the window's terminal, else of its first process."""
+def foreground_argv(child: object) -> tuple[str, ...] | None:
+    """The command line of the process in the foreground of the terminal of kitty's `child` (a window's
+    `kitty.child.Child`), else of its first process; None when neither can be read. Raises AttributeError when
+    `child` has no `child_fd` or `pid`."""
     for candidate in _foreground_pids(child):
         try:
             return _proc_argv(candidate()) or None

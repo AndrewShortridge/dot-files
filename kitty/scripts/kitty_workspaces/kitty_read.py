@@ -68,6 +68,18 @@ class WindowPlace:
     """Its foreground process group, which `is_remote` reads; None when unknown, and when `is_remote` costs nothing."""
 
 
+@dataclass(frozen=True, slots=True)
+class WindowTab:
+    """The tab a window is in, as kitty shows it."""
+
+    workspace: str | None
+    """The Workspace of the tab; None when the window is in none (a plain tab, an OS-window dock)."""
+    title: str
+    """The tab's title as kitty shows it: the one the user gave it, else its active window's; '' for no tab."""
+    tab_id: int
+    """The tab's id; 0 for no tab."""
+
+
 def runs_ssh(argv: Sequence[str]) -> bool:
     """Whether a process with command line `argv` is ssh: kitty's remote rule, plus kitty's own `kitten ssh`."""
     if not argv:
@@ -102,6 +114,10 @@ def _no_place() -> WindowPlace | None:
     return None
 
 
+def _no_windows() -> tuple[int, ...]:
+    return ()
+
+
 @dataclass(frozen=True, slots=True)
 class TabRead:
     """A tab's shape: when it is unchanged, so is the tab's snapshot, but for split sizes and windows' directories."""
@@ -123,6 +139,9 @@ class TabRead:
     """The Lasting tab id each window of `groups` carries, flattened in the same order; '' for none."""
     active_window: Callable[[], WindowPlace | None] = field(default=_no_place, compare=False, repr=False)
     """The window of its group focused last, the active group on a tie; None when it has none. Read only when called."""
+    tab_windows: Callable[[], tuple[int, ...]] = field(default=_no_windows, compare=False, repr=False)
+    """The ids of every window of the tab, its tab docks and window docks included, the OS-window docks left out
+    (kitty's `WindowList.iter_tab_windows`: they belong to no one tab). Read only when called."""
 
     @property
     def lasting_tab_id(self) -> str | None:

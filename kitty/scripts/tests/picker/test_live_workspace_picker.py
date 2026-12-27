@@ -1,9 +1,10 @@
 """Live Workspace picker tests: the kitten, the launcher, the Workspaces port and the installed kitty-picker in a
 private kitty set up for Workspaces (scripts/tests/workspaces/live_support.py).
 
-The picker opens the way `ctrl+space > g o` runs it (the kitten through `action`:
-`send-key` reaches the program in a window, never kitty's key maps), over the
-active window of the Workspace switched to last. The Sidebar runs as the user's
+The picker opens the way its Leader chord `ctrl+space g o` runs it (the kitten
+through `action`), over the active window of the Workspace switched to last;
+LivePickerSwitchTest types the Leader chord itself, through kitty's key
+dispatch. The Sidebar runs as the user's
 kitty.conf starts it, so a switch shows there through its own live refresh. The
 picker closes on focus loss, so kitty's OS window gets compositor focus first.
 Needs the binary installed (`cargo install --path crates/kitty_picker --root
@@ -12,13 +13,21 @@ Needs the binary installed (`cargo install --path crates/kitty_picker --root
 
 from __future__ import annotations
 
-from kitty_remote.live_testing import open_which_key, poll, skip_unless_live, type_text, wait_until
+from kitty_remote.live_testing import (
+    KeyPress,
+    poll,
+    screen_text_lines,
+    shows,
+    skip_unless_live,
+    type_text,
+    wait_until,
+)
 from kitty_workspaces.sidebar_view import ACTIVE_MARKER
 from live_support import ALPHA, BETA, GAMMA
-from picker_live import MARKER, SWITCH_S, OpenWorkspacesCase, open_picker, screen_lines, shows
+from picker_live import MARKER, SWITCH_S, OpenWorkspacesCase, open_picker
 from pickers.frecency import load
 from pickers.launcher import usage_store
-from which_key_live import checkout_ctrl_space, which_key_from_checkout
+from which_key_live import FOCUSED, HELD, LEADER, UNDER_THE_WAIT, checkout_leader_map, warm_the_launcher
 
 
 @skip_unless_live("PICKER_LIVE")
@@ -38,14 +47,14 @@ class LiveWorkspacePickerTest(OpenWorkspacesCase):
         sidebars = self.kitty.workspaces.sidebar_window_ids()
         if not sidebars:
             return None
-        lines = screen_lines(self.kitty, sidebars[0])
+        lines = screen_text_lines(self.kitty, sidebars[0])
         return True if lines and any(line.startswith(ACTIVE_MARKER) and name in line for line in lines) else None
 
     def test_lists_the_open_workspaces_then_the_recipe_and_opens_and_switches_through_it(self) -> None:
         picker = open_picker(self, self.kitty, "workspaces")
 
         def rows() -> list[str] | None:
-            lines = screen_lines(self.kitty, picker) or []
+            lines = screen_text_lines(self.kitty, picker) or []
             found = [line for line in lines if any(f" {name}" in line for name in (ALPHA, BETA, GAMMA))]
             return found if len(found) == 3 else None
 
@@ -69,45 +78,52 @@ class LiveWorkspacePickerTest(OpenWorkspacesCase):
 
 @skip_unless_live("PICKER_LIVE")
 class LivePickerSwitchTest(OpenWorkspacesCase):
+    """The Workspace picker and the Leader chord giving way to each other: this checkout's ctrl+space map (the
+    launcher), its Leader key handed to kitty's key dispatch in a turn of its own under the Which-key popup's wait, so
+    kitty has removed the Picker before `g o`, as CommandPaletteGivesWayTest does. Each test warms the launcher first
+    (warm_the_launcher): a warm press takes 1.2-1.4 ms of kitty's main thread idle and 2.3-5.2 ms under one busy loop
+    per CPU, so the pause leaves kitty more than 80 ms to remove the Picker, where the launcher's first press can take
+    all of it."""
+
+    def more_conf(self) -> tuple[str, ...]:
+        return (checkout_leader_map(self),)
+
     def test_ctrl_space_g_o_in_the_palette_switches_to_the_workspace_picker_over_the_same_window(self) -> None:
         target = self.kitty.active_window()
+        warm_the_launcher(self.kitty)
         palette = open_picker(self, self.kitty, "commands")
-
-        self.enterContext(checkout_ctrl_space())
-        which_key = open_which_key(self.kitty, which_key_from_checkout(self.kitty))  # ctrl+space in the palette
-        self.assertNotIn(palette, self.kitty.window_ids(), "the palette gave way to which-key")
         before = self.kitty.window_ids()
-        type_text(self.kitty.address, "g")
-        self.assertIsNotNone(
-            poll(lambda: shows(self.kitty, which_key, "go to workspace")), "which-key never showed `g`"
-        )
-        type_text(self.kitty.address, "o")
-        picker = self.kitty.opened_since(before, timeout_s=5)
+
+        handled = self.kitty.handle_keys(
+            [HELD, FOCUSED, LEADER, UNDER_THE_WAIT, KeyPress.typing("g"), KeyPress.typing("o")]
+        )  # in the palette
+
+        self.assertNotIn(palette, handled.windows[1], "the palette had not given way to the Leader chord before g")
+        self.assertTrue(wait_until(lambda: palette not in self.kitty.window_ids()), "the palette stayed open")
+        picker = self.kitty.opened_since(before - {palette}, timeout_s=5)
         assert picker is not None, f"the Workspace picker never opened; kitty's log:\n{self.kitty.log.read_text()}"
-        self.assertNotIn(which_key, self.kitty.window_ids())
         self.assertIsNotNone(
             poll(lambda: shows(self.kitty, picker, "Workspace picker")), self.kitty.screen_text(picker)
         )
-
         self.kitty.press("escape", picker)
         self.assertTrue(wait_until(lambda: picker not in self.kitty.window_ids()), "the picker stayed open")
         self.assertEqual(self.kitty.active_window(), target, "focus is back on the Target window")
         self.assertLogClean(self.kitty)
 
-    def test_ctrl_space_g_o_in_the_workspace_picker_closes_it(self) -> None:
+    def test_ctrl_space_g_o_in_the_workspace_picker_closes_it_and_opens_nothing(self) -> None:
         target = self.kitty.active_window()
+        warm_the_launcher(self.kitty)
         picker = open_picker(self, self.kitty, "workspaces")
-
-        self.enterContext(checkout_ctrl_space())
-        which_key = open_which_key(self.kitty, which_key_from_checkout(self.kitty))  # ctrl+space in the picker
-        self.assertNotIn(picker, self.kitty.window_ids(), "the picker gave way to which-key")
         before = self.kitty.window_ids()
-        type_text(self.kitty.address, "g")
-        self.assertIsNotNone(
-            poll(lambda: shows(self.kitty, which_key, "go to workspace")), "which-key never showed `g`"
+
+        handled = self.kitty.handle_keys(
+            [HELD, FOCUSED, LEADER, UNDER_THE_WAIT, KeyPress.typing("g"), KeyPress.typing("o")]
+        )  # in the picker
+
+        self.assertNotIn(
+            picker, handled.windows[1], "the Workspace picker had not given way to the Leader chord before g"
         )
-        type_text(self.kitty.address, "o")
-        self.assertTrue(wait_until(lambda: which_key not in self.kitty.window_ids()), "which-key stayed open")
-        self.assertIsNone(self.kitty.opened_since(before, timeout_s=1.5), "a Workspace picker opened again")
+        self.assertTrue(wait_until(lambda: picker not in self.kitty.window_ids()), "the picker stayed open")
+        self.assertIsNone(self.kitty.opened_since(before - {picker}, timeout_s=1.5), "a Workspace picker opened again")
         self.assertEqual(self.kitty.active_window(), target, "focus is back on the Target window")
         self.assertLogClean(self.kitty)

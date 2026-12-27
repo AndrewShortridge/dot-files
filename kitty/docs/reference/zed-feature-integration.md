@@ -250,7 +250,7 @@ batch size when items arrive quickly".
   actually opened.
 - **Cost/limit.** First use pays the load (a visible delay the first time a language is opened); the index can be stale
   until the rebuild finishes.
-- **Applies here.** `kittens/which_key_cache.py` (mtime-keyed trie cache: the same mtime test as Zed's index) and
+- **Applies here.** `scripts/leader_chord/chord_code.py` (the Leader chord's mode, kept by an mtime-and-size stamp: the same mtime test as Zed's index) and
   `scripts/picker_warmup_watcher.py` (builds the Command table on kitty's first tick so the first open costs about
   1 ms instead of 46-53 ms) are this principle; the warm-up is Zed's eager theme load. Keep warm-ups to the one Picker
   source whose cold build is worth it, as `scripts/pickers/launcher.py:127` states.

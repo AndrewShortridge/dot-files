@@ -27,6 +27,12 @@ names its fds): it reads that to end-of-file before it reads its size. Its
 write end closes as `launching` exits, once the float host has installed the
 float and kitty has sized the window as the box.
 
+A launcher that talks to its program while the float is open (the Which-key
+popup's levels) hands `launching` the read end of its own pipe: the program
+gets it as PIPE_FD, named in its environment (PIPE_ENV), and every later fd
+closed. The launcher keeps the write end, so the program reads to end-of-file
+once the launcher closes it. Without one, the program gets no fd past READY_FD.
+
 While `NoFork.starting_session_windows` is entered, around one tab of a
 Session that pickers.session_load adds, every window's program starts the same
 way through a system Python running SESSION_WINDOW, which does the rest of what
@@ -36,10 +42,15 @@ window's cwd (or stays put, or goes to `/`, as kitty does), resets SIGPIPE and
 SIGXFSZ, which Python ignores, and execs the program with kitty's argv and
 environment, or kitty's hold kitten when it cannot. A window kitty hands stdin
 data, extra fds or forwarded stdio starts through kitty's fork as before.
+
+The float programs this checkout builds, `kitty-picker` and `kitty-which-key`, are looked for in INSTALL_DIR, where
+INSTALL puts both; a launcher checks one is installed (not_installed) before it starts anything, and kitty's error
+window names the binary's path and INSTALL while it is not.
 """
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import signal
@@ -47,6 +58,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from typing import Final, Protocol, TypeVar, cast
 
 from kitty_float.host import AddTimer, KittyInternalsMissing, kitty_attribute, kitty_module
@@ -58,6 +70,10 @@ READY_FD: Final = 3
 """The program's fd that reaches end-of-file once kitty has sized its window as the box."""
 READY_ENV: Final = "KITTY_FLOAT_READY_FD"
 """The program's environment variable naming READY_FD, set only when it was started without forking kitty."""
+PIPE_FD: Final = 4
+"""The program's fd reading what its launcher sends while the float is open, when the launcher hands one."""
+PIPE_ENV: Final = "KITTY_FLOAT_PIPE_FD"
+"""The program's environment variable naming PIPE_FD, set only when the launcher handed a pipe."""
 SCOPE_DELAY_S: Final = 0.05
 """How long after the launch kitty moves the program into its systemd scope: well after the first frame (about
 5 ms), which the 1.5-4.5 ms call on kitty's main thread would otherwise hold up."""
@@ -89,6 +105,14 @@ except OSError:
 wait for "ready" on fd 3 (child.c:225-250 at kitty 0.51.1)."""
 SESSION_PYTHON_PATH: Final = os.defpath
 """Where the Python that starts Session windows is looked up: the system's, never a user's or kitty's own."""
+INSTALL_DIR_IN_HOME: Final = Path(".local", "bin")
+"""Where INSTALL puts the float programs, under a home."""
+INSTALL_DIR: Final = Path.home() / INSTALL_DIR_IN_HOME
+"""Where INSTALL puts the float programs this checkout builds; not looked up on PATH, which kitty may start without
+~/.local/bin."""
+INSTALL: Final = "cargo install --path ~/.config/kitty/crates/kitty_picker --root ~/.local"
+"""The one command that installs both float programs, kitty-picker and kitty-which-key (one package,
+crates/kitty_picker)."""
 _RELIED_ON_BY: Final = "kitty_float's no-fork launch (scripts/kitty_float/spawn.py)"
 _SPAWN_PARAMETERS: Final = (
     "exe",
@@ -148,13 +172,14 @@ class NoFork:
     """os.POSIX_SPAWN_CLOSEFROM, which kitty's Python has and older ones may not."""
 
     @contextmanager
-    def launching(self) -> Generator[None]:
+    def launching(self, pipe: int | None = None) -> Generator[None]:
         """While entered, kitty starts a window's program with posix_spawn and moves it into its systemd scope
         SCOPE_DELAY_S later; on exit, both are kitty's own again and the program's READY_FD is at end-of-file.
+        Given the read end of a launcher's `pipe`, the program gets it as PIPE_FD; the caller keeps and closes it.
         Enter it around exactly one launch, on kitty's main thread."""
         ready_read, ready_write = os.pipe()
         try:
-            with self._swapped(partial(self._spawn, ready_read)):
+            with self._swapped(partial(self._spawn, ready_read, pipe)):
                 yield
         finally:
             os.close(ready_read)
@@ -181,13 +206,16 @@ class NoFork:
         finally:
             kitty.spawn, kitty.systemd_move_pid_into_new_scope = kitty_spawn, move_into_scope
 
-    def _spawn(self, ready: int, *args: object) -> int:
-        """kitty.fast_data_types.spawn as posix_spawn: the program on the pty `slave`, `ready` as its READY_FD."""
+    def _spawn(self, ready: int, pipe: int | None, *args: object) -> int:
+        """kitty.fast_data_types.spawn as posix_spawn: the program on the pty `slave`, `ready` as its READY_FD and
+        `pipe`, if any, as its PIPE_FD."""
         named = _named(args)
         env = _environment(named)
         env[READY_ENV] = str(READY_FD)
+        if pipe is not None:
+            env[PIPE_ENV] = str(PIPE_FD)
         argv = list(_items(named, "argv", str))
-        return self._start(_one(named, "exe", str), argv, env, named, ready)
+        return self._start(_one(named, "exe", str), argv, env, named, ready, pipe)
 
     def _spawn_session_window(self, kitty_spawn: Callable[..., int], python: str, *args: object) -> int:
         """kitty.fast_data_types.spawn as posix_spawn of `python` running SESSION_WINDOW on the pty `slave`, kitty's
@@ -213,27 +241,44 @@ class NoFork:
         return self._start(python, argv, _environment(named), named, _one(named, "ready_read_fd", int))
 
     def _start(
-        self, path: str, argv: list[str], env: Mapping[str, str], named: Mapping[str, object], ready: int
+        self,
+        path: str,
+        argv: list[str],
+        env: Mapping[str, str],
+        named: Mapping[str, object],
+        ready: int,
+        pipe: int | None = None,
     ) -> int:
         """posix_spawn `path` as kitty's forked child starts: a session leader on the pty `slave` of kitty's spawn
         call `named`, kitty's handled signals and SIGPIPE and SIGXFSZ at their defaults, none blocked, `ready` as its
-        READY_FD and every later fd closed."""
+        READY_FD, `pipe`, if any, as its PIPE_FD, and every later fd closed."""
         tty = os.ttyname(_one(named, "slave", int))
-        return self.posix_spawn(
-            path,
-            argv,
-            env,
-            file_actions=[
-                (os.POSIX_SPAWN_OPEN, 0, tty, os.O_RDWR, 0),
-                (os.POSIX_SPAWN_DUP2, 0, 1),
-                (os.POSIX_SPAWN_DUP2, 0, 2),
-                (os.POSIX_SPAWN_DUP2, ready, READY_FD),
-                (self.closefrom, READY_FD + 1),
-            ],
-            setsid=True,
-            setsigdef=(*_items(named, "handled_signals", int), signal.SIGPIPE, signal.SIGXFSZ),
-            setsigmask=(),
-        )
+        sources = (ready,) if pipe is None else (ready, pipe)
+        first_free = READY_FD + len(sources)
+        # Each handed fd is copied above the fds it is handed as before the dups, so no dup overwrites a later one's
+        # source and none is a same-fd dup, whichever of kitty's fds are free (os.pipe takes the lowest free fds).
+        lifted: list[int] = []
+        try:
+            for fd in sources:
+                lifted.append(fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, first_free))
+            return self.posix_spawn(
+                path,
+                argv,
+                env,
+                file_actions=[
+                    (os.POSIX_SPAWN_OPEN, 0, tty, os.O_RDWR, 0),
+                    (os.POSIX_SPAWN_DUP2, 0, 1),
+                    (os.POSIX_SPAWN_DUP2, 0, 2),
+                    *((os.POSIX_SPAWN_DUP2, fd, READY_FD + index) for index, fd in enumerate(lifted)),
+                    (self.closefrom, first_free),
+                ],
+                setsid=True,
+                setsigdef=(*_items(named, "handled_signals", int), signal.SIGPIPE, signal.SIGXFSZ),
+                setsigmask=(),
+            )
+        finally:
+            for fd in lifted:
+                os.close(fd)
 
     def _move_later(self, move_into_scope: MoveIntoScope, pid: int, scope: str, description: str) -> None:
         """kitty.fast_data_types.systemd_move_pid_into_new_scope, SCOPE_DELAY_S later."""
@@ -244,6 +289,20 @@ class NoFork:
                 move_into_scope(pid, scope, description)
 
         self.kitty.add_timer(move, SCOPE_DELAY_S, False)
+
+
+def not_installed(binary: Path) -> str | None:
+    """What kitty's error window says while `binary` is not an executable file: its path and INSTALL; None once it
+    is."""
+    if os.access(binary, os.X_OK):
+        return None
+    return f"{binary} is not installed. Install it with:\n\n    {INSTALL}"
+
+
+def from_another_build(binary: Path, why: str) -> str:
+    """What kitty's error window says when `binary` is installed from another build than the code that started it:
+    `why`, its path and INSTALL."""
+    return f"{why}\n\n{binary} is from another build than this launcher. Install it again with:\n\n    {INSTALL}"
 
 
 def session_python() -> str | None:

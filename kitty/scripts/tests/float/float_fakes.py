@@ -12,7 +12,8 @@ sets whenever the layout's flag changes.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -29,7 +30,7 @@ from kitty_float.host import (
     claim,
     open_float,
 )
-from kitty_float.protocol import RUN_VAR, BoxSize
+from kitty_float.protocol import BoxSize
 
 CELL = CellSize(10, 20)
 AREA = Rect(0, 0, 80 * 10, 30 * 20)  # 80x30 cells
@@ -148,6 +149,9 @@ class FakeBorders:
 @dataclass
 class FakeWatchers:
     on_set_user_var: list[UserVarWatcher] = field(default_factory=list[UserVarWatcher])
+    on_close: list[Callable[[object, object, object], None]] = field(
+        default_factory=list[Callable[[object, object, object], None]]
+    )
 
 
 class FakeWindow:
@@ -160,6 +164,8 @@ class FakeWindow:
         self.destroyed = False
         self.watchers = FakeWatchers()
         self.actions_on_close: list[Callable[[KittyWindow], None]] = []
+        self.actions_on_focus_change: list[Callable[[object, bool], None]] = []
+        self.is_focused = False
         self.tab = tab
         self.tabref: Callable[[], FakeTab | None] = lambda: self.tab
         self.visible = True
@@ -192,6 +198,23 @@ class FakeWindow:
         for action in self.actions_on_close:
             action(self)
 
+    def focus_changed(self, focused: bool) -> None:
+        """As kitty's (window.py:1661-1671): nothing for a destroyed window or no change; otherwise each focus action,
+        called while kitty iterates the list. A raising action fails the test, where kitty would only log it."""
+        if self.destroyed or self.is_focused == focused:
+            return
+        self.is_focused = focused
+        for action in self.actions_on_focus_change:
+            action(self, focused)
+
+    def destroy(self, close_event: Mapping[str, str] | None = None) -> None:
+        """As kitty's (window.py:2306-2312): each close watcher, called while kitty iterates the list with
+        `close_event` (by default kitty's for a close requested), then destroyed."""
+        event = dict(close_event or {"reason": "window", "cause": "closed"})
+        for watcher in self.watchers.on_close:
+            watcher(None, self, event)
+        self.destroyed = True
+
 
 class FakeTab:
     def __init__(self, borders_module: FakeBordersModule) -> None:
@@ -218,9 +241,12 @@ class FakeBoss:
     errors: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     closing: list[KittyWindow] = field(default_factory=list[KittyWindow])
     """Windows marked for close, in order."""
+    handling: list[BaseException | None] = field(default_factory=list[BaseException | None])
+    """The exception being handled as each error showed: kitty adds a traceback prompt while one is."""
 
     def show_error(self, title: str, msg: str) -> None:
         self.errors.append((title, msg))
+        self.handling.append(sys.exc_info()[1])
 
     def mark_window_for_close(self, q: KittyWindow) -> None:
         self.closing.append(q)
@@ -240,14 +266,20 @@ class ActionRunningBoss(FakeBoss):
         default_factory=dict[str, Callable[[KittyWindow], object]]
     )
     """No-UI kittens by the action that runs them: kitty runs one inside `combine`, against its window."""
+    active_window_id: int | None = None
+    """The window kitty runs an action given no window against (Boss.dispatch_action): the active window; None for
+    none."""
 
     def combine(self, action_definition: str, window_for_dispatch: KittyWindow | None = None) -> bool:
         self.ran.append((action_definition, window_for_dispatch))
         if self.failure is not None:
             raise self.failure
         kitten = self.kittens.get(action_definition)
-        if kitten is not None and window_for_dispatch is not None:
-            kitten(window_for_dispatch)
+        window = window_for_dispatch
+        if window is None and self.active_window_id is not None:
+            window = self.window_id_map.get(self.active_window_id)
+        if kitten is not None and window is not None:
+            kitten(window)
         return self.consumed
 
 
@@ -308,15 +340,22 @@ class Kitty:
         self.ticks.drain()
 
     def open(
-        self, argv: Sequence[str] = ("stub", "--flag"), over: int = PANE_ID, on_user_var: UserVarHandler | None = None
+        self,
+        argv: Sequence[str] = ("stub", "--flag"),
+        over: int = PANE_ID,
+        on_user_var: UserVarHandler | None = None,
+        *,
+        gives_way_to_leader_chord: bool = True,
     ) -> KittyWindow | None:
-        """claim then open_float over window `over`, its kind `argv` as the float's run path names it; None when
-        nothing may open. Reopened in another float's place, it opens the same way."""
+        """claim then open_float over window `over`, its kind named by `argv`, giving way to the Leader chord as a
+        Picker's kind does unless told otherwise; None when nothing may open. Reopened in another float's place, it
+        opens the same way."""
 
-        def reopen(window_id: int, _replaced: str) -> None:
-            self.open(argv, window_id, on_user_var)
+        def reopen(window_id: int) -> None:
+            self.open(argv, window_id, on_user_var, gives_way_to_leader_chord=gives_way_to_leader_chord)
 
-        claimed = claim(self.boss, over, Kind(" ".join(argv), reopen), ERROR_TITLE)
+        kind = Kind(" ".join(argv), reopen, gives_way_to_leader_chord=gives_way_to_leader_chord)
+        claimed = claim(self.boss, over, kind, ERROR_TITLE)
         if claimed is None:
             return None
         return open_float(self.boss, claimed, argv, self.internals, ERROR_TITLE, on_user_var=on_user_var)
@@ -331,14 +370,6 @@ class Kitty:
         overlay.close()
         self.tab.group.remove(overlay)
         self.tab.relayout()
-
-    def pick(self, action: str) -> None:
-        """The float's program asks to run `action`, then exits: kitty closes the overlay, then runs what was left for
-        later."""
-        overlay = self.boss.window_id_map[OVERLAY_ID]
-        overlay.set_user_var(RUN_VAR, action)
-        self.close(overlay)
-        self.tick()
 
     def last_borders(self) -> list[BorderRect]:
         return self.borders_module.sent[-1]

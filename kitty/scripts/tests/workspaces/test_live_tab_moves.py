@@ -65,7 +65,7 @@ def rows(kitty: WorkspaceKitty) -> list[str]:
 
 def focus(kitty: WorkspaceKitty, name: str) -> None:
     tab_id = next(tab["id"] for tab in acted_on(kitty.ls())["tabs"] if tab_name(tab) == name)
-    kitty.client.call(kitty.address, "focus-tab", {"match": f"id:{tab_id}"})
+    kitty.focus_tab(tab_id)
 
 
 @skip_unless_live_workspaces

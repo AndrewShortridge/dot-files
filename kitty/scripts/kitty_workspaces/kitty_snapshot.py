@@ -5,15 +5,33 @@ windows (`session_name`, '' outside any), so a tab's Workspace is read off its
 windows. Docks (the Sidebar among them) sit among the windows of the tab
 hosting them but never decide its Workspace. The Sidebar is the window
 carrying the user var SIDEBAR_VAR.
+
+`ls` also lists each window's program status records (kitty 0.51.1
+`Window.as_dict`), the same list kitty tells the watcher, so the snapshot
+carries the Agent entries the row step makes from the Agent table: each
+window's most urgent record (kitty_workspaces_agents.most_urgent), windows
+docked to the OS window left out, as the row step leaves them out
+(ls_reader, kitty_objects). Its rows then fold them into the same agent
+mark (domain.workspace_rows).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Final
 
-from kitty_remote.tree import OSWindow, Tab, Window, dock_window_ids, focused_os_window, windows
+from kitty_remote.tree import (
+    OSWindow,
+    Tab,
+    Window,
+    dock_window_ids,
+    focused_os_window,
+    os_window_dock_ids,
+    windows,
+)
+from kitty_workspaces_agents import most_urgent
 
+from kitty_workspaces.agent_state import AgentEntry, window_entry
 from kitty_workspaces.domain import OpenWorkspaces, OSWindowSnapshot, TabSnapshot
 
 SIDEBAR_VAR: Final = "kitty_sidebar"
@@ -33,6 +51,7 @@ def os_window_snapshot(tree: Sequence[OSWindow], *, window_id: int | None) -> OS
         sidebar_window_id=None if sidebar is None else sidebar["id"],
         # `ls` marks focused only a tab's active window, and only in the focused OS window (tabs.py `list_windows`).
         sidebar_focused=sidebar is not None and sidebar["is_focused"],
+        agents=tuple(_agents(tabs, workspaces)),
     )
 
 
@@ -64,6 +83,27 @@ def _tab_workspace(tab: Tab) -> str | None:
         (window for window in tab["windows"] if window["id"] not in docks), key=lambda w: not w["is_active"]
     )
     return next((window["session_name"] for window in candidates if window["session_name"]), None)
+
+
+def _agents(tabs: Sequence[Tab], workspaces: Sequence[str | None]) -> Iterator[AgentEntry]:
+    """The Agent entry of each window of `tabs` in a Workspace (`workspaces`, one per tab) holding a record; those
+    docked to the OS window left out."""
+    for tab, workspace in zip(tabs, workspaces, strict=True):
+        if workspace is None:
+            continue
+        os_window_docks = os_window_dock_ids(tab)
+        for window in tab["windows"]:
+            records = window.get("program_status")
+            if records is None or window["id"] in os_window_docks:
+                continue
+            record = most_urgent(records, _left_out)
+            if record is not None:
+                yield window_entry(window["id"], record, tab["id"], workspace)
+
+
+def _left_out(reason: str) -> None:
+    """A record the Sidebar cannot read is left out of its rows, unsaid: kitty tells the watcher the same list, whose
+    Agent table says why on kitty's stderr (kitty_workspaces_agents), and the Sidebar's own stderr is its screen."""
 
 
 def _containing(tree: Sequence[OSWindow], window_id: int) -> OSWindow | None:

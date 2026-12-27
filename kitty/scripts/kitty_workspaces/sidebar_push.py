@@ -6,13 +6,13 @@ ROW_QUIET_S passes without a change (or ROW_MAX_WAIT_S after the first, so
 a steady stream of changes cannot hold it back) the row step reads the tabs
 of the OS window the Sidebar is docked in, and only those (through the
 kitty object reader, or its `ls` fallback). It makes their Workspace rows
-(name, index, active flag, tab count, whether it is Ad-hoc, and the Repo
-status of its Workspace repo) and pushes them as one row message (row_codec)
-on the kitty's nudge channel, unless it is the message it sent last. The
-Sidebar then redraws without asking kitty. The "did not fit" message is
-the one always sent again: it is the same bytes whatever the rows, and the
-Sidebar reads kitty itself on each one. Without a Sidebar it reads one
-attribute per OS window and sends nothing.
+(name, index, active flag, tab count, whether it is Ad-hoc, the Repo status
+of its Workspace repo, and its agent mark) and pushes them as one row
+message (row_codec) on the kitty's nudge channel, unless it is the message
+it sent last. The Sidebar then redraws without asking kitty. The "did not
+fit" message is the one always sent again: it is the same bytes whatever
+the rows, and the Sidebar reads kitty itself on each one. Without a Sidebar
+it reads one attribute per OS window and sends nothing.
 
 Whether a Workspace is Ad-hoc comes from this kitty's recipe names
 (kitty_workspaces_recipes), which list the recipes directory only at load,
@@ -47,6 +47,15 @@ the burst like any other change. With no check due or running, no tick
 timer is armed: a repository resting after a timed-out check (the back-off,
 `BACKOFF_S` in repo_status_store) arms none until a touch after the rest.
 
+Each Workspace's agent mark is the fold (agent_state) of the Agent table's
+records (kitty_workspaces_agents.PROCESS_AGENTS) for the windows of its tabs,
+docks included but the OS window's own, made where the Sidebar's own read of
+kitty makes it (domain.workspace_rows). kitty marks the tab bar dirty right
+after it tells the watcher of any change of a window's records, which arms
+the burst like any other change; with an empty table no window is read. A
+report that changes no state, such as a new progress, makes the same message,
+which is not sent again.
+
 The burst timer is the one the Sidebar's own debouncer had when it read kitty
 itself, so a change shows as fast as then; the snapshot pass keeps its
 slower timer (change_tracker) and pushes nothing.
@@ -57,12 +66,15 @@ from __future__ import annotations
 import os
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from types import MappingProxyType
 from typing import Final, Protocol
 
+from kitty_workspaces_agents import PROCESS_AGENTS, AgentRecord
 from kitty_workspaces_recipes import PROCESS_RECIPES, RecipeNames
 from kitty_workspaces_reports import PROCESS_REPORTS
 
+from kitty_workspaces.agent_state import AgentEntry, window_entry
 from kitty_workspaces.change_tracker import ArmTimer
 from kitty_workspaces.dock_focus import KittyInternalsChanged
 from kitty_workspaces.domain import OSWindowSnapshot, TabSnapshot, WorkspaceRow, ad_hoc_marked, workspace_rows
@@ -83,23 +95,57 @@ ROW_MAX_WAIT_S: Final = 0.1
 """At the latest, the rows are pushed this long after a burst's first change."""
 
 
-def os_window_rows(tabs: Sequence[TabRead]) -> tuple[WorkspaceRow, ...]:
-    """The Workspace rows of an OS window with `tabs`, as the Sidebar's own read of kitty makes them."""
+_NOTHING_HELD: Final[Mapping[int, AgentRecord]] = MappingProxyType({})
+
+
+def os_window_rows(
+    tabs: Sequence[TabRead], held: Mapping[int, AgentRecord] = _NOTHING_HELD
+) -> tuple[WorkspaceRow, ...]:
+    """The Workspace rows of an OS window with `tabs`, each with the agent mark of its windows' `held` records, as the
+    Sidebar's own read of kitty makes them.
+
+    No window is read when nothing is held.
+    """
     active = next((tab.workspace for tab in tabs if tab.is_active), None)
-    snapshot = OSWindowSnapshot(tabs=tuple(TabSnapshot(tab.workspace) for tab in tabs), active_workspace=active)
+    snapshot = OSWindowSnapshot(
+        tabs=tuple(TabSnapshot(tab.workspace) for tab in tabs),
+        active_workspace=active,
+        agents=tuple(_held_entries(tabs, held)) if held else (),
+    )
     return workspace_rows(snapshot)
+
+
+def _held_entries(tabs: Sequence[TabRead], held: Mapping[int, AgentRecord]) -> Iterator[AgentEntry]:
+    """The Agent entry of each window of `tabs` in a Workspace holding a record of `held`."""
+    for tab in tabs:
+        if tab.workspace is None:
+            continue
+        for window_id in tab.tab_windows():
+            if (record := held.get(window_id)) is not None:
+                yield window_entry(window_id, record, tab.tab_id, tab.workspace)
+
+
+class AgentReads(Protocol):
+    @property
+    def held(self) -> Mapping[int, AgentRecord]:
+        """The most urgent record of each window holding one (kitty_workspaces_agents.AgentTable)."""
+        ...
 
 
 class SidebarRows:
     """The row step of kitty `kitty_pid`: pushes its Sidebar the rows of the Sidebar's OS window."""
 
-    def __init__(self, uid: int, kitty_pid: int, recipes: RecipeNames, repos: WorkspaceRepos) -> None:
+    def __init__(
+        self, uid: int, kitty_pid: int, recipes: RecipeNames, repos: WorkspaceRepos, agents: AgentReads
+    ) -> None:
         self.uid = uid
         self.kitty_pid = kitty_pid
         self.recipes = recipes
         """Which Workspaces have a recipe; the rest are marked Ad-hoc."""
         self.repos = repos
         """Each Workspace's Repo status, while kitty shows a Sidebar."""
+        self.agents = agents
+        """Each window's Agent state, folded into its Workspace's agent mark."""
         self._sent: bytes | None = None
         """The message pushed last; None when the next push goes out whatever it says, and after a "did not fit" message."""
 
@@ -116,7 +162,7 @@ class SidebarRows:
             self._sent = None
             return
         try:
-            rows = os_window_rows(sidebar_tabs)
+            rows = os_window_rows(sidebar_tabs, self.agents.held)
             rows = ad_hoc_marked(rows, self.recipes.recipe_names(frozenset(row.name for row in rows)))
             repos = self.repos
             message = encode_rows(
@@ -290,10 +336,10 @@ class RowPasses:
 
 
 def this_kittys_rows(boss: object) -> SidebarRows:
-    """The rows of the kitty `boss`, the one this runs in: its process's recipe names and window reports, read from
-    its own system, dirty checked with the git on its PATH."""
+    """The rows of the kitty `boss`, the one this runs in: its process's recipe names, window reports and Agent table,
+    read from its own system, dirty checked with the git on its PATH."""
     repos = WorkspaceRepos(PROCESS_REPORTS, OsRepoFiles(), _dirty_checks(boss))
-    return SidebarRows(os.getuid(), os.getpid(), PROCESS_RECIPES, repos)
+    return SidebarRows(os.getuid(), os.getpid(), PROCESS_RECIPES, repos, PROCESS_AGENTS)
 
 
 def _dirty_checks(boss: object) -> GitStatusSpawner | None:

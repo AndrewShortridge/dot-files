@@ -1,0 +1,27 @@
+# Workspace recipe saved with `g s` (kitty_workspaces.snapshot_writer); opening the Workspace starts it from this.
+
+new_tab
+layout splits
+enabled_layouts splits,stack
+set_layout_state {"all_windows": {"active_group_history": [2], "active_group_idx": 0, "window_groups": [{"id": 2, "window_ids": [2]}]}, "class": "Splits", "last_used_layout": "stack", "opts": {"equalize_on_window_close": "n", "proportional": "n", "split_axis": "horizontal"}, "other_layouts": {"stack": {"all_windows": {"active_group_history": [2], "active_group_idx": 0, "window_groups": [{"id": 2, "window_ids": [2]}]}, "class": "Stack", "opts": {}}}, "pairs": {"horizontal": false, "one": 2}}
+cd ~/.config/nvim
+launch 'kitty-unserialize-data={"id": 2}'
+focus
+
+new_tab
+layout splits
+enabled_layouts splits,stack
+set_layout_state {"all_windows": {"active_group_history": [], "active_group_idx": 0, "window_groups": [{"id": 5, "window_ids": [5]}]}, "class": "Splits", "opts": {"equalize_on_window_close": "n", "proportional": "n", "split_axis": "horizontal"}, "pairs": {"one": 5}}
+cd ~/Desktop/Personal-Projects/Helix-Editor-Minimax/helix
+launch 'kitty-unserialize-data={"id": 5}' -- hx
+focus
+
+new_tab
+layout splits
+enabled_layouts splits,stack
+set_layout_state {"all_windows": {"active_group_history": [], "active_group_idx": 0, "window_groups": [{"id": 7, "window_ids": [7]}]}, "class": "Splits", "opts": {"equalize_on_window_close": "n", "proportional": "n", "split_axis": "horizontal"}, "pairs": {"one": 7}}
+cd ~/.config/kitty
+launch 'kitty-unserialize-data={"id": 7}'
+focus
+
+focus_tab 0

@@ -1,13 +1,16 @@
-"""Sidebar rendering: row text, styles, truncation, scrolling and click mapping, Repo status lines included."""
+"""Sidebar rendering: row text, styles, truncation, scrolling and click mapping, Repo status lines and agent marks included."""
 
 from __future__ import annotations
 
 import unittest
 from dataclasses import replace
 
+from kitty_workspaces.agent_state import AgentMark, fold
 from kitty_workspaces.domain import WorkspaceRow
 from kitty_workspaces.repo_status import Dirty, Operation, RepoStatus
+from kitty_workspaces.row_codec import MAX_AGENT_COUNT, decode_rows, encode_rows
 from kitty_workspaces.sidebar_view import (
+    AGENT_GLYPHS,
     DIRTY_MARK,
     GIT_BRANCH,
     GIT_COMMIT,
@@ -19,6 +22,9 @@ from kitty_workspaces.sidebar_view import (
     MarkStyle,
     render,
 )
+from kitty_workspaces_agents import AgentState
+from test_agent_state import agents
+from test_tab_titles import STATE_SYMBOLS, TWO_BLOCKED
 from text_cells import cell_width
 
 
@@ -88,6 +94,41 @@ class TruncationTest(unittest.TestCase):
             with self.subTest(width=width):
                 self.assertEqual(render(rows, width=width, height=3, selected=None).lines[1].text, text)
 
+    def test_a_row_without_a_mark_lays_out_as_before_at_every_width(self) -> None:
+        # The first line of an active Ad-hoc Workspace as the Sidebar drew it before marks were kept whole.
+        before = (
+            "▸9+scratch-api        12",
+            "▸9+scratch-api       12",
+            "▸9+scratch-api      12",
+            "▸9+scratch-api     12",
+            "▸9+scratch-api    12",
+            "▸9+scratch-api   12",
+            "▸9+scratch-api  12",
+            "▸9+scratch-api 12",
+            "▸9+scratch-a… 12",
+            "▸9+scratch-… 12",
+            "▸9+scratch… 12",
+            "▸9+scratc… 12",
+            "▸9+scrat… 12",
+            "▸9+scra… 12",
+            "▸9+scr… 12",
+            "▸9+sc… 12",
+            "▸9+s… 12",
+            "▸9+… 12",
+            "▸9+12 ",
+            "▸9+12",
+            "▸9+…",
+            "▸9…",
+            "▸…",
+            "…",
+        )
+        workspace = replace(row(9, "scratch-api", 12, active=True), is_ad_hoc=True)
+        for width, text in zip(range(24, 0, -1), before, strict=True):
+            with self.subTest(width=width):
+                line = render([workspace], width=width, height=3, selected=None).lines[1]
+                self.assertEqual(line.text, text)
+                self.assertEqual(line.marks, (Mark(2, 3, MarkStyle.AD_HOC),) if width >= 4 else ())
+
     def test_wide_characters_are_never_split(self) -> None:
         rows = [row(1, "漢字テスト", 3)]
         cases = {
@@ -120,8 +161,13 @@ class TruncationTest(unittest.TestCase):
             replace(workspace, repo=RepoStatus(label, detached=index % 2 == 0, linked_worktree=index % 3 == 0))
             for index, (workspace, label) in enumerate(zip(rows, labels, strict=True))
         ]
+        states = tuple(AGENT_GLYPHS)
+        with_marks = [
+            replace(workspace, agent=AgentMark(states[index % len(states)], (1, 2, 10, MAX_AGENT_COUNT, 1)[index]))
+            for index, workspace in enumerate(rows[:2] + with_repos[2:])
+        ]
         for width in range(41):
-            for workspaces in (rows, with_repos, []):
+            for workspaces in (rows, with_repos, with_marks, []):
                 view = render(workspaces, width=width, height=12, selected=1)
                 for line in view.lines:
                     with self.subTest(width=width, text=line.text):
@@ -400,6 +446,295 @@ class DirtyMarkTest(unittest.TestCase):
                     line = status_of(repo, width)
                     self.assertEqual(line.text, text)
                     self.assertEqual(line.marks, ())
+
+
+def mark_text(mark: AgentMark) -> str:
+    """What a row shows of `mark`: its glyph, and after a space its count when above 1."""
+    return AGENT_GLYPHS[mark.state] if mark.count == 1 else f"{AGENT_GLYPHS[mark.state]} {mark.count}"
+
+
+class AgentMarkTest(unittest.TestCase):
+    WIDTH = 24
+    KITTYS_GLYPHS = {AgentState[word.upper()]: symbol.strip() for word, symbol in STATE_SYMBOLS.items()}
+    """kitty 0.51.1's tab symbol for each state, as the live tab test pins it, so the Sidebar and the tab bar agree."""
+    KITTYS_TWO_BLOCKED = " ".join(TWO_BLOCKED.split())
+    """kitty's tab symbol for two blocked windows, its runs of spaces made one: the glyph, a space, then `2`."""
+
+    STYLES = {
+        AgentState.BLOCKED: MarkStyle.AGENT_BLOCKED,
+        AgentState.ERROR: MarkStyle.AGENT_ERROR,
+        AgentState.WORKING: MarkStyle.AGENT_WORKING,
+        AgentState.DONE: MarkStyle.AGENT_DONE,
+    }
+    """The mark style the terminal adapter colours for each Agent state."""
+
+    def second_line(self, mark: AgentMark) -> str:
+        """The text of Workspace `nvim` (numbered 2, three tabs) marked `mark`, under the active `alpha`."""
+        marked = replace(row(2, "nvim", 3), agent=mark)
+        view = render([row(1, "alpha", active=True), marked], width=self.WIDTH, height=10, selected=None)
+        self.assertEqual(cell_width(view.lines[2].text), self.WIDTH)
+        return view.lines[2].text
+
+    def assert_marked(self, line: Line, mark: AgentMark, tab_count: int) -> None:
+        """`line` ends in `mark`'s glyph (and count), then the tab count, with one Mark on the glyph and count.
+
+        A lone glyph's Mark also takes the space after it, the second cell kitty draws the glyph across.
+        """
+        self.assert_mark_whole(line, mark)
+        (located,) = line.marks
+        lone = mark.count == 1
+        self.assertEqual(
+            line.text[located.end :], f"{tab_count}" if lone else f" {tab_count}", "the tab count keeps the line style"
+        )
+        self.assertEqual(line.text[located.start - 1], " ", "the space before the mark keeps the line style")
+
+    def test_each_state_marks_its_glyph_and_count_in_a_style_of_its_own(self) -> None:
+        self.assertEqual(len(set(self.STYLES.values())), len(self.STYLES))
+        names = {"a short name": "nvim", "a wide name cut to fit": "日本語のワークスペース"}
+        for state in self.STYLES:
+            for count in (1, 2, 10):
+                for case, name in names.items():
+                    with self.subTest(state=state, count=count, name=case):
+                        mark = AgentMark(state, count)
+                        view = render([replace(row(1, name, 3), agent=mark)], width=self.WIDTH, height=5, selected=None)
+                        self.assert_marked(view.lines[1], mark, 3)
+
+    def test_the_mark_keeps_its_style_on_the_active_and_the_selected_row(self) -> None:
+        styles = {
+            (False, None): LineStyle.ROW,
+            (True, None): LineStyle.ACTIVE_ROW,
+            (False, 1): LineStyle.SELECTED_ROW,
+            (True, 1): LineStyle.ACTIVE_SELECTED_ROW,
+        }
+        for count in (1, 2):
+            mark = AgentMark(AgentState.DONE, count)
+            for (active, selected), style in styles.items():
+                with self.subTest(style=style, count=count):
+                    marked = replace(row(1, "nvim", 3, active=active), agent=mark)
+                    line = render([marked], width=self.WIDTH, height=5, selected=selected).lines[1]
+                    self.assertEqual(line.style, style)
+                    self.assert_marked(line, mark, 3)
+
+    def agent_marks(self, line: Line) -> list[Mark]:
+        """The Marks on `line` in an agent mark's style."""
+        return [located for located in line.marks if located.style in self.STYLES.values()]
+
+    def assert_mark_whole(self, line: Line, mark: AgentMark) -> None:
+        """`line` has one agent Mark, on `mark`'s glyph and count (a lone glyph's with its second cell), in its style."""
+        (located,) = self.agent_marks(line)
+        lone = mark.count == 1
+        self.assertEqual(line.text[located.start : located.end], f"{mark_text(mark)} " if lone else mark_text(mark))
+        self.assertEqual(located.style, self.STYLES[mark.state])
+
+    def test_a_mark_cut_with_the_line_carries_no_style(self) -> None:
+        for count in (1, 2):
+            mark = AgentMark(AgentState.BLOCKED, count)
+            marked = replace(row(1, "nvim", 3), is_ad_hoc=True, agent=mark)
+            # The narrowest line that holds marker, number, mark and tab count whole, the name dropped.
+            narrowest = len(f" 1+{mark_text(mark)} 3")
+            for width in range(1, narrowest):
+                with self.subTest(count=count, width=width):
+                    line = render([marked], width=width, height=5, selected=None).lines[1]
+                    self.assertTrue(line.text.endswith("…"), line.text)
+                    self.assertEqual(
+                        [located.style for located in line.marks], [MarkStyle.AD_HOC] if width >= len(" 1+…") else []
+                    )
+            for width, text in {
+                narrowest: f" 1+{mark_text(mark)} 3",
+                narrowest + 1: f" 1+{mark_text(mark)} 3 ",
+            }.items():
+                with self.subTest(count=count, width=width):
+                    line = render([marked], width=width, height=5, selected=None).lines[1]
+                    self.assertEqual(line.text, text)
+                    self.assertEqual(line.marks[0], Mark(2, 3, MarkStyle.AD_HOC))
+                    self.assertEqual(line.marks[1].start, 3, "the mark follows the + once the name is dropped")
+                    self.assert_mark_whole(line, mark)
+
+    def test_a_narrow_sidebar_cuts_the_name_then_drops_it_before_it_cuts_the_mark(self) -> None:
+        glyph = AGENT_GLYPHS[AgentState.BLOCKED]
+        cut_line = {6: f"▸9+{glyph} …", 5: f"▸9+{glyph}…", 4: "▸9+…", 3: "▸9…", 2: "▸…", 1: "…"}
+        cases = {
+            1: {
+                24: f"▸9+scratch-api      {glyph} 12",
+                19: f"▸9+scratch-api {glyph} 12",
+                18: f"▸9+scratch-a… {glyph} 12",
+                11: f"▸9+sc… {glyph} 12",
+                10: f"▸9+s… {glyph} 12",
+                9: f"▸9+… {glyph} 12",
+                8: f"▸9+{glyph} 12 ",
+                7: f"▸9+{glyph} 12",
+            }
+            | cut_line,
+            2: {
+                24: f"▸9+scratch-api    {glyph} 2 12",
+                21: f"▸9+scratch-api {glyph} 2 12",
+                19: f"▸9+scratch-… {glyph} 2 12",
+                12: f"▸9+s… {glyph} 2 12",
+                11: f"▸9+… {glyph} 2 12",
+                10: f"▸9+{glyph} 2 12 ",
+                9: f"▸9+{glyph} 2 12",
+                8: f"▸9+{glyph} 2 …",
+                7: f"▸9+{glyph} 2…",
+            }
+            | cut_line,
+        }
+        for count, texts in cases.items():
+            mark = AgentMark(AgentState.BLOCKED, count)
+            marked = replace(row(9, "scratch-api", 12, active=True), is_ad_hoc=True, agent=mark)
+            narrowest = len(f"▸9+{mark_text(mark)} 12")
+            for width, text in texts.items():
+                with self.subTest(count=count, width=width):
+                    line = render([marked], width=width, height=3, selected=None).lines[1]
+                    self.assertEqual(line.text, text)
+                    if width >= narrowest:
+                        self.assert_mark_whole(line, mark)
+                    else:
+                        self.assertEqual(self.agent_marks(line), [])
+
+    def test_every_width_keeps_marker_number_mark_and_tab_count_whole_or_cuts_the_line(self) -> None:
+        names = ("a", "kitty-config-dir", "漢字テスト", "cafe\u0301-workspace")
+        for state in self.STYLES:
+            for count in (1, 2, 10, MAX_AGENT_COUNT):
+                mark = AgentMark(state, count)
+                for name in names:
+                    for active in (False, True):
+                        for ad_hoc in (False, True):
+                            marked = replace(row(7, name, 12, active=active), is_ad_hoc=ad_hoc, agent=mark)
+                            prefix = f"{'▸' if active else ' '}7{'+' if ad_hoc else ' '}"
+                            tail = f"{mark_text(mark)} 12"
+                            with self.subTest(state=state, count=count, name=name, active=active, ad_hoc=ad_hoc):
+                                for width in range(41):
+                                    line = render([marked], width=width, height=3, selected=None).lines[1]
+                                    self.assertEqual(cell_width(line.text), width, line.text)
+                                    if width >= cell_width(prefix + tail):
+                                        self.assert_whole(line, prefix, name, mark)
+                                    else:
+                                        self.assertTrue(line.text == "" or line.text.endswith("…"), line.text)
+                                        self.assertEqual(self.agent_marks(line), [], line.text)
+
+    def assert_whole(self, line: Line, prefix: str, name: str, mark: AgentMark) -> None:
+        """`line` is `prefix`, the name whole, cut with `…` or dropped, then `mark` and the tab count at the right edge."""
+        self.assertTrue(line.text.startswith(prefix), line.text)
+        self.assert_mark_whole(line, mark)
+        (located,) = self.agent_marks(line)
+        self.assertEqual(line.text[located.start :].rstrip(), f"{mark_text(mark)} 12", "the tab count ends the line")
+        shown = line.text[len(prefix) : located.start]
+        if shown:
+            self.assertTrue(shown.endswith(" "), "a space parts the name from the mark")
+            kept = shown[:-1].rstrip()
+            self.assertTrue(kept == name or (kept.endswith("…") and name.startswith(kept[:-1])), kept)
+
+    def test_the_repo_status_line_is_the_unmarked_rows_at_every_width(self) -> None:
+        repos = (
+            RepoStatus("command-palette-refactor"),
+            RepoStatus("command-palette-refactor", operation=Operation.REBASE, dirty=Dirty.DIRTY),
+            RepoStatus("a1b2c3d", detached=True),
+            RepoStatus("main", linked_worktree=True),
+        )
+        for repo in repos:
+            plain = replace(row(1, "kitty-config", 12, active=True), is_ad_hoc=True, repo=repo)
+            for count in (1, 2):
+                marked = replace(plain, agent=AgentMark(AgentState.BLOCKED, count))
+                for width in range(41):
+                    with self.subTest(repo=repo, count=count, width=width):
+                        self.assertEqual(
+                            render([marked], width=width, height=4, selected=None).lines[2],
+                            render([plain], width=width, height=4, selected=None).lines[2],
+                        )
+
+    def test_both_lines_of_a_marked_row_map_to_its_workspace_at_every_width(self) -> None:
+        rows = (
+            replace(row(1, "alpha", 2, active=True), agent=AgentMark(AgentState.WORKING, 1)),
+            replace(row(2, "beta", 3), repo=RepoStatus("main"), agent=AgentMark(AgentState.BLOCKED, 2)),
+            replace(row(3, "gamma", 1), is_ad_hoc=True, agent=AgentMark(AgentState.DONE, MAX_AGENT_COUNT)),
+        )
+        for width in range(1, 31):
+            with self.subTest(width=width):
+                view = render(rows, width=width, height=10, selected=None)
+                self.assertEqual(
+                    [view.row_at(y) for y in range(len(view.lines))], [None, rows[0], rows[1], rows[1], rows[2]]
+                )
+
+    def test_each_state_draws_kittys_glyph_left_of_the_tab_count(self) -> None:
+        self.assertEqual(dict(AGENT_GLYPHS), self.KITTYS_GLYPHS)
+        for state, glyph in self.KITTYS_GLYPHS.items():
+            with self.subTest(state=state):
+                self.assertEqual(self.second_line(AgentMark(state, 1)), f" 2 {'nvim':<17} {glyph} 3")
+
+    def test_a_count_follows_the_glyph_when_more_than_one_agent_is_in_its_state(self) -> None:
+        self.assertEqual(
+            self.second_line(AgentMark(AgentState.BLOCKED, 2)), f" 2 {'nvim':<15} {self.KITTYS_TWO_BLOCKED} 3"
+        )
+        counts = dict.fromkeys(AGENT_GLYPHS, (2,)) | {AgentState.BLOCKED: (3, 10)}
+        for state, numbers in counts.items():
+            for count in numbers:
+                with self.subTest(state=state, count=count):
+                    mark = f"{AGENT_GLYPHS[state]} {count}"
+                    self.assertEqual(
+                        self.second_line(AgentMark(state, count)), f" 2 {'nvim':<{18 - len(mark)}} {mark} 3"
+                    )
+
+    def test_two_blocked_agents_draw_the_glyph_and_2_and_one_in_the_most_urgent_state_the_glyph_alone(self) -> None:
+        glyph = AGENT_GLYPHS[AgentState.BLOCKED]
+        cases = {
+            "two blocked, listed apart": (agents("blocked", "done", "blocked"), f" 2 {'nvim':<15} {glyph} 2 3"),
+            "one blocked": (agents("blocked"), f" 2 {'nvim':<17} {glyph} 3"),
+            "one blocked and three done": (agents("done", "blocked", "done", "done"), f" 2 {'nvim':<17} {glyph} 3"),
+        }
+        for name, (entries, text) in cases.items():
+            with self.subTest(name):
+                mark = fold(entries)
+                assert mark is not None, f"{name} folds to no mark"
+                self.assertEqual(self.second_line(mark), text)
+
+    def test_a_count_above_what_the_row_message_carries_shows_the_largest_it_carries(self) -> None:
+        (received,) = decode_rows(encode_rows((replace(row(1, "nvim", 3), agent=AgentMark(AgentState.BLOCKED, 300)),)))
+        view = render([received], width=self.WIDTH, height=10, selected=None)
+        self.assertEqual(view.lines[1].text, f" 1 {'nvim':<13} {AGENT_GLYPHS[AgentState.BLOCKED]} {MAX_AGENT_COUNT} 3")
+
+    def test_a_row_without_a_mark_reads_as_it_did(self) -> None:
+        view = render([row(1, "nvim", 3)], width=self.WIDTH, height=10, selected=None)
+        self.assertEqual(view.lines[1].text, f" 1 {'nvim':<19} 3")
+
+    def test_the_name_is_cut_before_the_mark(self) -> None:
+        marked = replace(row(1, "a-rather-long-workspace", 12, active=True), agent=AgentMark(AgentState.ERROR, 1))
+        view = render([marked], width=self.WIDTH, height=10, selected=None)
+        self.assertEqual(view.lines[1].text, f"▸1 a-rather-long-w… {AGENT_GLYPHS[AgentState.ERROR]} 12")
+        counted = replace(marked, agent=AgentMark(AgentState.ERROR, 3))
+        view = render([counted], width=self.WIDTH, height=10, selected=None)
+        self.assertEqual(view.lines[1].text, f"▸1 a-rather-long… {AGENT_GLYPHS[AgentState.ERROR]} 3 12")
+
+    def test_a_marked_row_with_and_without_a_count_keeps_its_ad_hoc_marker_and_repo_status_line(self) -> None:
+        glyph = AGENT_GLYPHS[AgentState.DONE]
+        for count, first in {1: f" 1+{'scratch-api':<17} {glyph} 2", 2: f" 1+{'scratch-api':<15} {glyph} 2 2"}.items():
+            with self.subTest(count=count):
+                marked = replace(
+                    row(1, "scratch-api", 2),
+                    is_ad_hoc=True,
+                    repo=RepoStatus("main"),
+                    agent=AgentMark(AgentState.DONE, count),
+                )
+                view = render([marked], width=self.WIDTH, height=10, selected=None)
+                self.assertEqual([line.text for line in view.lines[1:]], [first, status_line(3, GIT_BRANCH, "main")])
+                agent_mark = Mark(
+                    self.WIDTH - (3 if count == 1 else 5), self.WIDTH - (1 if count == 1 else 2), MarkStyle.AGENT_DONE
+                )
+                self.assertEqual(view.lines[1].marks, (Mark(2, 3, MarkStyle.AD_HOC), agent_mark))
+                self.assertEqual(view.line_rows, (None, marked, marked))
+
+    def test_numbering_order_and_selection_are_those_of_unmarked_rows(self) -> None:
+        plain = numbered(3, active=2)
+        marks = (AgentMark(AgentState.WORKING, 1), None, AgentMark(AgentState.BLOCKED, 1))
+        marked = tuple(replace(workspace, agent=mark) for workspace, mark in zip(plain, marks, strict=True))
+        for selected in (None, 1, 3):
+            with self.subTest(selected=selected):
+                with_marks = render(marked, width=self.WIDTH, height=10, selected=selected)
+                without = render(plain, width=self.WIDTH, height=10, selected=selected)
+                self.assertEqual([line.style for line in with_marks.lines], [line.style for line in without.lines])
+                self.assertEqual(
+                    [None if r is None else r.index for r in with_marks.line_rows],
+                    [None if r is None else r.index for r in without.line_rows],
+                )
 
 
 if __name__ == "__main__":

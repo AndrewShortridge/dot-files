@@ -1,6 +1,6 @@
 # kitty config
 
-A keyboard-first kitty setup: a leader chord driven by the which-key kitten, Workspaces with a Sidebar and Drawers, and a Command palette over everything kitty can do.
+A keyboard-first kitty setup: a Leader chord with a which-key popup, Workspaces with a Sidebar and Drawers, marks and keys for the coding agents running in them, and a Command palette over everything kitty can do.
 
 ## Language
 
@@ -21,6 +21,10 @@ _Avoid_: kitty command palette (that is kitty's built-in one, which this replace
 **Window picker**, **Tab picker**, **Workspace picker**:
 The **Pickers** whose rows are kitty windows, tabs, or **Workspaces**; running a row goes to it.
 _Avoid_: tab/split picker (the fzf script the Window picker replaced)
+
+**Agent picker**:
+The **Picker** whose rows are **Agents**, each with its **Agent state** and how long it has been in it, **Waiting agents** first; running a row goes to it.
+_Avoid_: agent list, agents panel, Agents section (ZenTerm's sidebar list, which this config does not have)
 
 **Session picker**:
 The **Picker** whose rows are this kitty's OS windows, the ksession Sessions not open in it, ssh hosts and project folders; running a row focuses, restores or opens it. In load mode it loads a ksession Session into the current OS window instead.
@@ -70,6 +74,28 @@ _Avoid_: tab id (kitty's own, which a restart changes), tab UUID
 A program that a **Workspace snapshot** or **Workspace recipe** starts again, with the same command line, when it reopens its window; a coding agent is started so it resumes its conversation. A window running anything else comes back as a shell in the same directory. The set is the one ksession uses, not a second list.
 _Avoid_: allowlist, whitelist, restorable process
 
+### Agents
+
+**Agent**:
+A kitty window whose program reports its own state to kitty, or that runs a coding agent at rest. Any program that reports counts while it reports: a `terraform apply` at its approval prompt is an Agent, and stops being one when it ends. A coding agent, one of the agents among the **Resumable programs**, is an Agent for as long as it runs.
+_Avoid_: reporting program, program status (kitty's name for the report, not for the window), AI window
+
+**Agent state**:
+What an **Agent** last reported about itself, in kitty's words: `working`; `blocked`, asking you for approval, a reply or a login; `done`, a turn finished; `error`, a turn failed; or `idle`. A coding agent that reports nothing is `idle`. An Agent that reports several things at once has the most urgent of them as its state, in the order blocked, error, done, working, idle.
+_Avoid_: program status, attention, status; "finished", "failed" and "waiting" as names of a state (a **Waiting agent** may be in any of three)
+
+**Waiting agent**:
+An **Agent** whose **Agent state** is `blocked`, `error` or `done`: the next move is yours.
+_Avoid_: unseen agent, agent needing attention, blocked agent (that is one of the three)
+
+**Seen**:
+A `done` or `error` **Agent** is seen once its window gains focus or takes a key press; from then on it is no longer a **Waiting agent** and its mark goes. A `blocked` Agent is never answered by being seen: it waits until the agent itself reports something else.
+_Avoid_: read, acknowledged, visible, on screen (an Agent in a visible split that has not had focus is not seen)
+
+**Next waiting agent**:
+The **Command** that goes to a **Waiting agent** other than the one you are in: `blocked` ones first, then `error` and `done` ones, the longest wait first within each. Pressed again it moves on to the next, and with none left it opens the **Agent picker**.
+_Avoid_: next agent, jump to agent, attention key
+
 ### Commands and keys
 
 **Command**:
@@ -85,8 +111,12 @@ The kitty window a **Picker** was opened over; a picked **Command** runs against
 _Avoid_: active window (while a Picker is open, that is the Picker), parent window
 
 **Leader chord**:
-The `ctrl+space` key sequence the which-key kitten drives, one key per level of the **Chord spec**.
+The `ctrl+space` key sequence, one key per level of the **Chord spec**.
 _Avoid_: leader key, prefix chord
+
+**Which-key popup**:
+The box that lists the next keys of a **Leader chord** with their descriptions, shown when a chord pauses.
+_Avoid_: which-key kitten, which-key overlay, drawer (a Drawer is a summoned terminal), menu
 
 ## Example dialogue
 
@@ -98,3 +128,7 @@ _Avoid_: leader key, prefix chord
 > **Domain expert:** "No. It's an Ad-hoc Workspace, but the Main kitty kept its Workspace snapshot, so the restart resumes it with its tabs, its nvim (a Resumable program), and its Tab drawer, which follows the tab's Lasting tab id."
 > **Dev:** "And if I `g o` `kitty-config` tomorrow after closing it?"
 > **Domain expert:** "Closing it discarded its snapshot, so `g o` starts it fresh from its Workspace recipe. Snapshots resume; recipes start fresh."
+> **Dev:** "A `terraform apply` is sitting at its approval prompt in `infra`. Is that an Agent?"
+> **Domain expert:** "While it reports, yes. Its Agent state is `blocked`, so it is a Waiting agent: `infra`'s Sidebar row carries the mark, and Next waiting agent goes there before any `done` one."
+> **Dev:** "And the omp that finished ten minutes ago, which I glanced at in a split?"
+> **Domain expert:** "Still `done` until it is Seen: its window has to gain focus or take a key, and being on screen is not that. The Agent picker lists it as `done 10m`. The terraform is different: looking never answers a `blocked` Agent."

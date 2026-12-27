@@ -1,15 +1,20 @@
-# Workspace recipe: this kitty config dir.
-#
-# A Workspace recipe is a kitty native session file. Its file stem
-# (kitty-config) is the Workspace name. Open it with ctrl+space > g o
-# (goto_session on this directory); opening it while the Workspace is
-# already open switches to it instead of adding its tabs again.
-#
-# One tab, splits layout: a shell on the left, nvim on kitty.conf on the
-# right. The shell has focus.
+# Workspace recipe saved with `g s` (kitty_workspaces.snapshot_writer); opening the Workspace starts it from this.
 
+new_tab
 layout splits
+enabled_layouts splits,stack
+set_layout_state {"all_windows": {"active_group_history": [], "active_group_idx": 1, "window_groups": [{"id": 3, "window_ids": [5]}, {"id": 4, "window_ids": [6]}]}, "class": "Splits", "opts": {"equalize_on_window_close": "n", "proportional": "n", "split_axis": "horizontal"}, "pairs": {"one": 3, "two": 4}}
 cd ~/.config/kitty
-launch
+launch 'kitty-unserialize-data={"id": 5}'
+launch 'kitty-unserialize-data={"id": 6}' -- /opt/nvim-linux-x86_64/bin/nvim kitty.conf
 focus
-launch --location=vsplit nvim kitty.conf
+
+new_tab
+layout splits
+enabled_layouts splits,stack
+set_layout_state {"all_windows": {"active_group_history": [], "active_group_idx": 0, "window_groups": [{"id": 6, "window_ids": [11]}]}, "class": "Splits", "opts": {"equalize_on_window_close": "n", "proportional": "n", "split_axis": "horizontal"}, "pairs": {"one": 6}}
+cd ~/.config/kitty
+launch 'kitty-unserialize-data={"id": 11}' -- hx kittens/which_key.py
+focus
+
+focus_tab 1

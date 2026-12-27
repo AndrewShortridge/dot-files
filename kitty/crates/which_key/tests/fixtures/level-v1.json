@@ -1,0 +1,1 @@
+{"version":1,"title":"which-key","sections":[{"header":"Windows","rows":[{"key":"|","desc":"split vertical","group":false},{"key":"?","desc":"日本語 ✓ \"quoted\"","group":false}]},{"header":"Workspaces","rows":[{"key":"g","desc":"+workspaces","group":true},{"key":"w","desc":"pick workspace","group":false}]},{"header":null,"rows":[{"key":"H","desc":"left","group":false}]}]}

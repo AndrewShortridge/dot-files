@@ -16,8 +16,9 @@ import operator
 from dataclasses import dataclass
 from typing import Final, TypeGuard
 
+from kitty_float.last_built import LastBuilt
+
 from pickers.json_object import JsonObject, parse_json
-from pickers.last_built import LastBuilt
 
 VERSION: Final = 4
 REPLY_VAR: Final = "kitty_picker"

@@ -1,4 +1,4 @@
-"""A stand-in for the which-key popup in the live float tests: asks for box sizes on keys, logs what it sees.
+"""The program the live float tests float (stub_float_kitten.py): asks for box sizes on keys, logs what it sees.
 
   float_stub.py LOG
 

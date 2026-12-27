@@ -131,7 +131,7 @@ How Zed's UI framework lets many features share state on one thread without lock
 - **Evidence**: "Caching requires a definite size: a cached view is laid out from `style` and is *not* measured from its contents" (`gpui/view.rs:252-256`); "caching is only sound for entity-backed views, where [`Context::notify`] is the contract that busts the cache" (`:304-308`).
 - **Why it is fast/lean**: in a window of many panes only the panes whose entities notified are rebuilt; everything else is a few `Vec::extend` calls.
 - **Cost/limit**: the composer must know the size up front; a view that reads state without being notified shows stale output (the notify contract is on the programmer); `Window::refresh` (`gpui/window.rs:3031-3036`) and inspector picking bypass the cache.
-- **Applies here**: the which-key box (`kittens/which_key_layout.py`) is a pure function of (trie node, terminal size, theme). Memoise the laid-out box per node within one kitten run so stepping back up a level redraws from cache; the key is explicit, like `ViewElementCacheKey`. Measure first: the trie is small.
+- **Applies here**: the Which-key popup's box (`crates/which_key/src/layout.rs`, `frame`) is a pure function of (level, largest box, overlay size). Memoise the laid-out box per level within one popup so stepping back up a level redraws from cache; the key is explicit, like `ViewElementCacheKey`. Measure first: the trie is small.
 
 ### 8. Text layout caches are keyed by content and bounded by what the last frame used
 
@@ -187,7 +187,7 @@ How Zed's UI framework lets many features share state on one thread without lock
 - **Evidence**: the doc on `resolve_bindings_for_input` names the cost: `bindings_for_input` "goes through every binding on every call. Passing a pre-filtered list is cheaper when resolving many inputs against it" (`gpui/keymap.rs:184-191`); precedence rules in `:150-164`; `KeymapVersion` "changed whenever bindings are added or removed" (`:11-14`).
 - **Why it is fast/lean**: keystrokes are rare relative to frames, and a linear scan over a few thousand small structs with `SmallVec` keystrokes and pre-parsed predicates is cheap; the hot reverse lookup is indexed; consumers cache by `KeymapVersion`.
 - **Cost/limit**: O(bindings) per keystroke and per prefix during replay; precedence is order-dependent (later wins at equal depth).
-- **Applies here**: the which-key chord trie is our dispatch tree and the Chord spec is the keymap. `kittens/which_key_cache.py` already caches the built trie, keyed by the spec's mtime; a content hash (or a version stamped into the spec) is the `KeymapVersion` analogue and survives `touch`/checkout mtimes. The Command palette's launcher shows "the keys bound to" each Command (CONTEXT.md): build one action-to-keys index per launch, as `binding_indices_by_action_id` does, rather than scanning kitty's keymap per Command.
+- **Applies here**: the which-key chord trie is our dispatch tree and the Chord spec is the keymap. the launcher already keeps the built mode, keyed by a stamp of the spec's mtime and size (`scripts/leader_chord/chord_code.py`); a content hash (or a version stamped into the spec) is the `KeymapVersion` analogue and survives `touch`/checkout mtimes. The Command palette's launcher shows "the keys bound to" each Command (CONTEXT.md): build one action-to-keys index per launch, as `binding_indices_by_action_id` does, rather than scanning kitty's keymap per Command.
 
 ### 15. Platform, renderer and text system are chosen at compile time; the seam is a trait with a test implementation
 

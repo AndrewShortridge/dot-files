@@ -22,14 +22,14 @@ from typing import Final, cast
 from unittest import mock
 
 from kitty_remote.client import RemoteControlError
-from kitty_remote.live_testing import REPO, type_text, wait_until
+from kitty_remote.live_testing import REPO, foreground_commands, type_text, wait_until, window_cwd
 from kitty_remote.tree import Window
 from kitty_workspaces.adapter import RECIPE_SUFFIX
 from kitty_workspaces.kitten_command import SAVE_RECIPE, SIDEBAR_TOGGLE
 from kitty_workspaces.snapshot_pass import BUDGET_S
 from kitty_workspaces.snapshot_writer import RECIPE_HEADER
 from live_support import LiveWorkspaceTestCase, WorkspaceKitty, tab_sessions
-from test_live_snapshots import foreground_commands, snapshots_dir, started_again, window_cwd
+from test_live_snapshots import snapshots_dir, started_again
 
 SAVED: Final = "saved"
 """An Ad-hoc Workspace whose windows run nvim, sleep, and a reported command."""

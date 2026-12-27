@@ -19,11 +19,11 @@ from pathlib import Path
 from typing import Final
 from unittest import mock
 
-from kitty_remote.live_testing import type_text, wait_until
+from kitty_remote.live_testing import foreground_commands, type_text, wait_until, window_cwd
 from kitty_remote.tree import Window
 from kitty_workspaces.snapshot_files import SNAPSHOT_SUFFIX
 from live_support import LiveWorkspaceTestCase, WorkspaceKitty, tab_sessions
-from test_live_snapshots import foreground_commands, kill_hard, snapshots_dir, started_again, window_cwd
+from test_live_snapshots import kill_hard, snapshots_dir, started_again
 
 RESUMING: Final = "resuming"
 """An Ad-hoc Workspace whose windows run programs."""

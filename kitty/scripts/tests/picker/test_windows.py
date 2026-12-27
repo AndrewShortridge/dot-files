@@ -12,6 +12,7 @@ from kitty_workspaces.fakes import FakeWorkspaces
 from kitty_workspaces.kitty_snapshot import os_window_snapshot
 from picker_fakes import (
     HOME,
+    SWITCH_TO_BETA,
     FakeChild,
     FakeKittyWindow,
     FakeTabManager,
@@ -228,7 +229,7 @@ class SourceTest(unittest.TestCase):
             boss.log,
             [
                 ("focus", 3, True),
-                ("remote", "action", "goto_session workspaces/beta.kitty-session"),
+                SWITCH_TO_BETA,
                 ("focus", 3, True),
             ],
         )

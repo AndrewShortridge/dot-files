@@ -20,7 +20,14 @@ focused or switched.
 
 The Tab picker (pickers.tabs) reads kitty's tabs through the same mirrors,
 orders and shows them the same way (focus_order, workspace_cells), and goes
-to a tab's window the same way (live_window, go_to).
+to a tab's window the same way (live_window, go_to). The Agent picker
+(pickers.agents) reads kitty's windows through them too, draws its rows as
+this one does (window_title, window_footer, workspace_cells), and goes to an
+Agent through the go-to port, whose one implementation (WindowGoTo) goes to
+its window this way. So does a click on a waiting notification
+(notification_go_to): from the window kitty counts active at the click, and
+raising the Agent's OS window with the desktop's activation token, as
+kitty's own notification `focus` action does.
 """
 
 from __future__ import annotations
@@ -31,12 +38,13 @@ from pathlib import Path
 from typing import Final, Protocol, TypeVar, runtime_checkable
 
 from kitty_float.host import KittyWindow
+from kitty_workspaces.agent_state import AgentEntry, AgentGoTo
 from kitty_workspaces.ports import Workspaces
 
 from pickers.protocol import Field, Row
 from pickers.row_text import home_relative
 from pickers.source import Opening, PickerBoss, RunFailed, missing_internals
-from pickers.workspaces import workspaces_port
+from pickers.workspaces import REMOTE_CONTROL, RemoteControlled, workspaces_port
 
 TITLE: Final = "Window picker"
 PLACEHOLDER: Final = "Go to a window…"
@@ -82,6 +90,10 @@ class WindowList(Protocol):
     def __iter__(self) -> Iterator[ListedWindow]: ...
     def dock_for_window_id(self, window_id: int) -> object | None:
         """The dock group holding window `window_id`; None when it is not a dock."""
+        ...
+
+    def iter_tab_windows(self) -> Iterator[ListedWindow]:
+        """The tab's windows, docks included but the OS window's, which belong to no one tab."""
         ...
 
 
@@ -132,7 +144,17 @@ class Focusing(Protocol):
 
     @property
     def window_id_map(self) -> Mapping[int, KittyWindow]: ...
-    def set_active_window(self, window: KittyWindow, switch_os_window_if_needed: bool = False) -> object: ...
+    def set_active_window(
+        self, window: KittyWindow, switch_os_window_if_needed: bool = False, *, activation_token: str = ""
+    ) -> object:
+        """Focus `window`; `activation_token`, the desktop's for a notification clicked, lets kitty raise its OS window
+        on Wayland ('' for none: kitty asks the compositor for one of its own)."""
+        ...
+
+
+@runtime_checkable
+class Going(Listing, Focusing, Protocol):
+    """kitty's Boss lists its OS windows' tab managers, and finds and focuses a window."""
 
 
 LISTING: Final = (Listing, "Boss.all_tab_managers")
@@ -246,24 +268,139 @@ def workspace_cells(workspace: str | None) -> tuple[Field, ...]:
     return () if workspace is None else (Field(workspace, search=True),)
 
 
+def window_title(tab: str, title: str, cwd: str | None, home: str) -> str:
+    """A window's row title, `tab › window title · cwd`: `home` shown as `~`, UNTITLED and NO_CWD for none."""
+    shown_cwd = NO_CWD if cwd is None else home_relative(cwd, home)
+    return f"{tab} › {title or UNTITLED} · {shown_cwd}"
+
+
+def window_footer(window_id: int, cwd: str | None) -> tuple[Field, ...]:
+    """A window's row footer: its id and its full directory (NO_CWD for none)."""
+    return (Field(f"window {window_id}"), Field(cwd or NO_CWD))
+
+
+def window_gone(window_id: int) -> RunFailed:
+    """The run's failure when window `window_id` closed while the Picker was open: `window <id> is gone`."""
+    return RunFailed(f"window {window_id} is gone")
+
+
 def live_window(kitty: Focusing, window_id: int) -> KittyWindow | None:
     """Window `window_id`; None once it has closed or while kitty is destroying it."""
     window = kitty.window_id_map.get(window_id)
     return None if window is None or window.destroyed else window
 
 
-def go_to(kitty: Focusing, workspaces: Workspaces, window: KittyWindow, placed: Placed, here: str | None) -> None:
+def go_to(
+    kitty: Focusing,
+    workspaces: Workspaces,
+    window: KittyWindow,
+    placed: Placed,
+    here: str | None,
+    *,
+    activation_token: str = "",
+) -> None:
     """Focus `window`, placed as `placed`, raising its tab and OS window, then, unless its Workspace is none or the
     one shown both at the Target window's Workspace `here` and in its OS window, switch to that Workspace and focus
     `window` again; focusing first makes it that Workspace's most recently focused window, which the switch
-    focuses."""
-    kitty.set_active_window(window, switch_os_window_if_needed=True)
+    focuses. Each focus carries `activation_token`, the desktop's for a notification clicked ('' for none)."""
+    kitty.set_active_window(window, switch_os_window_if_needed=True, activation_token=activation_token)
     switch_to = placed.workspace
     if switch_to is None or switch_to == here == placed.shown_workspace:
         return
     workspaces.switch_to(switch_to)
     # Again, for a window whose own session is not its tab's Workspace: the switch focused another window.
-    kitty.set_active_window(window, switch_os_window_if_needed=True)
+    kitty.set_active_window(window, switch_os_window_if_needed=True, activation_token=activation_token)
+
+
+@dataclass(frozen=True, slots=True)
+class _Placement:
+    workspace: str | None
+    shown_workspace: str | None
+
+
+class WindowGoTo:
+    """The go-to port (kitty_workspaces.agent_state.AgentGoTo) as the Window picker goes to a window (go_to), from
+    the Target window `target_window_id`: finding and focusing the window goes through `kitty`, switching Workspace
+    through `workspaces`. Each focus carries `activation_token`, the desktop's for a notification clicked ('' for
+    none).
+
+    Where the window is shown and the Target window's Workspace are read off kitty when going, once the Picker has
+    closed, so making the port adds nothing to an open.
+    """
+
+    def __init__(self, kitty: Going, workspaces: Workspaces, target_window_id: int, activation_token: str = "") -> None:
+        self._kitty = kitty
+        self._workspaces = workspaces
+        self._target_window_id = target_window_id
+        self._activation_token = activation_token
+
+    def go_to(self, agent: AgentEntry) -> bool:
+        """Focus `agent`'s window, raising its tab and OS window, then switch to its Workspace unless that is none or
+        the one shown both at the Target window and in its OS window (go_to); False, with nothing focused or
+        switched, when the window has closed or kitty is destroying it."""
+        window = live_window(self._kitty, agent.window_id)
+        if window is None:
+            return False
+        shown, here = self._shown_and_here(agent.window_id)
+        placed = _Placement(agent.workspace, shown)
+        go_to(self._kitty, self._workspaces, window, placed, here, activation_token=self._activation_token)
+        return True
+
+    def _shown_and_here(self, window_id: int) -> tuple[str | None, str | None]:
+        """The Workspace shown by the OS window holding window `window_id`, docks included, and the Target window's
+        Workspace, as the Window picker lists them; None for one not found."""
+        shown: str | None = None
+        here: str | None = None
+        for manager in self._kitty.all_tab_managers:
+            for tab in manager:
+                if any(window.id == window_id for window in tab.windows):
+                    shown = os_window_workspaces(manager)[1]
+                if any(window.id == self._target_window_id for window in own_windows(tab)):
+                    here = tab_workspace(tab)
+        return shown, here
+
+
+@runtime_checkable
+class NamingActive(Protocol):
+    """kitty's Boss names the window it counts active."""
+
+    @property
+    def active_window(self) -> KittyWindow | None:
+        """The active window of the focused OS window, else of the last focused one; None for none."""
+        ...
+
+
+@runtime_checkable
+class Activating(Going, RemoteControlled, NamingActive, Protocol):
+    """kitty's Boss as a click on a waiting notification goes to its Agent: it lists, finds and focuses windows, runs
+    remote-control commands, and names the window it counts active."""
+
+
+ACTIVE_WINDOW: Final = (NamingActive, "Boss.active_window")
+NOTIFICATION_GO_TO: Final = "the waiting notification's go-to (scripts/pickers/windows.py)"
+"""How a KittyInternalsMissing raised by notification_go_to names what needs the internal."""
+
+
+def notification_go_to(boss: object) -> Callable[[str], AgentGoTo]:
+    """The go-to port for a click on a waiting notification, given the desktop's activation token: a WindowGoTo from
+    the window kitty counts active at the click (Boss.active_window), raising the Agent's OS window with that token.
+
+    The active window stands where a Picker has its Target window: where the user was in kitty, so the Workspace is
+    switched to unless it is the one shown both there and in the Agent's OS window, and `goto_session -1` comes back.
+    Nothing of kitty is read until a click.
+
+    Raises KittyInternalsMissing when kitty's Boss cannot list its tab managers, find or focus a window, run
+    remote-control commands or name its active window.
+    """
+    if not isinstance(boss, Activating):
+        raise missing_internals(boss, (LISTING, FOCUSING, REMOTE_CONTROL, ACTIVE_WINDOW), NOTIFICATION_GO_TO)
+    workspaces = workspaces_port(boss)
+
+    def going(activation_token: str) -> AgentGoTo:
+        active = boss.active_window
+        return WindowGoTo(boss, workspaces, 0 if active is None else active.id, activation_token)
+
+    return going
 
 
 class WindowPicker:
@@ -289,9 +426,9 @@ class WindowPicker:
         count = len(self._listed)
         return tuple(
             Row(
-                f"{listed.tab_title} › {listed.title or UNTITLED} · {self._shown_cwd(listed.cwd)}",
+                window_title(listed.tab_title, listed.title, listed.cwd, self._home),
                 cells=workspace_cells(listed.workspace),
-                footer=(Field(f"window {listed.window_id}"), Field(listed.cwd or NO_CWD)),
+                footer=window_footer(listed.window_id, listed.cwd),
                 frecency=count - place,
             )
             for place, listed in enumerate(self._listed)
@@ -303,14 +440,11 @@ class WindowPicker:
         listed = self._listed[row]
         window = live_window(self._kitty, listed.window_id)
         if window is None:
-            raise RunFailed(f"window {listed.window_id} is gone")
+            raise window_gone(listed.window_id)
         go_to(self._kitty, self._workspaces, window, listed, self._here)
 
     def usage_key(self, row: int) -> None:
         """No run is recorded: window ids do not survive a restart."""
-
-    def _shown_cwd(self, cwd: str | None) -> str:
-        return NO_CWD if cwd is None else home_relative(cwd, self._home)
 
 
 def source(opening: Opening) -> WindowPicker:

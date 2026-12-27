@@ -11,10 +11,12 @@ Reload after editing config: `ctrl+shift+f5` (or `kitty @ load-config`).
 ## Conventions used below
 
 - **Leader** = `ctrl+space` chord prefix. Tap and release `ctrl+space`, then
-  tap the next key. No need to hold. The leader is driven by the **which-key
-  kitten** plus a declarative chord spec (`kittens/which_key_spec.py`), not by
-  native `map ctrl+space>…` lines; "Leader chord" under Custom bindings says
-  how the popup behaves. To add/change a chord, edit
+  tap the next key. No need to hold. The leader is driven by **the launcher**
+  (`scripts/leader_chord/`), a no-UI kitten that pushes a kitty keyboard mode
+  so kitty itself matches each key, over a declarative chord spec
+  (`kittens/which_key_spec.py`), not by native `map ctrl+space>…` lines;
+  "Leader chord" under Custom bindings says how the popup behaves. To
+  add/change a chord, edit
   `kittens/which_key_spec.py`.
 - "Shadowed" = a default kitty binding that this config replaces with
   something else. The default action is no longer reachable on that key.
@@ -127,18 +129,23 @@ tier.
 
 ### Leader chord (`ctrl+space > …`)
 
-Defined in `kittens/which_key_spec.py`. Pressing `ctrl+space` arms a ~200ms
-budget measured from the keypress: a known chord key typed within that window
-fires at once with no popup; otherwise the popup appears and stays open
-(sticky) until you pick a leaf, press `Esc`, or `Backspace` out of the root.
+Defined in `kittens/which_key_spec.py`. Pressing `ctrl+space` starts the
+chord; each key runs at once, with no process started. The popup shows when
+100 ms (`WAIT_S` in `scripts/leader_chord/popup_wait.py`) pass with the chord
+pending and no key pressed; the wait starts again on each key, so a chord
+typed at under 100 ms per key never shows it. Once shown it stays until the
+chord ends and redraws at once on every level change. The chord ends on a
+leaf, `Esc`, `Backspace` out of the root, `ctrl+space`, any other kitty
+shortcut (which then runs), or the focus moving away; a key the current level
+does not bind is ignored: silently until the popup shows, with the bell once
+it shows.
 Its rows are grouped under headers — Windows, Navigate, Tabs, Go to tab,
 Sessions, Tools, Workspaces — set by each entry's `"section"` label in the spec
 (display only; the keystroke is still `ctrl+space > key`). `g` is the only
-prefix group: `ctrl+space > g` opens a second popup under Workspaces, Go to
-Workspace and Sidebar headers. Tunable: `BUDGET_S` in
-`kittens/which_key_timing.py`; the floor is the kitten's own spawn (~180ms).
+prefix group: under it the popup shows the Workspaces, Go to Workspace and
+Sidebar headers.
 
-The popup is a floating box with a rounded frame (in the active-border colour)
+The popup is a floating box with a rounded frame (palette slot 4, One Dark's blue)
 whose top edge reads `which-key` plus the keys typed so far. It is sized to the
 current level and sits at the bottom-right of the tab area, one cell in from
 the edges, across splits; the panes around it stay visible and are never
@@ -146,21 +153,24 @@ resized, and it resizes when you descend into `g`. Keys are captured from the
 moment `ctrl+space` is pressed, while the box is still invisible. Anything that
 takes focus from the popup cancels the chord with no action: clicking the box
 (which focuses the pane under it), clicking another pane, or switching to
-another window or app. Pressing `ctrl+space` again while the box is open
-closes it instead of opening a second one; press it again to open a new one.
+another window or app. Pressing `ctrl+space` again ends the chord, with or
+without the box; press it again to start a new one.
 
-Known limitation: the largest box is fixed when `ctrl+space` is pressed. If
+Known limitation: the largest box is fixed when the popup opens. If
 the kitty window grows while the popup is open, the box stays capped at the
 old size until it is next opened. With the Sidebar open in two kitty
 windows at different font sizes, that cap can be slightly off; the box is
 still kept inside the tab area.
 
-The box is placed by `scripts/which_key_float.py`, which relies on kitty
-internals (`scripts/kitty_float`); if a kitty upgrade removes one,
-`ctrl+space` shows an error naming it. The same kitten runs the chosen
-chord's action inside kitty against the window `ctrl+space` was pressed in,
-once the popup has closed, so the popup only works through it: a plain
-`launch --type=overlay` of `kittens/which_key.py` would draw but run nothing.
+The box is the `kitty-which-key` binary (Rust, `crates/kitty_picker` and
+`crates/which_key`), floated by the float host (`scripts/kitty_float`), which
+relies on kitty internals; if a kitty upgrade removes one, `ctrl+space` shows
+an error naming it. The box only draws: the launcher runs the chosen chord's
+action inside kitty against the window `ctrl+space` was pressed in. If kitty's
+error window says the binary is not installed, or is from another build,
+chords typed without a pause still run and each pause shows the error again;
+the one command under [Command palette](#command-palette) installs it beside
+`kitty-picker`.
 
 If a chord's action fails, kitty's error window shows why.
 
@@ -190,6 +200,8 @@ If a chord's action fails, kitty's error window shows why.
 | `ctrl+space > S` | Save current OS window as a named session (ksession) |
 | `ctrl+space > f` | Window picker: go to any window of this kitty, across all Workspaces (the same as `ctrl+shift+i`; see "Window picker" below) |
 | `ctrl+space > F` | Tab picker: go to any tab of this kitty, across all Workspaces (see "Tab picker" below) |
+| `ctrl+space > a` | Next waiting agent: go to the next Waiting agent of this kitty after the window you are in, `blocked` ones first, then `error` and `done` ones, the longest wait first; pressed again it moves on, wrapping at the end; switches Workspace and OS window when needed, and opens the Agent picker when no other Agent waits (see "Next waiting agent" below) |
+| `ctrl+space > A` | Agent picker: go to any Agent of this kitty, with its Agent state, across all Workspaces (see "Agent picker" below) |
 | `ctrl+space > v` | View this window's saved scrollback (ksession `.ansi` dump) in `less` |
 | `ctrl+space > o` | Session picker in load mode: load a ksession Session into this OS window, closing its other tabs (not a Workspace recipe: that is `g o`; see "Session picker" below) |
 | `ctrl+space > g o` | Workspace picker: go to an open Workspace, or open a Workspace recipe as one (see "Workspace picker" below) |
@@ -274,6 +286,27 @@ right after the number of each Ad-hoc Workspace, one with no recipe
 `+` away at once. A recipe added or removed outside kitty shows the next
 time a Workspace opens in the Sidebar's OS window.
 
+A Workspace with an Agent (a window whose program reports its state to
+kitty, whatever the program, windows docked to its tabs included) shows
+the most urgent Agent state among its windows left of the tab count, as
+the glyph kitty's tab bar uses: blocked U+F071, error U+E654, done U+F00C,
+working U+F110, in that order of urgency; `idle` shows nothing. When more
+than one Agent of the Workspace is in that state, their number follows the
+glyph after a space (two blocked Agents: U+F071 `2`), as kitty's tab bar
+counts the windows of a tab; one Agent shows the glyph alone, and the
+count shows at most 255. The mark, glyph and count, is drawn in its
+state's colour from kitty's palette, as on the tab bar: blocked and error
+red, working yellow, done blue, on the active and the selected row too
+(where it sits outside the selection bar, with the cell kitty draws a lone
+glyph across); the rest of the row keeps its look. The mark is never cut:
+in a narrow Sidebar the Workspace name is cut with `…` first, then dropped,
+and only a Sidebar too narrow for the marker, number, mark and tab count
+cuts the line itself. The mark goes when
+kitty drops the report: a
+`done` or `error` Agent once Seen (its window gains focus or takes a key
+press), any other once its command ends, and any when its window closes. A
+`blocked` Agent that is only looked at keeps its mark.
+
 A Workspace whose active window (the one focused last) is in a git
 repository gets a second, muted line under its name: the branch glyph
 (nf-dev-git_branch) and the branch name, or the commit glyph
@@ -308,7 +341,8 @@ ssh, and one outside any repository, shows none. Either line of a Workspace
 is part of its row: a click on it switches, and `j`/`k` and the numbers count
 Workspaces, not lines. The line comes only from kitty's pushes: while the
 Sidebar reads kitty itself (at start, or after a message it cannot read),
-every row is one line until the next push. kitty has one
+every row is one line until the next push; the agent mark shows either way.
+kitty has one
 Sidebar at most, docked on the left of the first OS window at a first
 start; after a restart that resumes the Workspaces it is back in the OS
 window that had it (or stays hidden if it was). `g b` or `g f` in another
@@ -344,9 +378,9 @@ panes, and shrinks to fit a small tab (such as the Drawer's). It lists one row
 per Command: every kitty action, every `action_alias` and every leaf of the
 `ctrl+space` chord spec, including the launches that are not kitty actions. A
 Command bound both directly and through `ctrl+space` is one row. Typing
-`go to` finds the three "go to" Commands, "go to window", "go to tab" and
-"go to workspace", each opening its Picker over the same window. Each row
-shows:
+`go to` finds the four "go to" Commands, "go to window", "go to tab", "go to
+agent" and "go to workspace", each opening its Picker over the same window.
+Each row shows:
 
 - its **title**: the chord's description from the which-key spec ("session
   picker"), else the action made readable ("copy and clear or interrupt",
@@ -393,17 +427,19 @@ matches" when none do.
 | `Esc`, `ctrl+shift+;`, or a click outside the box | Close |
 
 Switching between the palette, the Workspace picker, the Window picker, the
-Tab picker, the Session picker and which-key follows the one-Picker-per-tab rule under
+Tab picker, the Agent picker, the Session picker and the Leader chord follows the one-Picker-per-tab rule under
 [Workspace picker](#workspace-picker).
 
-The box follows the theme: its frame and the selection marker `▌` in the
-theme's blue, the box a step lighter than the panes and the selected row a
-step lighter again, both worked out from the theme's background and
-foreground each time the palette opens.
+The box keeps its One Dark look whatever kitty's theme is: the frame in grey, the
+prompt and the selection marker `▌` in purple, matches in green and the
+selected row a step lighter than the box (`scripts/pickers/theme.py`).
+Switching kitty's theme does not restyle it.
 
 The box is drawn by the `kitty-picker` binary (Rust, `crates/`). If kitty's
 error window says it is not installed, or names a protocol version mismatch
-(the installed binary is older than the launcher), install it with:
+(the installed binary is older than the launcher), install it with this one
+command, which installs both `kitty-picker` and the Which-key popup's
+`kitty-which-key`:
 
 ```sh
 cargo install --path /home/andrew/.config/kitty/crates/kitty_picker --root ~/.local
@@ -421,8 +457,25 @@ reach kitty itself). Each open then appends one JSON line to
 kitty starting the box, the binary waiting for kitty to size the box, the
 binary's start to its first frame, the handler's start to the first frame,
 and each keystroke to its frame, in microseconds.
-The binary's error output goes to that file too. Without the variable nothing
-is timed and nothing is written.
+The binary's error output goes to that file too. The same variable traces
+each Leader chord: each chord appends one JSON line to
+`$XDG_RUNTIME_DIR/kitty-which-key.trace`, with when the press and each key
+were handled, in microseconds after the press, and how the chord ended
+(`ran`, `cancelled` or `failed`). Without the variable nothing is timed and
+nothing is written.
+
+A chord that paused long enough to show the Which-key popup also has a
+`popup` part in its line, in microseconds after the press: `wait_ended_us`
+(the pause ended), `asked_us` (the popup's box asked of kitty, its first
+level already sent), `opened_us` (kitty opened the box and started the
+popup's program), then the popup's own stamps: `started_us` (it started),
+`ready_us` (kitty had sized its box) and `first_frame_us` (the popup wrote
+its first frame; kitty shows it a few milliseconds later). `first_frame_us`
+minus `wait_ended_us` is how long the popup took to write its first frame
+once the pause ended. The popup sends its stamps just after it writes that
+frame, so a chord ended while the popup was opening or within a few
+milliseconds of it showing (or a popup that refused its level) has only the
+first three. A chord that never showed the popup has no `popup` part.
 
 ### Workspace picker
 
@@ -446,12 +499,13 @@ kept by Workspace name in `~/.cache/kitty/picker-usage/workspaces.json`.
 One Picker floats per tab: pressing a Picker's key while it is open closes it,
 and pressing another Picker's key (or `ctrl+space`) while one is open closes
 that one and opens the other over the same window. A Picker's `ctrl+space`
-chord closes it too: `ctrl+space` in it opens which-key in its place, and its
-own chord there (`g o` for the Workspace picker, `f` for the Window picker,
-`F` for the Tab picker, `s` for the Session picker, `?` for the Command
-palette) closes which-key and
-opens nothing. Any other
-chord runs against the window the Picker was opened over.
+chord closes it too: `ctrl+space` in it closes it and starts the Leader chord
+over the window it was opened over, and its own chord there (`g o` for the
+Workspace picker, `f` for the Window picker, `F` for the Tab picker, `A` for
+the Agent picker, `s` for the Session picker, `?` for the Command palette)
+opens nothing. Any other chord runs against the window the Picker was opened
+over, and a Picker's key pressed mid-chord ends the chord and opens that
+Picker.
 
 ### Window picker
 
@@ -501,6 +555,94 @@ focused other window when that is the Sidebar), raising the tab and its OS
 window, and switches to its Workspace when that is not the one shown, so
 `ctrl+space > g 0` flips back. A tab closed while the picker was open shows
 `tab <id> is gone` in kitty's error window, and nothing else is focused.
+
+### Agent picker
+
+| Key | Action |
+|---|---|
+| `ctrl+space > A` (`shift+a`) | Agent picker: go to any Agent of this kitty, across all Workspaces and OS windows; `ctrl+space > A` in it closes it |
+
+The Agent picker is the Command palette's box over Agents, with the same keys.
+An Agent is a window whose program reports its own state to kitty (OSC 7501:
+omp, Claude, a `terraform apply` at its prompt). Each row reads
+`tab › window title · cwd` as in the Window picker, with the Agent state's
+word (`blocked`, `error`, `done`, `working`, `idle`) and how long the Agent
+has been in it, then the window's Workspace, on the right: `blocked 4m`,
+`done 10m`. The duration is seconds under a minute, minutes under an hour,
+then hours and minutes (`1h5m`); it counts from the Agent's last change of
+state (a reworded question keeps it), is worked out when the picker opens
+and does not tick while it is open. An Agent with no known time shows its
+word alone, and so does an `idle` one. No other place shows a duration.
+The footer says what the selected Agent wants: for a `blocked` Agent the
+kind of block (`permission`, `question`, `auth`), then the Agent's own
+message, the reporting program's
+name, the window's id and its full directory; a part the Agent did not report
+is left out, and a long message is cut first. The kind stays in the footer:
+a blocked row always reads `blocked`. Docks count: an Agent in a tab's dock
+is in its tab's Workspace, one in the OS window's dock (where the Sidebar
+sits) in none.
+
+The rows come in the waiting order: `blocked` Agents first, the longest
+wait first, since a blocked Agent usually takes one key to release; then
+`error` and `done` Agents together, the longest wait first; then `working`
+ones; then `idle` ones. Within each, an Agent with no known time comes after
+those with one, and Agents that entered their state at the same moment keep
+kitty's order of windows. Equally good matches keep this order while you
+type. Nothing is stored, since window ids do not survive a restart. Type to
+filter over the row, the state and the Workspace name: `blocked` leaves the
+Agents waiting for an answer. With no Agent the box opens on `No matches`.
+
+A coding agent at rest is listed too, so you can find a free one to give
+work to: a window running a coding agent the Resumable programs name (omp,
+Claude, pi, ...; past `bun` or `node` too) that reports no state reads `idle`,
+after every Agent that does, its footer naming the program (`omp`). It looks
+the same as a Claude at rest, which reports `idle`. The picker looks at what
+each window runs in its foreground when it opens, so an agent that exited
+back to its shell is not listed. Nothing else shows an agent at rest: the
+Sidebar and the tab bar draw no mark for it.
+
+`Enter` (or a click) focuses the Agent's window, raising its tab and OS
+window, and switches to its Workspace when that is not the one shown, as the
+Window picker does, so `ctrl+space > g 0` flips back. A window closed while
+the picker was open shows `window <id> is gone` in kitty's error window, and
+nothing else is focused.
+
+kitty counts the `ctrl+space` press as the window you are in being Seen, so
+its own `done` or `error` is gone before the picker lists: opened by its
+chord, the Agent picker never shows the window it was opened over as `done`
+or `error`. Going to a `done` or `error` Agent sees it in turn.
+
+### Next waiting agent
+
+| Key | Action |
+|---|---|
+| `ctrl+space > a` | Next waiting agent: go to the next Waiting agent of this kitty after the window you are in, wrapping at the end |
+
+A Waiting agent is an Agent in `blocked`, `error` or `done`: it wants you.
+Next waiting agent walks the Agent picker's waiting order, across all
+Workspaces and OS windows of this kitty: `blocked` Agents first, then
+`error` and `done` ones together, the longest wait first within each. It
+goes to the first Waiting agent after the window you are in, wrapping at
+the end, and to the first of the order when the window you are in is not a
+Waiting agent. So pressed again it moves on instead of coming back: you can
+defer a hard question and still reach the others. It keeps nothing between
+presses; where the last press took you is all it needs. With two `blocked`
+Agents A and D and finished ones B and C, presses go A, D, B; visiting B
+makes it Seen, so the next press starts from the top: A, D, C. Every
+Waiting agent is reached, and `blocked` ones come round again each lap.
+It goes there as the Agent picker's `Enter` does: it focuses the Agent's
+window, raising its tab and OS window, and switches to its Workspace when
+that is not the one shown, so `ctrl+space > g 0` flips back. It starts no
+process.
+
+The window you are in is never the one it goes to, even when it is the only
+`blocked` Agent: a blocked Agent stays blocked while you are in it. With no
+other Waiting agent, none at all or only the window you are in, the key opens
+the Agent picker over the window you are in, as `ctrl+space > A` does, so you
+see every Agent and why nothing moved; `ctrl+space > A` pressed in it closes
+it, and so does `ctrl+space > a` while still no other Agent waits. Going to a
+`done` or `error` Agent makes it Seen, so its mark goes; a `blocked` one
+stays marked until its agent reports something else.
 
 ### Session picker
 
@@ -790,7 +932,7 @@ so they still work.
 | `ctrl+shift+j` | Scroll line down | Swap window down |
 | `ctrl+shift+k` | Scroll line up | Swap window up |
 | `ctrl+shift+l` | Next layout | Swap window right |
-| `ctrl+shift+r` | Start interactive resize | Rotate split orientation (use `ctrl+space > r` for resize, via the which-key kitten) |
+| `ctrl+shift+r` | Start interactive resize | Rotate split orientation (use `ctrl+space > r` for resize) |
 | `ctrl+shift+z` | Scroll to previous prompt | Toggle stack layout |
 | `ctrl+shift+\` | (no default) | Vertical split |
 | `ctrl+shift+-` (`minus`) | Font size −2 | Horizontal split (use `ctrl+shift+kp_subtract` to decrement font) |
@@ -815,9 +957,9 @@ so they still work.
 - **`ctrl+alt+hjkl`** = resize splits (hold to repeat).
 - **`ctrl+space` leader** = everything tab-related, command palette, pickers,
   and a mirror of split/window actions for when single-tap chords feel
-  awkward. Driven by the **which-key kitten** (`kittens/which_key.py`) over the
-  chord spec (`kittens/which_key_spec.py`): a short pause shows a popup of the
-  available continuations; a fast known key fires with no popup.
+  awkward. Driven by the launcher over the chord spec
+  (`kittens/which_key_spec.py`): kitty matches each key; a pause shows the
+  Which-key popup of the available continuations.
 - **`ctrl+space > g`** = Workspaces: go to one or open a recipe (the
   Workspace picker, `g o`), create or save a Workspace recipe, flip, close,
   walk or jump between Workspaces, and the Sidebar. The tab bar and tab
@@ -831,6 +973,15 @@ so they still work.
 - **`ctrl+space > F`** opens the Tab picker — every tab of this kitty across
   all Workspaces, the one you were in before on top; `Enter` goes there,
   switching Workspace if needed.
+- **`ctrl+space > a`** goes to the next Waiting agent — the next `blocked`,
+  then `error` or `done`, Agent of this kitty after the window you are in,
+  the longest wait first, wrapping at the end; pressed again it moves on;
+  switching Workspace and OS window if needed; with none it opens the Agent
+  picker.
+- **`ctrl+space > A`** opens the Agent picker — every Agent of this kitty
+  across all Workspaces with its state and how long it has been in it
+  (`blocked 4m`), `blocked` ones on top; `Enter` goes there, switching
+  Workspace if needed.
 - **`ctrl+space > s`** opens the Session picker — this kitty's OS windows,
   the ksession Sessions not open in it, your ssh hosts and project folders;
   `Enter` goes to the OS window, restores the Session, or opens the host or

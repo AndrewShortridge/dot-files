@@ -6,11 +6,19 @@ none is open. A row's first line reads `<marker><n><ad-hoc> <name> <tabs>`,
 e.g. `▸2+scratch-api 3`: the marker is `▸` on the active Workspace and a
 space elsewhere, `n` is the Workspace index right-aligned to the widest
 index, `+` right after it marks an Ad-hoc Workspace (a space elsewhere, so
-names stay aligned), and the tab count sits at the right edge. Number and
-tab count always stay visible; the name takes the cells left between them
-and is cut with `…` when it does not fit. When no cell is left for the name
-it is dropped, and a width too narrow even for marker, number and tab count
-cuts the line itself with `…`.
+names stay aligned), and the tab count sits at the right edge. A Workspace
+with an agent mark has the mark's glyph (AGENT_GLYPHS, kitty's own) and a
+space left of the tab count, `<name> <glyph> <tabs>`; when more than one
+Agent is in the mark's state, a space and their number follow the glyph,
+`<name> <glyph> 2 <tabs>`, as kitty's tab symbol counts windows
+(`program_status.combined_status_symbol`), the space keeping the glyph
+two cells wide as kitty draws a private-use glyph followed by one. Marker,
+number, mark with its count, and tab count are never cut; the name takes
+the cells left between them and is cut with `…` when it does not fit. When
+no cell is left for the name it is dropped, the mark and tab count then
+following the number directly (`▸2+<glyph> 3`), and only a width too narrow
+for marker, number, mark and tab count cuts the line itself with `…`, mark
+included.
 
 A Workspace with a Repo status takes a second line, which starts under the
 name: the branch glyph (nf-dev-git_branch), or the worktree glyph
@@ -26,7 +34,8 @@ tell (a check that timed out, failed or could not start) in the unknown
 mark `?` (UNKNOWN_MARK) in its place. Clean and not yet checked show
 nothing there. Neither word nor mark is ever cut: the label gives way
 first, down to no cell at all, and only a width too narrow for the glyph,
-the word and the mark cuts the line, word and mark included. A Workspace
+the word and the mark cuts the line, word and mark included; an agent mark
+on the first line leaves this line as it is without one. A Workspace
 without a Repo status takes one line. Both lines of a row map to its
 Workspace, so a click on either selects it; numbering, Workspace order and
 keyboard selection (by Workspace, sidebar) are the same either way. Every
@@ -39,9 +48,12 @@ edge may show only its first line.
 
 Lines carry a style instead of escape codes; the terminal adapter styles
 them, and draws a line's marks (Mark) in styles of their own on top of the
-line's: the `+` muted, the operation word in the error colour, the dirty
-mark in the warning colour, the unknown mark muted. A mark is set only on
-a part whole on screen.
+line's: the `+` muted, the agent mark (glyph and count) in its Agent
+state's colour, one style per state, the operation word in the error
+colour, the dirty mark in the warning colour, the unknown mark muted. The
+agent mark of one Agent also takes the space after its glyph, the second
+cell kitty draws the glyph across, so the glyph's two cells share one look.
+A mark is set only on a part whole on screen.
 """
 
 from __future__ import annotations
@@ -51,8 +63,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
+from kitty_workspaces_agents import AgentState
 from text_cells import cell_width, fit
 
+from kitty_workspaces.agent_state import AgentMark
 from kitty_workspaces.domain import WorkspaceRow, active_row
 from kitty_workspaces.repo_status import Dirty, Operation, RepoStatus
 
@@ -78,6 +92,13 @@ DIRTY_MARK = "●"
 """At the right edge of a Repo status line while the repository has uncommitted changes."""
 UNKNOWN_MARK = "?"
 """Where DIRTY_MARK goes when git could not tell whether the repository has uncommitted changes."""
+AGENT_GLYPHS: Final[Mapping[AgentState, str]] = {
+    AgentState.BLOCKED: "\uf071",
+    AgentState.ERROR: "\ue654",
+    AgentState.DONE: "\uf00c",
+    AgentState.WORKING: "\uf110",
+}
+"""The glyph of a Workspace row's agent mark for each Agent state, kitty 0.51.1's (`program_status.status_symbol`)."""
 
 
 class LineStyle(enum.Enum):
@@ -111,6 +132,23 @@ class MarkStyle(enum.Enum):
     """The dirty mark on a Repo status line: the warning colour."""
     UNKNOWN = enum.auto()
     """The unknown mark on a Repo status line, in the dirty mark's place: muted."""
+    AGENT_BLOCKED = enum.auto()
+    """A Workspace row's agent mark, glyph and count, while its Agent state is blocked: red."""
+    AGENT_ERROR = enum.auto()
+    """A Workspace row's agent mark, glyph and count, while its Agent state is error: the red of blocked."""
+    AGENT_WORKING = enum.auto()
+    """A Workspace row's agent mark, glyph and count, while its Agent state is working: yellow."""
+    AGENT_DONE = enum.auto()
+    """A Workspace row's agent mark, glyph and count, while its Agent state is done: blue."""
+
+
+_AGENT_MARK_STYLES: Final[Mapping[AgentState, MarkStyle]] = {
+    AgentState.BLOCKED: MarkStyle.AGENT_BLOCKED,
+    AgentState.ERROR: MarkStyle.AGENT_ERROR,
+    AgentState.DONE: MarkStyle.AGENT_DONE,
+    AgentState.WORKING: MarkStyle.AGENT_WORKING,
+}
+"""The style of a Workspace row's agent mark for each Agent state; colour is never its only signal, each has its glyph."""
 
 
 _DIRTY_MARKS: Final[Mapping[Dirty, tuple[str, MarkStyle]]] = {
@@ -198,18 +236,52 @@ def _height(row: WorkspaceRow) -> int:
 def _row_lines(row: WorkspaceRow, width: int, index_width: int, is_selected: bool) -> tuple[Line, ...]:
     marker = ACTIVE_MARKER if row.is_active else " "
     prefix = f"{marker}{row.index:>{index_width}}{AD_HOC_MARKER if row.is_ad_hoc else ' '}"
-    suffix = f" {row.tab_count}"
-    name_width = width - cell_width(prefix) - cell_width(suffix)
+    mark = None if row.agent is None else _agent_mark(row.agent)
+    tail = str(row.tab_count) if mark is None else f"{mark} {row.tab_count}"
+    name_width = width - cell_width(prefix) - 1 - cell_width(tail)
+    tail_at: int | None
     if name_width > 0:
-        text = prefix + fit(row.name, name_width) + suffix
+        text = f"{prefix}{fit(row.name, name_width)} {tail}"
+        tail_at = len(text) - len(tail)
     else:
-        text = fit(prefix + str(row.tab_count), width)
-    at = len(prefix) - 1
-    marks = (Mark(at, at + 1, MarkStyle.AD_HOC),) if row.is_ad_hoc and text[at : at + 1] == AD_HOC_MARKER else ()
-    first = Line(text, _ROW_STYLES[row.is_active, is_selected], marks)
+        text = fit(prefix + tail, width)
+        # A cut line is narrower than `prefix + tail`, so it never starts with the whole of it.
+        tail_at = len(prefix) if text.startswith(prefix + tail) else None
+    mark_span = None if mark is None or tail_at is None else (tail_at, tail_at + len(mark))
+    first = Line(text, _ROW_STYLES[row.is_active, is_selected], _first_line_marks(row, text, len(prefix), mark_span))
     if row.repo is None:
         return (first,)
     return first, _status_line(row.repo, cell_width(prefix), width)
+
+
+def _first_line_marks(
+    row: WorkspaceRow, text: str, prefix_length: int, mark_span: tuple[int, int] | None
+) -> tuple[Mark, ...]:
+    """The `+` ending the prefix and the agent mark on `row`'s first line `text`, each only while whole.
+
+    The prefix is the first `prefix_length` characters; `mark_span` is where the agent mark's glyph and count start
+    and end in `text`, None when the row has no agent mark or the line itself is cut. The agent mark's Mark is its
+    glyph and count; for one Agent, the glyph and the space after it, which kitty draws the glyph across.
+    """
+    marks: list[Mark] = []
+    at = prefix_length - 1
+    if row.is_ad_hoc and text[at : at + 1] == AD_HOC_MARKER:
+        marks.append(Mark(at, at + 1, MarkStyle.AD_HOC))
+    if row.agent is not None and mark_span is not None:
+        # kitty draws a lone glyph across the space after it and gives that cell the glyph's colour (fonts.c
+        # render_line), so a lone glyph's Mark takes that space, lest it stay in the line's look as a block of the
+        # colour on a selected row; a count's glyph already has its space inside the Mark, which ends before the
+        # space ahead of the tab count.
+        start, end = mark_span
+        lone = row.agent.count == 1
+        marks.append(Mark(start, end + (1 if lone else 0), _AGENT_MARK_STYLES[row.agent.state]))
+    return tuple(marks)
+
+
+def _agent_mark(mark: AgentMark) -> str:
+    """The text of a row's agent mark: its state's glyph, then a space and the count when more than one Agent is in it."""
+    glyph = AGENT_GLYPHS[mark.state]
+    return glyph if mark.count == 1 else f"{glyph} {mark.count}"
 
 
 def _status_line(repo: RepoStatus, indent: int, width: int) -> Line:
