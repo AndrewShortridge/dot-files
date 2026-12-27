@@ -212,6 +212,28 @@ formatter finds the project's own config and ignore files itself
   returned, writes outside the cwd and its `cd` target, a gitignored file, and
   a directory outside git larger than the sweep limit (named once, then
   skipped).
+- Every note is one element, `<hook name="format|check" phase="pre|post"
+  tool="…" tool-call-id="…" file="…">` … `</hook>`, as omp joins the notes
+  of a whole batch of tool results into one message naming no call. `pre` is
+  a write formatted before it landed; everything else is `post`. A check
+  note names no file; each file it formatted gets a format note of its own.
+- Every formatter run that changed a file also appends a `hook_change`
+  custom entry to the session (omp never sends those to the model). The
+  entry's keys, in this order: `hook`, `phase`, `tool`, `toolCallId` (always
+  the call's own id), `parentToolCallId` (a nested call's only, below), the
+  absolute `file`, `formatter`, `language`, and `span`, the changed lines as
+  one span from the first changed line to the last (`startLine`,
+  `removedCount`, `addedCount`, `removed`, `added`). A change over 256 KiB of
+  lines keeps its position and counts only; a change of the final newline
+  alone has no span. A transcript viewer (the Neovim config's JSONL view)
+  reads these to show what each hook changed.
+- A nested call (a `write`, `edit`, ... made by an `eval` cell's or another
+  call's code, whose id, `js-write-<uuid>` and the like, no message names)
+  gets `parentToolCallId`: exactly the `parentToolCallId` omp puts on the
+  nested call's events, the id of the call whose code made it, so a viewer
+  can put the change with that call. It names that call also when the `eval`
+  cell wrote after it moved to the background. A call the model made directly
+  has no such field on its events, and its entry has no such key.
 
 ## Layer 4: enforced rules (`rules/*.md`)
 

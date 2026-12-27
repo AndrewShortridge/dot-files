@@ -52,6 +52,18 @@
  * writing source from bash/eval before they run; this catches the rest
  * (scripts, generators, cp) after the fact.
  *
+ * Every note is one `<hook name phase tool tool-call-id [file]>` element: omp
+ * joins the notes of a whole batch of tool results into one message naming no
+ * call, and the element says which call each belongs to and whether the hook
+ * ran before it (`pre`: a write formatted before it landed) or after it. Every
+ * change a formatter made is also appended to the session as a `hook_change`
+ * custom entry (never sent to the model) holding the changed lines, so a
+ * transcript viewer can show exactly what the hook changed. A nested call (a
+ * `write`, `edit`, ... that an `eval` cell's or another call's code made, not
+ * the model) has an id no message names, so its entry also holds the
+ * `parentToolCallId` omp puts on its events (see `HookChangeEntry`); the hook
+ * keeps no state of its own to work out which call made it.
+ *
  * Install: omp/link.sh links this file into ~/.omp/agent/hooks/post/.
  * Try it: in a scratch project, `mkdir -p .omp/hooks/post && ln -s <this file>
  * .omp/hooks/post/`, then `omp -p "write a.py with: x=[1,2 ,3]"`.
@@ -71,6 +83,14 @@ const FORMAT_TIMEOUT_MS = { base: 10_000, perLine: 1, max: 25_000 };
 /** Lines of formatter stderr quoted back to the model on failure. */
 const STDERR_LINES = 8;
 const BOM = "\uFEFF";
+/** Custom session entry holding what one formatter run changed; omp never sends custom entries to the model. */
+const HOOK_CHANGE_ENTRY = "hook_change";
+/**
+ * Characters of changed lines one `hook_change` entry keeps; a larger change
+ * keeps its position and line counts only. The entry is written into the
+ * session file, so this bounds how much one formatter run can grow it.
+ */
+const MAX_CHANGE_ENTRY_CHARS = 256 * 1024;
 /**
  * Tools that change files without naming them: their changes are found on disk
  * afterwards. `ast_edit` only previews; `resolve` applies the preview.
@@ -229,6 +249,59 @@ interface PendingWrite {
   /** The text that lands on disk if the write tool writes the input unchanged. */
   landed: string;
   outcome: Outcome;
+}
+
+type Formatted = Extract<Outcome, { kind: "formatted" }>;
+
+/** The tool call a hook note belongs to, and whether the hook ran before or after it. */
+interface HookCall {
+  tool: string;
+  toolCallId: string;
+  /** Copied into `HookChangeEntry.parentToolCallId`; notes never show it. */
+  parentToolCallId?: string;
+  phase: "pre" | "post";
+}
+
+/**
+ * Where two texts differ: one span from the first changed line to the last
+ * (exact, not minimal), at the same 0-based index in both.
+ */
+interface ChangedSpan {
+  start: number;
+  removed: string[];
+  added: string[];
+  /** Line counts of the whole texts. */
+  totalBefore: number;
+  totalAfter: number;
+}
+
+/** The `hook_change` entry of one formatter run that changed a file. */
+interface HookChangeEntry {
+  hook: "format";
+  phase: "pre" | "post";
+  tool: string;
+  /** The call's own id; for a nested call one no message names (`js-write-<uuid>`, ...). */
+  toolCallId: string;
+  /**
+   * Exactly the `parentToolCallId` of the call's event: the id of the call
+   * whose code made this nested call (an `eval` call, ...). The key is absent
+   * when the event carries none, as a call the model made directly does.
+   */
+  parentToolCallId?: string;
+  /** Absolute path. */
+  file: string;
+  formatter: string;
+  language: string;
+  /** Absent when only the final newline changed. */
+  span?: {
+    /** 1-based, in both texts. */
+    startLine: number;
+    removedCount: number;
+    addedCount: number;
+    /** The changed lines; absent past MAX_CHANGE_ENTRY_CHARS. */
+    removed?: string[];
+    added?: string[];
+  };
 }
 
 /** Helix's shebang pattern (helix-core `language_for_shebang`). */
@@ -476,11 +549,8 @@ function lines(text: string): string[] {
   return all;
 }
 
-/**
- * Where the formatter changed the text, in 1-based line numbers of the new
- * text; undefined when only the final newline changed.
- */
-function changedRegion(before: string, after: string): string | undefined {
+/** Where the formatter changed the text; undefined when only the final newline changed. */
+function changedSpan(before: string, after: string): ChangedSpan | undefined {
   const a = lines(before);
   const b = lines(after);
   let start = 0;
@@ -492,13 +562,114 @@ function changedRegion(before: string, after: string): string | undefined {
     endB--;
   }
   if (endA < start && endB < start) return undefined;
+  return {
+    start,
+    removed: a.slice(start, endA + 1),
+    added: b.slice(start, endB + 1),
+    totalBefore: a.length,
+    totalAfter: b.length,
+  };
+}
+
+/** A changed span in 1-based line numbers of the new text, for the model; undefined for no span. */
+function describeSpan(span: ChangedSpan | undefined): string | undefined {
+  if (!span) return undefined;
+  const first = span.start + 1;
+  const lastAdded = span.start + span.added.length;
   const region =
-    endA < start
-      ? `inserted lines ${start + 1}-${endB + 1}`
-      : endB < start
-        ? `removed ${endA - start + 1} line(s) before line ${start + 1}`
-        : `changed lines ${start + 1}-${endB + 1} (were ${start + 1}-${endA + 1})`;
-  return `${region}; ${a.length} -> ${b.length} lines in the file`;
+    span.removed.length === 0
+      ? `inserted lines ${first}-${lastAdded}`
+      : span.added.length === 0
+        ? `removed ${span.removed.length} line(s) before line ${first}`
+        : `changed lines ${first}-${lastAdded} (were ${first}-${span.start + span.removed.length})`;
+  return `${region}; ${span.totalBefore} -> ${span.totalAfter} lines in the file`;
+}
+
+/** Whether `texts` hold more than `limit` characters together, stopping as soon as they do. */
+function exceeds(texts: string[], limit: number): boolean {
+  let total = 0;
+  for (const text of texts) {
+    total += text.length + 1;
+    if (total > limit) return true;
+  }
+  return false;
+}
+
+/** The `hook_change` entry of a formatter run that changed `file`. */
+function changeEntry(
+  outcome: Formatted,
+  span: ChangedSpan | undefined,
+  file: string,
+  call: HookCall,
+): HookChangeEntry {
+  const entry: HookChangeEntry = {
+    hook: "format",
+    phase: call.phase,
+    tool: call.tool,
+    toolCallId: call.toolCallId,
+    ...(call.parentToolCallId === undefined
+      ? {}
+      : { parentToolCallId: call.parentToolCallId }),
+    file,
+    formatter: outcome.name,
+    language: outcome.language,
+  };
+  if (!span) return entry;
+  const kept = !exceeds(
+    [...span.removed, ...span.added],
+    MAX_CHANGE_ENTRY_CHARS,
+  );
+  entry.span = {
+    startLine: span.start + 1,
+    removedCount: span.removed.length,
+    addedCount: span.added.length,
+    ...(kept ? { removed: span.removed, added: span.added } : {}),
+  };
+  return entry;
+}
+
+/**
+ * The `post` call of a `tool_result` event. The installed types do not
+ * declare `parentToolCallId`, so it is read by narrowing the event.
+ */
+function resultCall(event: { toolName: string; toolCallId: string }): HookCall {
+  const call: HookCall = {
+    tool: event.toolName,
+    toolCallId: event.toolCallId,
+    phase: "post",
+  };
+  if ("parentToolCallId" in event && typeof event.parentToolCallId === "string")
+    call.parentToolCallId = event.parentToolCallId;
+  return call;
+}
+
+/** `value` escaped for a double-quoted XML attribute. */
+function attributeValue(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+/** `body` as one `<hook>` element naming the hook, the call it belongs to, the phase and the file. */
+function hookNote(
+  hook: "format" | "check",
+  call: HookCall,
+  body: string,
+  file?: string,
+): string {
+  const attributes: [string, string][] = [
+    ["name", hook],
+    ["phase", call.phase],
+    ["tool", call.tool],
+    ["tool-call-id", call.toolCallId],
+  ];
+  if (file !== undefined) attributes.push(["file", file]);
+  const opening = attributes
+    .map(([key, value]) => `${key}="${attributeValue(value)}"`)
+    .join(" ");
+  return `<hook ${opening}>\n${body}\n</hook>`;
 }
 
 /** A regular file as a check sees it: identity, version and when it last changed. */
@@ -744,7 +915,6 @@ function reportLines(
       lines.push(
         "They were not reformatted: the call ran a git command that puts existing content back.",
       );
-    lines.push(...checked.flatMap((file) => (file.note ? [file.note] : [])));
     lines.push(
       `Run \`lsp diagnostics\` on each of these files now and fix what it reports; re-read a file before you edit it.${ADVISED_WRITERS.has(tool) ? " Create and change source files with the edit and write tools (inside eval: `await tool.write(...)` / `await tool.edit(...)`)." : ""}`,
     );
@@ -877,19 +1047,32 @@ export default function formatHook(pi: ExtensionAPI): void {
     return { kind: "formatted", after: bom + after, name, language };
   }
 
+  /** Append the `hook_change` entry of a formatter run that changed `file`; returns the changed span. */
+  function recordChange(
+    outcome: Formatted,
+    before: string,
+    file: string,
+    call: HookCall,
+  ): ChangedSpan | undefined {
+    const span = changedSpan(before, outcome.after);
+    pi.appendEntry<HookChangeEntry>(
+      HOOK_CHANGE_ENTRY,
+      changeEntry(outcome, span, file, call),
+    );
+    return span;
+  }
+
   /**
    * What the model is told about a formatted file: a write formatted before it
    * landed ("before-write"), or a write/edit formatted after it landed.
    */
   function formattedNote(
-    outcome: Outcome & { kind: "formatted" },
-    before: string,
-    file: string,
-    cwd: string,
+    outcome: Formatted,
+    span: ChangedSpan | undefined,
+    shown: string,
     when: "before-write" | "write" | "edit",
   ): string {
-    const shown = shownPath(file, cwd);
-    const region = changedRegion(before, outcome.after);
+    const region = describeSpan(span);
     const what = `Format hook: ${outcome.name} (the ${outcome.language} formatter in Helix's languages.toml)`;
     if (when === "before-write") {
       return (
@@ -924,12 +1107,12 @@ export default function formatHook(pi: ExtensionAPI): void {
     return outcome;
   }
 
-  /** Format a file as it landed on disk; rewrite it when the formatter changed it. */
+  /** Format a file an edit or write `call` landed on disk; rewrite it when the formatter changed it. */
   async function formatOnDisk(
     file: string,
     cwd: string,
     table: LanguageTable,
-    tool: "write" | "edit",
+    call: HookCall,
   ): Promise<string | undefined> {
     let before: string;
     try {
@@ -937,10 +1120,19 @@ export default function formatHook(pi: ExtensionAPI): void {
     } catch {
       return undefined;
     }
+    const shown = shownPath(file, cwd);
     const outcome = await formatText(file, before, cwd, table);
-    if (outcome?.kind === "failed") return outcome.message;
+    if (outcome?.kind === "failed")
+      return hookNote("format", call, outcome.message, shown);
     if (outcome?.kind !== "formatted") return undefined;
-    return formattedNote(outcome, before, file, cwd, tool);
+    const span = recordChange(outcome, before, file, call);
+    const when = call.tool === "write" ? "write" : "edit";
+    return hookNote(
+      "format",
+      call,
+      formattedNote(outcome, span, shown, when),
+      shown,
+    );
   }
 
   /**
@@ -953,6 +1145,7 @@ export default function formatHook(pi: ExtensionAPI): void {
     cwd: string,
     table: LanguageTable,
     rewrite: boolean,
+    call: HookCall,
   ): Promise<Checked | undefined> {
     if (LOCKFILES.has(path.basename(file))) return undefined;
     let before: string;
@@ -967,7 +1160,7 @@ export default function formatHook(pi: ExtensionAPI): void {
     const outcome = await formatText(file, before, cwd, table);
     if (outcome?.kind === "failed") return { shown, note: outcome.message };
     if (outcome?.kind !== "formatted") return { shown };
-    const region = changedRegion(before, outcome.after);
+    const region = describeSpan(recordChange(outcome, before, file, call));
     return {
       shown,
       note: `Format hook: ${outcome.name} (the ${outcome.language} formatter in Helix's languages.toml) reformatted \`${shown}\` (${region ?? "only the final newline changed"}).`,
@@ -980,6 +1173,7 @@ export default function formatHook(pi: ExtensionAPI): void {
     cwd: string,
     table: LanguageTable,
     rewrite: boolean,
+    call: HookCall,
   ): Promise<{ checked: Checked[]; unchecked: string[] }> {
     const deadline = Date.now() + CHECK_DEADLINE_MS;
     const checked: Checked[] = [];
@@ -989,16 +1183,19 @@ export default function formatHook(pi: ExtensionAPI): void {
       const batch = await Promise.all(
         files
           .slice(start, start + FORMAT_POOL)
-          .map((file) => checkChanged(file, cwd, table, rewrite)),
+          .map((file) => checkChanged(file, cwd, table, rewrite, call)),
       );
       for (const result of batch) if (result) checked.push(result);
     }
     return { checked, unchecked: [] };
   }
 
-  /** What the model is told about the files a bash/eval/resolve call changed, if anything. */
+  /**
+   * What the model is told about the files a bash/eval/resolve call changed,
+   * if anything: one check note, then one format note per file formatted.
+   */
   async function unnamedWriteNote(
-    tool: string,
+    call: HookCall,
     input: Record<string, unknown>,
     since: number,
     cwd: string,
@@ -1012,6 +1209,7 @@ export default function formatHook(pi: ExtensionAPI): void {
       since,
     );
     const lines = [...notices];
+    const formatNotes: string[] = [];
     if (changed.length > 0) {
       const rewrite = !RESTORING_GIT.test(callText(input));
       const capped = changed.slice(0, MAX_CHANGED_FILES);
@@ -1020,14 +1218,22 @@ export default function formatHook(pi: ExtensionAPI): void {
         cwd,
         await languageTable(cwd),
         rewrite,
+        call,
       );
       await rememberHandled(capped.filter((file) => !unchecked.includes(file)));
       const skipped = [...unchecked, ...changed.slice(MAX_CHANGED_FILES)].map(
         (file) => shownPath(file, cwd),
       );
-      lines.push(...reportLines(tool, checked, skipped, rewrite));
+      lines.push(...reportLines(call.tool, checked, skipped, rewrite));
+      for (const file of checked)
+        if (file.note)
+          formatNotes.push(hookNote("format", call, file.note, file.shown));
     }
-    return lines.length > 0 ? lines.join("\n") : undefined;
+    const notes =
+      lines.length > 0
+        ? [hookNote("check", call, lines.join("\n")), ...formatNotes]
+        : formatNotes;
+    return notes.length > 0 ? notes.join("\n") : undefined;
   }
 
   pi.on("tool_call", async (event, ctx) => {
@@ -1093,10 +1299,11 @@ export default function formatHook(pi: ExtensionAPI): void {
       callsInFlight.delete(event.toolCallId);
       ownCalls.delete(event.toolCallId);
       if (since === undefined) return;
+      const call = resultCall(event);
       try {
         // A failed command may still have written files: check either way.
         const additionalContext = await unnamedWriteNote(
-          event.toolName,
+          call,
           event.input,
           since,
           ctx.cwd,
@@ -1108,7 +1315,11 @@ export default function formatHook(pi: ExtensionAPI): void {
           error: String(error),
         });
         return {
-          additionalContext: `Check hook: finding the files this \`${event.toolName}\` call changed failed (${String(error)}). Run \`lsp diagnostics\` yourself on every source file it changed.`,
+          additionalContext: hookNote(
+            "check",
+            call,
+            `Check hook: finding the files this \`${event.toolName}\` call changed failed (${String(error)}). Run \`lsp diagnostics\` yourself on every source file it changed.`,
+          ),
         };
       }
     }
@@ -1116,7 +1327,7 @@ export default function formatHook(pi: ExtensionAPI): void {
     const pending = pendingWrites.get(event.toolCallId);
     pendingWrites.delete(event.toolCallId);
     if (event.isError) return;
-    const tool = event.toolName;
+    const call = resultCall(event);
     const files = touchedFiles(event, ctx.cwd);
     if (files.length === 0) return;
     const table = await languageTable(ctx.cwd);
@@ -1129,17 +1340,20 @@ export default function formatHook(pi: ExtensionAPI): void {
           (await readText(file).catch(() => undefined)) === pending.landed
         ) {
           const { outcome } = pending;
-          if (outcome.kind === "failed") return outcome.message;
+          const before: HookCall = { ...call, phase: "pre" };
+          const shown = shownPath(file, ctx.cwd);
+          if (outcome.kind === "failed")
+            return hookNote("format", before, outcome.message, shown);
           if (outcome.kind !== "formatted") return undefined;
-          return formattedNote(
-            outcome,
-            pending.raw,
-            file,
-            ctx.cwd,
-            "before-write",
+          const span = recordChange(outcome, pending.raw, file, before);
+          return hookNote(
+            "format",
+            before,
+            formattedNote(outcome, span, shown, "before-write"),
+            shown,
           );
         }
-        return formatOnDisk(file, ctx.cwd, table, tool);
+        return formatOnDisk(file, ctx.cwd, table, call);
       }),
     );
     // Checked here: a pending or later bash/eval/ast_edit call does not report these files again.
