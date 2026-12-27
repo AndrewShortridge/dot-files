@@ -244,3 +244,9 @@ export LEDGER_FILE="~/finance-ledger/2026.journal"
 [[ -f ~/.secrets ]] && source ~/.secrets
 
 alias j="just"
+
+# Atuin shell history (config and theme in ~/.atuin). bash-preexec gives bash the
+# preexec hook Atuin records commands with. Up-arrow stays plain history; Ctrl-R searches.
+. "$HOME/.atuin/bin/env"
+[[ -f ~/.bash-preexec.sh ]] && source ~/.bash-preexec.sh
+eval "$(atuin init bash --disable-up-arrow)"

@@ -1,0 +1,25 @@
+# One Dark for Atuin, matching kitty's current-theme.conf and nvim's onedarkpro.nvim.
+# Values are nvim's resolved highlight colours (nvim_get_hl). Atuin themes set foreground
+# colour only: the background is kitty's #282c34, and bold/italic cannot be set here.
+
+[theme]
+name = "onedark"
+
+[colors]
+Base = "#abb2bf"       # Normal
+Title = "#98c379"      # Title
+Important = "#61afef"  # accent blue (kitty cursor, lualine normal mode)
+AlertInfo = "#61afef"  # DiagnosticInfo
+AlertWarn = "#e5c07b"  # DiagnosticWarn
+AlertError = "#e06c75" # DiagnosticError
+Guidance = "#56b6c2"   # DiagnosticHint
+Annotation = "#7f848e" # Comment
+Muted = "#5c6370"      # NonText
+
+# Command-line syntax highlighting, from nvim's bash treesitter groups
+SyntaxCommand = "#61afef"  # @function.call
+SyntaxFlag = "#e06c75"     # @variable.parameter
+SyntaxString = "#98c379"   # @string
+SyntaxVariable = "#e06c75" # @variable
+SyntaxOperator = "#56b6c2" # @operator
+SyntaxComment = "#7f848e"  # @comment

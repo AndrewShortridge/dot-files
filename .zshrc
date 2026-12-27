@@ -239,3 +239,8 @@ typeset -U path
 # Starship prompt (powerline, config in ~/.config/starship.toml).
 # MUST be last: promptinit's `prompt <theme>` would remove starship's hook.
 eval "$(starship init zsh)"
+
+# Atuin shell history (config and theme in ~/.atuin). Up-arrow stays plain history;
+# Ctrl-R searches.
+. "$HOME/.atuin/bin/env"
+eval "$(atuin init zsh --disable-up-arrow)"
