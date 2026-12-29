@@ -14,6 +14,10 @@ caches, first imports; printed to stderr):
 - `launcher leaf`: ctrl+space alone, then no key for SLOW_PAUSE, so the popup shows, then `z` handed to kitty's key
   dispatch in a call of its own: a leaf pressed with the popup showing. The run fails when the popup's first frame was
   not written before `z` was pressed.
+- `launcher switch`: the Command palette opened over the Target window (untraced), then F9, the Window picker's key
+  map (`kitten <copy>/scripts/picker_kitten.py windows`), handed to kitty's key dispatch in a call of its own, then
+  no key for SLOW_PAUSE and Esc, which closes the Window picker: a Picker's key pressed in another Picker. It needs
+  the Pickers' binary installed (pickers.launcher.BINARY), linked into the private kitty's home.
 
 `z` is a root leaf the copy's Chord spec gains: a no-UI kitten that stamps, in kitty's process, both clocks.
 
@@ -38,9 +42,15 @@ first-frame budget bounds; the rows after them break it down by the line's stamp
 
 The leaf runs, ms (leaf_run): leaf_ran, `z` pressed to the leaf's action running (the stamp is polled for: a launcher
 that runs the action only once kitty has removed the popup's overlay stamps it later), and leaf_key, kitty's main
-thread dispatching `z`, the action included when it runs inside. The slow and leaf runs are the only ones traced: a
-no-UI kitten turns the trace's switch on in kitty's process just before each and off right after it, so the fast runs
-run with the trace off.
+thread dispatching `z`, the action included when it runs inside.
+
+The switch runs, ms (switch_run), from the Window picker's trace line (crates/picker/src/trace.rs, the line its binary
+appends as it closes): switch_to_frame, F9 pressed to the Window picker's first frame written; switch_asked, F9
+pressed to the Pickers' launcher asking kitty for its overlay; switch_key, kitty's main thread dispatching F9, the
+open included when it runs inside.
+
+The slow, leaf and switch runs are the only ones traced: a no-UI kitten turns the trace's switch on in kitty's process
+just before each and off right after it, so the fast runs run with the trace off.
 
 Budgets (the PRD's Budgets: medians, warm), printed after the table:
 
@@ -51,16 +61,18 @@ Budgets (the PRD's Budgets: medians, warm), printed after the table:
   session to the next.
 
 Then, for each leaf kind, its leaf_ran and in how many rounds its action ran inside `z`'s own dispatch: leaf_ran at
-most leaf_key, a round counting only when it surely did, since `z`'s press is stamped just before kitty is handed it.
+most leaf_key, a round counting only when it surely did, since `z`'s press is stamped just before kitty is handed it;
+and for each switch kind, its switch_to_frame and in how many rounds the Window picker's overlay was asked for inside
+F9's own dispatch, by the same rule (switch_asked at most switch_key).
 
 With --against DIR, the session also benches DIR's launcher: DIR is an older tree of this repo (`git archive <commit>`
 into a directory named after the commit, which labels its kinds). Its kinds run in a second private kitty, from a copy
 of DIR's kittens/ beside a link to DIR's scripts/, with this tree's harness (keys, stamps, trace parse, figures), so
-only the launcher differs. Both kitties stay open for the whole session and the six kinds share each round's shuffled
-order, so a drift in the machine's load falls on both trees alike; wait_late_at_least takes each tree's own WAIT_S.
-After the leaf lines, this tree against DIR (against_lines): the fast chord, the press to the first frame and the
-leaf, each this tree's median against DIR's spread, within it while at most DIR's p90 (the rule the start-up session's
-warm spread uses).
+only the launcher differs. Both kitties stay open for the whole session and the eight kinds share each round's
+shuffled order, so a drift in the machine's load falls on both trees alike; wait_late_at_least takes each tree's own
+WAIT_S. After the leaf and switch lines, this tree against DIR (against_lines): the fast chord, the press to the first
+frame, the leaf and the switch, each this tree's median against DIR's spread, within it while at most DIR's p90 (the
+rule the start-up session's warm spread uses).
 
 The launcher's path needs no focus (kitty is handed the keys for its OS window by id), but its slow run keeps a chord
 pending, which ends when its Target window loses focus: once at the start kitty drops the compositor's focus callbacks
@@ -129,6 +141,7 @@ from typing import Final
 
 from kitty_remote.client import RemoteControlError
 from kitty_remote.live_testing import (
+    FUNCTIONAL_KEYS,
     REPO,
     KeyPress,
     KittyInstance,
@@ -136,12 +149,17 @@ from kitty_remote.live_testing import (
     binary,
     poll,
     shell_runs,
+    shows,
     wait_until,
 )
 from leader_chord.popup_wait import WAIT_S
 from leader_chord.trace import TRACE_LOG
 from picker_live import RUNTIME_DIR, session_home, trace_lines
+from pickers.commands import TITLE as COMMAND_PALETTE
 from pickers.json_object import JsonObject
+from pickers.launcher import BINARY as PICKER_BINARY
+from pickers.launcher import TRACE_LOG as PICKER_TRACE_LOG
+from pickers.windows import TITLE as WINDOW_PICKER
 from which_key_live import (
     ESCAPE,
     FOCUSED,
@@ -183,9 +201,22 @@ LEAF_KEY_METRIC: Final = "leaf_key"
 """The leaf run: kitty's main thread dispatching the leaf's key, the action included when it runs inside."""
 LEAF_FIGURE: Final = "the leaf pressed with the popup showing (its key to its action running)"
 """What leaf_lines and against_lines call the leaf runs' figure."""
+SWITCH_TO_FRAME_METRIC: Final = "switch_to_frame"
+"""The switch run: a Picker's key pressed in another Picker to the new Picker's first frame written."""
+SWITCH_ASKED_METRIC: Final = "switch_asked"
+"""The switch run: the key pressed to the Pickers' launcher asking kitty for the new Picker's overlay."""
+SWITCH_KEY_METRIC: Final = "switch_key"
+"""The switch run: kitty's main thread dispatching the key, the new Picker's open included when it runs inside."""
+SWITCH_FIGURE: Final = "a Picker's key pressed in another Picker (its key to the new Picker's first frame written)"
+"""What switch_lines and against_lines call the switch runs' figure."""
+SWITCH_KEY_NAME: Final = "f9"
+"""The key kitty.conf maps to the Window picker in each tree's private kitty (FastChordCopy.switch_map)."""
+SWITCH_KEY: Final = KeyPress(FUNCTIONAL_KEYS[SWITCH_KEY_NAME])
+"""SWITCH_KEY_NAME's press, pressed in the palette."""
 FAST_KIND: Final = "fast"
 SLOW_KIND: Final = "slow"
 LEAF_KIND: Final = "leaf"
+SWITCH_KIND: Final = "switch"
 """The default session's kinds per tree, each named `<the tree's label> <kind>`."""
 SLOW_PAUSE: Final = Pause(0.5)
 """How long the launcher's slow run leaves its chord pending after the press before Esc: past the wait and the popup's
@@ -194,11 +225,14 @@ TARGET_REPORTS_ITS_DIRECTORY: Final = "--target-reports-its-directory"
 AGAINST: Final = "--against"
 WAIT_SOURCE: Final = Path("scripts/leader_chord/popup_wait.py")
 """Where a tree's launcher sets its wait before the popup (WAIT_S)."""
+PICKER_KITTEN: Final = Path("scripts/picker_kitten.py")
+"""A tree's Pickers' kitten, which the switch run opens the Command palette and the Window picker with."""
 TREE_NEEDS: Final = (
     Path("scripts/leader_chord_kitten.py"),
     Path("scripts/leader_chord/launcher.py"),
     Path("kittens/which_key_spec.py"),
     WAIT_SOURCE,
+    PICKER_KITTEN,
 )
 """The files a tree given with --against must have for the bench to run its launcher."""
 DEFAULT_ROUNDS: Final = 30
@@ -269,8 +303,8 @@ def handle_result(args, answer, target_window_id, boss):
 
 handle_result.no_ui = True
 """
-"""Turns the trace's switch on (args[2] `on`) or off in kitty's process: the Leader chord's kitten reads it at every
-call, so the next chord is traced or not."""
+"""Turns the trace's switch on (args[2] `on`) or off in kitty's process: the Leader chord's kitten and the Pickers'
+kitten read it at every call, so the next chord or Picker is traced or not."""
 STARTS: Final = "--starts"
 DEFAULT_STARTS: Final = 10
 WARM_PRESSES: Final = 5
@@ -365,6 +399,7 @@ class LauncherBench:
         """Why each failed attempt failed."""
         self.chord = chord
         self.trace_log = kitty.config_dir / RUNTIME_DIR / TRACE_LOG
+        self.picker_trace_log = kitty.config_dir / RUNTIME_DIR / PICKER_TRACE_LOG
 
     def _attempted(self, run: Callable[[], Run], speed: str) -> Run:
         """`run`, attempted up to RUN_ATTEMPTS times, what each failed attempt left open closed and why it failed
@@ -398,9 +433,10 @@ class LauncherBench:
         return self._attempted(self._slow, "slow")
 
     def _slow(self) -> Run:
-        with self._traced() as count:
+        with self._traced(self.trace_log) as count:
             handled = self.kitty.handle_keys([LEADER, SLOW_PAUSE, ESCAPE])
-        return popup_run(handled.pressed, handled.handled_s[0], self._line_after(count), self.chord.tree.wait_s)
+        line = self._line_after(self.trace_log, count)
+        return popup_run(handled.pressed, handled.handled_s[0], line, self.chord.tree.wait_s)
 
     def leaf(self) -> Run:
         """ctrl+space, no key until the popup shows, then `z`: the leaf's key to its action running (leaf_run); the
@@ -409,7 +445,7 @@ class LauncherBench:
 
     def _leaf(self) -> Run:
         self.chord.stamps.unlink(missing_ok=True)
-        with self._traced() as count:
+        with self._traced(self.trace_log) as count:
             _ = self.kitty.handle_keys([LEADER])
             time.sleep(SLOW_PAUSE.seconds)  # nothing is asked of kitty while the popup opens
             # A call of its own, so that its `pressed` is kitty's clock just before the leaf's key.
@@ -417,7 +453,30 @@ class LauncherBench:
         ran = poll(self._stamp, RUN_TIMEOUT_S)
         if ran is None:
             raise BenchError(f"the leaf never ran; kitty's log:\n{self.kitty.log.read_text()}")
-        return leaf_run(handled.pressed, handled.handled_s[0], ran, self._line_after(count))
+        return leaf_run(handled.pressed, handled.handled_s[0], ran, self._line_after(self.trace_log, count))
+
+    def switch(self) -> Run:
+        """The Command palette over the Target window, then F9, the Window picker's key map, pressed in it: the key to
+        the Window picker's first frame written (switch_run); Esc closes the Window picker, and the run returns once
+        it is gone."""
+        return self._attempted(self._switch, "switch")
+
+    def _switch(self) -> Run:
+        self._palette()
+        with self._traced(self.picker_trace_log) as count:
+            handled = self.kitty.handle_keys([SWITCH_KEY, SLOW_PAUSE, ESCAPE])
+        line = self._line_after(self.picker_trace_log, count)
+        if line.get("title") != WINDOW_PICKER:
+            raise BenchError(f"the trace line after F9 is not the {WINDOW_PICKER}'s: {line}")
+        return switch_run(handled.pressed, handled.handled_s[0], line)
+
+    def _palette(self) -> None:
+        """The Command palette opened over the Target window, untraced, once it shows."""
+        before = self.kitty.window_ids()
+        self.kitty.action("kitten", str(self.chord.picker_kitten), "commands")
+        palette = self.kitty.opened_since(before, RUN_TIMEOUT_S)
+        if palette is None or poll(lambda: shows(self.kitty, palette, COMMAND_PALETTE), RUN_TIMEOUT_S) is None:
+            raise BenchError(f"the {COMMAND_PALETTE} never showed; kitty's log:\n{self.kitty.log.read_text()}")
 
     def _stamp(self) -> float | None:
         """The chord's leaf's monotonic stamp once its kitten has written its line whole; None before."""
@@ -426,22 +485,22 @@ class LauncherBench:
                 return float(text.split()[1])
         return None
 
-    def _line_after(self, count: int) -> JsonObject:
-        """The chord's trace line, the first after the `count` lines before the chord, once the popup's binary has
-        exited and only the windows open before any run are."""
-        line = poll(lambda: lines[count] if len(lines := trace_lines(self.trace_log)) > count else None, RUN_TIMEOUT_S)
+    def _line_after(self, log: Path, count: int) -> JsonObject:
+        """The run's trace line in `log` (the chord's, or the new Picker's), the first after the `count` lines before
+        the run, once the popup's binary has exited and only the windows open before any run are."""
+        line = poll(lambda: lines[count] if len(lines := trace_lines(log)) > count else None, RUN_TIMEOUT_S)
         if line is None:
-            raise BenchError(f"the chord wrote no trace line; kitty's log:\n{self.kitty.log.read_text()}")
+            raise BenchError(f"the run wrote no line to {log.name}; kitty's log:\n{self.kitty.log.read_text()}")
         if not wait_until(lambda: running(WHICH_KEY_BUILD) == [], RUN_TIMEOUT_S):
             raise BenchError("kitty-which-key still runs after the chord ended")
         self._closed()
         return line
 
     @contextlib.contextmanager
-    def _traced(self) -> Generator[int]:
+    def _traced(self, log: Path) -> Generator[int]:
         """The trace's switch on for the block and off after it, also when the block raises; yields the count of
-        trace lines before the block (_line_after's `count`)."""
-        count = len(trace_lines(self.trace_log))
+        lines in the trace log `log` before the block (_line_after's `count`)."""
+        count = len(trace_lines(log))
         self._trace("on")
         try:
             yield count
@@ -603,6 +662,30 @@ def leaf_run(pressed_s: float, key_handled_s: float, ran_s: float, line: JsonObj
     return {LEAF_RAN_METRIC: (ran_s - pressed_s) * 1000, LEAF_KEY_METRIC: key_handled_s * 1000}
 
 
+def switch_run(pressed_s: float, key_handled_s: float, line: JsonObject) -> Run:
+    """The launcher's switch run, in ms: `pressed_s`, kitty's time.monotonic() just before kitty was handed the
+    Picker's key, which its main thread took `key_handled_s` to dispatch; `line`, the new Picker's trace line
+    (crates/picker/src/trace.rs), whose start_ns is the Pickers' kitten's handler starting inside that dispatch and
+    whose launcher_us and first_frame_us count from it. A tree that opens the new Picker only once kitty has removed
+    the old one keeps that start too, so its figures span the wait.
+
+    - switch_to_frame: the key pressed to the new Picker's first frame written;
+    - switch_asked: the key pressed to the Pickers' launcher asking kitty for the new Picker's overlay;
+    - switch_key: kitty's main thread dispatching the key, the new Picker's open included when it ran inside.
+
+    Raises BenchError for a line without the first frame (the binary failed before drawing).
+    """
+    start_ns, launcher_us, frame_us = (line.get(name) for name in ("start_ns", "launcher_us", "first_frame_us"))
+    if not (isinstance(start_ns, int) and isinstance(launcher_us, int) and isinstance(frame_us, int)):
+        raise BenchError(f"the new Picker never drew its first frame; its line: {line}")
+    started_ms = (start_ns - pressed_s * 1e9) / 1e6
+    return {
+        SWITCH_TO_FRAME_METRIC: started_ms + frame_us / 1000,
+        SWITCH_ASKED_METRIC: started_ms + launcher_us / 1000,
+        SWITCH_KEY_METRIC: key_handled_s * 1000,
+    }
+
+
 def _processes() -> Iterator[tuple[Path, bytes]]:
     """Every process's /proc entry and command line."""
     for entry in Path("/proc").iterdir():
@@ -762,19 +845,36 @@ def _spread_verdict(median: float, spread: Distribution) -> str:
 
 def leaf_lines(results: Mapping[str, Sequence[Run]]) -> list[str]:
     """For each kind that pressed a leaf with the popup showing: its key to its action running, kitty's main thread on
-    the key, and in how many rounds the action ran inside the key's own dispatch: leaf_ran at most leaf_key, since the
-    key's press is stamped just before kitty is handed it, a round counts only when its action surely ran inside."""
+    the key, and in how many rounds the action ran inside the key's own dispatch (_inside_lines)."""
+    return _inside_lines(results, LEAF_FIGURE, (LEAF_RAN_METRIC, LEAF_RAN_METRIC, LEAF_KEY_METRIC), "its action ran")
+
+
+def switch_lines(results: Mapping[str, Sequence[Run]]) -> list[str]:
+    """For each kind that pressed a Picker's key in another Picker: its key to the new Picker's first frame, kitty's
+    main thread on the key, and in how many rounds the new Picker's overlay was asked for inside the key's own
+    dispatch (_inside_lines)."""
+    metrics = (SWITCH_TO_FRAME_METRIC, SWITCH_ASKED_METRIC, SWITCH_KEY_METRIC)
+    return _inside_lines(results, SWITCH_FIGURE, metrics, "the new Picker's overlay was asked for")
+
+
+def _inside_lines(
+    results: Mapping[str, Sequence[Run]], figure: str, metrics: tuple[str, str, str], done: str
+) -> list[str]:
+    """For each kind whose runs measure `metrics` (the figure's metric, the moment something was `done` after the key,
+    and the key's dispatch): the figure's spread, kitty's main thread on the key, and in how many rounds it was done
+    inside the key's own dispatch: done at most the dispatch's length after the press, since the key's press is
+    stamped just before kitty is handed it, a round counts only when it surely was."""
+    shown, done_at, key = metrics
     lines: list[str] = []
     for kind, runs in results.items():
-        timed = [run for run in runs if LEAF_RAN_METRIC in run]
+        timed = [run for run in runs if shown in run]
         if not timed:
             continue
-        spread = distribution(values(timed, LEAF_RAN_METRIC))
-        inside = sum(run[LEAF_RAN_METRIC] <= run[LEAF_KEY_METRIC] for run in timed)
+        inside = sum(run[done_at] <= run[key] for run in timed)
         lines.append(
-            f"{LEAF_FIGURE}, {kind}: {_spread_text(spread)}; kitty's main thread on its key median "
-            f"{statistics.median(values(timed, LEAF_KEY_METRIC)):.2f} ms; its action ran inside the key's own "
-            f"dispatch in {inside} of {len(timed)} rounds"
+            f"{figure}, {kind}: {_spread_text(distribution(values(timed, shown)))}; kitty's main thread on its key "
+            f"median {statistics.median(values(timed, key)):.2f} ms; {done} inside the key's own dispatch in {inside} "
+            f"of {len(timed)} rounds"
         )
     return lines
 
@@ -783,6 +883,7 @@ AGAINST_FIGURES: Final = (
     (FAST_KIND, FAST_CHORD_METRIC, "the chord typed in the press's own turn (press to its action running)"),
     (SLOW_KIND, FIRST_FRAME_METRIC, "the press to the popup's first frame written"),
     (LEAF_KIND, LEAF_RAN_METRIC, LEAF_FIGURE),
+    (SWITCH_KIND, SWITCH_TO_FRAME_METRIC, SWITCH_FIGURE),
 )
 """What against_lines compares, per kind: the metric and what it measures."""
 
@@ -965,6 +1066,9 @@ def main(argv: Sequence[str]) -> int:
         if (problem := build_problem(WHICH_KEY_BUILD)) is not None:
             print(f"bench_which_key_latency: {problem}", file=sys.stderr)
             return 1
+        if not os.access(PICKER_BINARY, os.X_OK):
+            print(f"bench_which_key_latency: {PICKER_BINARY} is not installed (the switch runs)", file=sys.stderr)
+            return 1
     with tempfile.TemporaryDirectory(prefix="which-key-bench-") as scratch:  # short, as checkout_copy asks
         return session(Path(scratch))
 
@@ -1010,6 +1114,16 @@ class FastChordCopy:
     leaf_timer_source: str
     """The LEAF_TIMER_KITTEN's source for the fast chord's leaf."""
 
+    @property
+    def picker_kitten(self) -> Path:
+        """The copy's Pickers' kitten (its scripts/ links to the tree's)."""
+        return self.copy / PICKER_KITTEN
+
+    @property
+    def switch_map(self) -> str:
+        """kitty.conf's map of SWITCH_KEY to the Window picker, through the copy's Pickers' kitten."""
+        return f"map {SWITCH_KEY_NAME} kitten {self.picker_kitten} windows"
+
 
 def fast_chord_copy(scratch: Path, tree: Tree, name: str) -> FastChordCopy:
     """The FastChordCopy of `tree` in `scratch`, the copy and its files named after `name` (short, as checkout_copy
@@ -1051,14 +1165,14 @@ def _tree_line(tree: Tree) -> str:
 
 
 def bench(scratch: Path, rounds: int, *, reporting: bool, trees: Sequence[Tree]) -> int:
-    """The default session: each tree's fast, slow and leaf kinds, each tree in a private kitty of its own, every
-    kitty open for the whole session."""
+    """The default session: each tree's fast, slow, leaf and switch kinds, each tree in a private kitty of its own,
+    every kitty open for the whole session."""
     chords = _copies(scratch, trees)
     built = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(WHICH_KEY_BUILD.stat().st_mtime))
     with contextlib.ExitStack() as stack:
-        _ = stack.enter_context(session_home((WHICH_KEY_BUILD,)))
+        _ = stack.enter_context(session_home((WHICH_KEY_BUILD, PICKER_BINARY)))
         kitties = [
-            stack.enter_context(KittyInstance.private((chord.leader_map,), prefix="which-key-bench-"))
+            stack.enter_context(KittyInstance.private((chord.leader_map, chord.switch_map), prefix="which-key-bench-"))
             for chord in chords
         ]
         target = _settled(kitties, reporting=reporting)
@@ -1068,23 +1182,29 @@ def bench(scratch: Path, rounds: int, *, reporting: bool, trees: Sequence[Tree])
         kinds = {
             f"{launcher.chord.tree.label} {kind}": run
             for launcher in launchers
-            for kind, run in ((FAST_KIND, launcher.fast), (SLOW_KIND, launcher.slow), (LEAF_KIND, launcher.leaf))
+            for kind, run in (
+                (FAST_KIND, launcher.fast),
+                (SLOW_KIND, launcher.slow),
+                (LEAF_KIND, launcher.leaf),
+                (SWITCH_KIND, launcher.switch),
+            )
         }
         measured = measure(kinds, rounds)
         end = session_line(addresses, "end")
     session = (
         f"date: {time.strftime('%Y-%m-%d %H:%M')}",
-        f"kitty-which-key: {WHICH_KEY_BUILD}, built {built}",
+        f"kitty-which-key: {WHICH_KEY_BUILD}, built {built}; kitty-picker: {PICKER_BINARY.resolve()}",
         *(_tree_line(tree) for tree in trees),
         f"private kitties: one per tree, open together for the whole session ({len(kitties)}); the RSS is each one's",
         f"Target window: {target}",
-        "traced: the slow and leaf runs only (the trace's switch on just before each, off right after)",
+        "traced: the slow, leaf and switch runs only (the trace's switch on just before each, off right after)",
         start,
         end,
     )
     verdicts = [
         *budget_lines(measured.results),
         *leaf_lines(measured.results),
+        *switch_lines(measured.results),
         *(line for tree in trees[1:] for line in against_lines(measured.results, THIS_TREE.label, tree.label)),
     ]
     report(session, rounds, _labelled_failures(launchers), measured, verdicts)

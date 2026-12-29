@@ -25,8 +25,8 @@ its key map over the Picker, or its Leader chord, whose Leader key pressed in
 the Picker closed it, the Target window handed back at once
 (host.leader_chord_target), and whose leaf then opens nothing
 (host.pressed_again). Pressed while another Picker or the Which-key popup is
-open, it closes that one and opens over the same Target window once kitty has
-removed it (the float host's Kind).
+open, it closes that one, which hands its Target window back at once, and
+opens over that window in the same call (host.claim).
 
 While the trace is on (World.trace: kitty started with KITTY_PICKER_TRACE=1),
 the row file also carries when the kitten's handler started and when the rows
@@ -249,10 +249,12 @@ def open_picker(boss: PickerBoss, target_window_id: int, name: str, registered: 
     """Open the Picker of the source `registered` as `name` over window `target_window_id`; failures show in kitty's
     error window. Raises KittyInternalsMissing when kitty lacks something the source or the float relies on."""
     error_title = failure_title(registered.title)
-    kind = Kind(KIND_PREFIX + name, _Reopening(boss, name, registered, world).reopen, gives_way_to_leader_chord=True)
-    claimed = claim(boss, target_window_id, kind, error_title)
-    if claimed is None:  # the tab floated something, which closes instead, or this Picker's key was pressed again
+    claimed = claim(boss, target_window_id, Kind(KIND_PREFIX + name, gives_way_to_leader_chord=True), error_title)
+    # Nothing may open (claim): its own float closed, its key ran as the leaf of the chord it gave way to, or the
+    # window handed back closed.
+    if claimed is None:
         return
+    target_window_id = claimed.pane.id  # in another float's place: the window that float handed back
     report = not_installed(world.binary)
     if report is not None:
         boss.show_error(error_title, report)
@@ -289,20 +291,6 @@ def open_picker(boss: PickerBoss, target_window_id: int, name: str, registered: 
         row_file.unlink(missing_ok=True)
         raise
     overlay.actions_on_close.append(session.on_close)
-
-
-@dataclass(frozen=True, slots=True)
-class _Reopening:
-    """What open_picker was given besides the Target window: how its Picker opens again in another float's place."""
-
-    boss: PickerBoss
-    name: str
-    registered: Registered
-    world: World
-
-    def reopen(self, target_window_id: int) -> None:
-        """Kind.reopen: open the Picker over window `target_window_id` once the float that gave way has closed."""
-        open_picker(self.boss, target_window_id, self.name, self.registered, self.world)
 
 
 def palette_size(area: BoxSize, row_count: int) -> BoxSize:

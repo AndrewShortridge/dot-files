@@ -18,6 +18,7 @@ from float_fakes import (
     FakeWindow,
     Kitty,
     box_at_top_centre,
+    hear_focus,
 )
 from kitty_float import host
 from kitty_float.geometry import Anchor, Rect
@@ -30,6 +31,7 @@ from kitty_float.host import (
     LeaderChordTarget,
     Placement,
     claim,
+    claim_unfloated,
     leader_chord_target,
     open_placed,
     pressed_again,
@@ -41,8 +43,7 @@ SIZE = BoxSize(60, 5)
 
 
 class Launcher:
-    """What a launcher gives open_placed: a size for the tab area, a handler that records the user vars, and a kind
-    whose reopening is recorded."""
+    """What a launcher gives open_placed: a size for the tab area, a handler that records the user vars, and a kind."""
 
     def __init__(self, size: BoxSize = SIZE, anchor: Anchor = Anchor.TOP_CENTRE) -> None:
         self.size = size
@@ -50,24 +51,18 @@ class Launcher:
         self.areas: list[BoxSize] = []
         self.user_vars: list[tuple[KittyWindow, str, str | None]] = []
         self.failing = False
-        self.reopened: list[int] = []
-        """The windows it was opened again over, in another float's place."""
-        self.reopen_failure: Exception | None = None
 
     def placement(self) -> Placement:
         return Placement(self._size, self.anchor, self._on_user_var, ERROR_TITLE)
 
-    def open(self, kitty: Kitty, over: int, kind: str = "placed") -> KittyWindow | None:
+    def open(self, kitty: Kitty, over: int, kind: str = "placed") -> FakeWindow | None:
         """claim then open_placed over window `over`, as a launcher opens its float; None when nothing may open."""
-        claimed = claim(kitty.boss, over, Kind(kind, self._reopen, gives_way_to_leader_chord=True), ERROR_TITLE)
+        claimed = claim(kitty.boss, over, Kind(kind, gives_way_to_leader_chord=True), ERROR_TITLE)
         if claimed is None:
             return None
-        return open_placed(kitty.boss, claimed, ARGV, self.placement(), kitty.internals)
-
-    def _reopen(self, window_id: int) -> None:
-        if self.reopen_failure is not None:
-            raise self.reopen_failure
-        self.reopened.append(window_id)
+        overlay = open_placed(kitty.boss, claimed, ARGV, self.placement(), kitty.internals)
+        assert isinstance(overlay, FakeWindow)
+        return overlay
 
     def _size(self, area: BoxSize) -> BoxSize:
         self.areas.append(area)
@@ -153,71 +148,79 @@ class PlacedFailureTest(unittest.TestCase):
 
 
 class KindTest(unittest.TestCase):
-    """A float opening in a tab that floats one (its key pressed in that float): the open one closes, and one of
-    another kind opens over its window once kitty has removed it."""
+    """A float opening in a tab that floats one (its key pressed in that float): the open one hands its window back at
+    once, and one of another kind opens over that window in the same call. What raises while it opens raises to its
+    launcher (the Pickers' kitten shows it: test_picker_kitten)."""
 
     def setUp(self) -> None:
         self.kitty = Kitty()
         self.floated = self.kitty.open_overlay()
         self.launcher = Launcher()
+        self.focus = hear_focus(self.kitty.pane, self.floated)
 
-    def open_in_the_float(self, kind: str = "placed") -> KittyWindow | None:
+    def open_in_the_float(self, kind: str = "placed") -> FakeWindow | None:
         """open_placed over the focused float, as a key map runs it."""
         return self.launcher.open(self.kitty, OVERLAY_ID, kind)
 
-    def close_the_float(self) -> None:
-        self.kitty.close(self.floated)
-        self.kitty.tick()
+    def test_another_kind_hands_the_float_back_then_opens_over_its_window_in_the_same_call(self) -> None:
+        placed = self.open_in_the_float()
 
-    def test_another_kind_closes_the_float_then_opens_over_its_window_once_kitty_removed_it(self) -> None:
-        self.assertIsNone(self.open_in_the_float())
+        assert placed is not None, "nothing opened in the key's call"
+        self.assertEqual(self.kitty.boss.reorders, [(PANE_ID, False, False)], "moved with the float's patches off")
         self.assertEqual(self.kitty.boss.closing, [self.floated])
-        self.assertEqual(len(self.kitty.launched), 1)
-        self.kitty.close(self.floated)
-        self.assertEqual(self.launcher.reopened, [], "not while kitty closes it")
-        self.kitty.tick()
-        self.assertEqual(self.launcher.reopened, [PANE_ID], "opened over the pane once kitty removed the other")
+        self.assertEqual(self.kitty.launched[-1][:2], ["--type=overlay", f"--next-to=id:{PANE_ID}"])
+        self.assertEqual(self.kitty.tab.group, [self.floated, self.kitty.pane, placed])
+        self.assertEqual(self.kitty.boss.active_window_id, placed.id)
+        self.assertEqual(self.focus, [(OVERLAY_ID, False), (PANE_ID, True), (PANE_ID, False)])
+        self.assertEqual(placed.screen, box_at_top_centre(60, 5))
         self.assertEqual(self.kitty.boss.errors, [])
 
-    def test_the_same_kind_only_closes_the_float(self) -> None:
-        self.close_the_float()
-        placed = _open(self.kitty, self.launcher)
-        self.assertIsNone(self.open_in_the_float())
-        self.assertEqual(self.kitty.boss.closing, [placed])
-        self.kitty.close(placed)
-        self.kitty.tick()
-        self.assertEqual((self.launcher.reopened, len(self.kitty.launched)), ([], 2))
+    def test_kitty_removing_the_float_that_handed_over_moves_no_focus_and_leaves_the_new_one_floating(self) -> None:
+        placed = self.open_in_the_float()
+        assert placed is not None
+        floating, focus = vars(self.kitty.tab)[FLOAT_MARK], list(self.focus)
 
-    def test_asked_again_before_kitty_closed_it_the_last_one_asked_for_wins(self) -> None:
-        self.open_in_the_float()
-        self.kitty.open(over=OVERLAY_ID)  # its own key: it only closes
-        self.close_the_float()
-        self.assertEqual((self.launcher.reopened, len(self.kitty.launched)), ([], 1))
-
-    def test_a_window_closed_before_the_float_could_open_over_it_shows_why(self) -> None:
-        self.open_in_the_float()
         self.kitty.close(self.floated)
+
+        self.assertEqual(self.focus, focus)
+        self.assertEqual(self.kitty.boss.active_window_id, placed.id)
+        self.assertIs(vars(self.kitty.tab)[FLOAT_MARK], floating)
+        self.assertTrue(placed.rendered)
+        self.assertEqual(placed.screen, box_at_top_centre(60, 5))
+
+    def test_the_same_kind_only_closes_the_float_handing_its_window_back_in_the_call(self) -> None:
+        self.assertIsNone(self.kitty.open(over=OVERLAY_ID))
+
+        self.assertEqual(self.kitty.boss.closing, [self.floated])
+        self.assertEqual(self.kitty.boss.reorders, [(PANE_ID, False, False)])
+        self.assertEqual(self.kitty.boss.active_window_id, PANE_ID)
+        self.assertNotIn(FLOAT_MARK, vars(self.kitty.tab))
+        self.assertEqual(len(self.kitty.launched), 1)
+
+    def test_each_key_acts_on_the_float_open_then(self) -> None:
+        """Keys pressed before kitty removed the floats: another kind opens in its place, then that one's own key
+        closes it, both handing the window back."""
+        placed = self.open_in_the_float()
+        assert placed is not None
+
+        self.assertIsNone(self.launcher.open(self.kitty, placed.id))
+
+        self.assertEqual(self.kitty.boss.closing, [self.floated, placed])
+        self.assertEqual(self.kitty.boss.reorders, [(PANE_ID, False, False)] * 2)
+        self.assertEqual(self.kitty.boss.active_window_id, PANE_ID)
+        self.assertNotIn(FLOAT_MARK, vars(self.kitty.tab))
+        self.assertEqual(len(self.kitty.launched), 2)
+
+    def test_a_window_closed_before_the_float_could_open_over_it_shows_why_and_opens_nothing(self) -> None:
         del self.kitty.boss.window_id_map[PANE_ID]
-        self.kitty.tick()
-        self.assertEqual(self.launcher.reopened, [])
+
+        self.assertIsNone(self.open_in_the_float())
+
         message = f"The window (id {PANE_ID}) closed before the float could open over it."
         self.assertEqual(self.kitty.boss.errors, [(ERROR_TITLE, message)])
-
-    def test_a_missing_kitty_internal_while_reopening_shows_its_message(self) -> None:
-        self.launcher.reopen_failure = KittyInternalsMissing("Boss.call_remote_control", "the Pickers")
-        self.open_in_the_float()
-        self.close_the_float()
-        message = "kitty has no `Boss.call_remote_control`, which the Pickers relies on"
-        self.assertEqual(self.kitty.boss.errors, [(ERROR_TITLE, message)])
-
-    def test_anything_else_raised_while_reopening_shows_its_traceback(self) -> None:
-        self.launcher.reopen_failure = RuntimeError("the launcher failed")
-        self.open_in_the_float()
-        self.close_the_float()
-        ((title, report),) = self.kitty.boss.errors
-        self.assertEqual(title, ERROR_TITLE)
-        self.assertIn("Traceback", report)
-        self.assertIn("the launcher failed", report)
+        self.assertEqual((len(self.kitty.launched), self.kitty.boss.reorders), (1, []))
+        self.assertEqual(self.kitty.boss.closing, [self.floated])
+        self.assertNotIn(FLOAT_MARK, vars(self.kitty.tab))
 
 
 class PressedAgainTest(unittest.TestCase):
@@ -251,21 +254,84 @@ class PressedAgainTest(unittest.TestCase):
 
 
 class ModuleCopyTest(unittest.TestCase):
-    """kitten_loading imports kitty_float afresh for each kitten, so a tab may float another copy's Float."""
+    """kitten_loading imports kitty_float afresh for each kitten, so a tab may float another copy's Float, maybe one
+    from before the switch at once (no hand_over), which is asked through its give_way_to_leader_chord."""
 
-    def test_a_float_of_another_copy_of_the_host_gives_way(self) -> None:
-        kitty = Kitty()
-        launcher = Launcher()
-        floated = _open_with_host_copy(self, kitty, "another", ["another"])
-        self.assertIsNone(launcher.open(kitty, OVERLAY_ID), "one float per tab")
-        self.assertEqual(kitty.boss.closing, [floated])
-        kitty.close(floated)
-        kitty.tick()
-        self.assertEqual(launcher.reopened, [PANE_ID])
+    def setUp(self) -> None:
+        self.kitty = Kitty()
+        self.launcher = Launcher()
 
+    def test_a_float_of_another_copy_of_the_host_hands_over_and_this_one_opens_in_the_same_call(self) -> None:
+        floated = _open_with_host_copy(self, self.kitty, "another", ["another"])
 
-def _never_reopened(_window_id: int) -> None:
-    raise AssertionError("the float that gives way is not opened again")
+        placed = self.launcher.open(self.kitty, OVERLAY_ID)
+
+        assert placed is not None, "nothing opened in the key's call"
+        self.assertEqual(self.kitty.boss.closing, [floated])
+        self.assertEqual(self.kitty.boss.reorders, [(PANE_ID, False, False)])
+        self.assertEqual(self.kitty.tab.group, [floated, self.kitty.pane, placed])
+        self.assertEqual(self.kitty.boss.active_window_id, placed.id)
+
+    def test_an_older_float_that_hands_its_window_back_to_the_leader_chord_gives_way_to_another_kind(self) -> None:
+        older = self.float_from_before_the_switch(hands_back=True)
+
+        placed = self.launcher.open(self.kitty, PANE_ID)
+
+        assert placed is not None, "nothing opened in the key's call"
+        self.assertEqual(older.asked, 1)
+        self.assertEqual(self.kitty.launched[-1][:2], ["--type=overlay", f"--next-to=id:{PANE_ID}"])
+        self.assertIsNot(vars(self.kitty.tab)[FLOAT_MARK], older)
+
+    def test_an_older_float_of_the_same_kind_only_closes(self) -> None:
+        older = self.float_from_before_the_switch(hands_back=True, kind="placed")
+
+        self.assertIsNone(self.launcher.open(self.kitty, PANE_ID))
+
+        self.assertEqual((older.asked, self.kitty.launched), (1, []))
+        self.assertNotIn(FLOAT_MARK, vars(self.kitty.tab))
+
+    def test_an_older_float_that_only_marks_its_overlay_for_close_is_not_floated_over(self) -> None:
+        """A copy from before zero-wait issue 03: its patches still on, a float opened now would break their order."""
+        older = self.float_from_before_the_switch(hands_back=False)
+
+        self.assertIsNone(self.launcher.open(self.kitty, PANE_ID))
+
+        self.assertEqual((older.asked, self.kitty.launched), (1, []))
+        self.assertIs(vars(self.kitty.tab)[FLOAT_MARK], older)
+
+    def test_an_older_float_the_key_was_not_pressed_in_stays_open_and_nothing_opens(self) -> None:
+        older = self.float_from_before_the_switch(hands_back=True, pressed_in=False)
+
+        self.assertIsNone(self.launcher.open(self.kitty, PANE_ID))
+
+        self.assertEqual((older.asked, self.kitty.launched), (1, []))
+        self.assertIs(vars(self.kitty.tab)[FLOAT_MARK], older)
+
+    def test_a_float_from_before_the_leader_chord_stays_open_and_nothing_opens(self) -> None:
+        older = _FloatFromBeforeTheLeaderChord()
+        setattr(self.kitty.tab, FLOAT_MARK, older)
+
+        self.assertIsNone(self.launcher.open(self.kitty, PANE_ID))
+
+        self.assertEqual((older.asked, self.kitty.launched), ([], []))
+        self.assertIs(vars(self.kitty.tab)[FLOAT_MARK], older)
+
+    def test_an_older_float_gives_a_float_that_opens_only_while_nothing_floats_no_claim_and_stays_open(self) -> None:
+        """The Which-key popup's claim (claim_unfloated) refuses a float that has no hand_over, asking it nothing."""
+        older = self.float_from_before_the_switch(hands_back=True)
+
+        claimed = claim_unfloated(self.kitty.boss, PANE_ID, Kind("which-key popup", gives_way_to_leader_chord=True))
+
+        self.assertIsNone(claimed)
+        self.assertEqual((older.asked, self.kitty.boss.closing), (0, []))
+        self.assertIs(vars(self.kitty.tab)[FLOAT_MARK], older)
+
+    def float_from_before_the_switch(
+        self, *, hands_back: bool, kind: str = "older", pressed_in: bool = True
+    ) -> _FloatFromBeforeTheSwitch:
+        older = _FloatFromBeforeTheSwitch(self.kitty, kind, hands_back=hands_back, pressed_in=pressed_in)
+        setattr(self.kitty.tab, FLOAT_MARK, older)
+        return older
 
 
 def _open_with_host_copy(case: unittest.TestCase, kitty: Kitty, kind: str, argv: list[str]) -> FakeWindow:
@@ -276,11 +342,10 @@ def _open_with_host_copy(case: unittest.TestCase, kitty: Kitty, kind: str, argv:
     kind_copy: object = vars(copy)["Kind"]
     assert isinstance(claim_copy, FunctionType) and isinstance(open_float_copy, FunctionType)
     assert isinstance(kind_copy, type)
-    claimed = claim_copy(
-        kitty.boss, PANE_ID, kind_copy(kind, _never_reopened, gives_way_to_leader_chord=True), ERROR_TITLE
-    )
-    open_float_copy(kitty.boss, claimed, argv, kitty.internals, ERROR_TITLE)
-    return kitty.boss.window_id_map[OVERLAY_ID]
+    claimed = claim_copy(kitty.boss, PANE_ID, kind_copy(kind, gives_way_to_leader_chord=True), ERROR_TITLE)
+    overlay = open_float_copy(kitty.boss, claimed, argv, kitty.internals, ERROR_TITLE)
+    assert isinstance(overlay, FakeWindow)
+    return overlay
 
 
 def _host_copy(case: unittest.TestCase) -> ModuleType:
@@ -355,16 +420,19 @@ class LeaderChordTest(unittest.TestCase):
                 self.assertEqual(self.target(window_id), LeaderChordTarget(window_id, None))
         self.assertEqual(self.kitty.boss.closing, [])
 
-    def test_a_float_asked_for_before_kitty_closed_it_is_dropped(self) -> None:
+    def test_after_a_switch_the_leader_key_in_the_new_float_hands_that_one_back_and_the_chord_takes_its_kind(
+        self,
+    ) -> None:
         overlay = self.kitty.open_overlay()
-        launcher = Launcher()
-        self.assertIsNone(launcher.open(self.kitty, OVERLAY_ID), "asks to open in its place")
+        placed = Launcher().open(self.kitty, OVERLAY_ID)
+        assert placed is not None
 
-        self.target(OVERLAY_ID)
+        self.assertEqual(self.target(placed.id), LeaderChordTarget(PANE_ID, "placed"))
 
-        self.kitty.close(overlay)
-        self.kitty.tick()
-        self.assertEqual((launcher.reopened, len(self.kitty.launched)), ([], 1))
+        self.assertEqual(self.kitty.boss.closing, [overlay, placed])
+        self.assertEqual(self.kitty.boss.active_window_id, PANE_ID)
+        self.assertNotIn(FLOAT_MARK, vars(self.kitty.tab))
+        self.assertEqual(len(self.kitty.launched), 2)
 
     def test_a_float_of_another_copy_of_the_host_gives_way(self) -> None:
         overlay = _open_with_host_copy(self, self.kitty, "picker commands", ["picker"])
@@ -412,6 +480,30 @@ class _FloatFromBeforeTheLeaderChord:
 
     def give_way(self, kind: Kind, _error_title: str) -> None:
         self.asked.append(kind.name)
+
+
+class _FloatFromBeforeTheSwitch:
+    """A Float made by a copy of the host from before the switch at once, floating over the pane: a give_way that would
+    read the gone Kind.reopen, and give_way_to_leader_chord, which (since zero-wait issue 03) hands the pane back,
+    the tab floating nothing in the call, or (before it) only marks the overlay for close."""
+
+    def __init__(self, kitty: Kitty, kind: str, *, hands_back: bool, pressed_in: bool) -> None:
+        self._kitty = kitty
+        self._kind = kind
+        self._hands_back = hands_back
+        self._pressed_in = pressed_in
+        self.asked = 0
+
+    def give_way(self, kind: Kind, _error_title: str) -> None:
+        raise AssertionError(f"give_way read {kind}'s gone reopen")
+
+    def give_way_to_leader_chord(self) -> tuple[int, str] | None:
+        self.asked += 1
+        if not self._pressed_in:
+            return None
+        if self._hands_back:
+            delattr(self._kitty.tab, FLOAT_MARK)
+        return PANE_ID, self._kind
 
 
 class _BossWithoutClose:

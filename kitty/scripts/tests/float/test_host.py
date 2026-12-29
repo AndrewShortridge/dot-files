@@ -6,7 +6,6 @@ import sys
 import unittest
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from functools import partial
 from types import ModuleType
 from typing import NamedTuple
 from unittest import mock
@@ -30,6 +29,7 @@ from float_fakes import (
     Geometry,
     Kitty,
     box_at_bottom_right,
+    hear_focus,
 )
 from kitty_float.geometry import CellSize, Rect, square_outlines_under
 from kitty_float.host import (
@@ -220,13 +220,7 @@ class HandBackTest(unittest.TestCase):
         self.kitty = Kitty()
         self.overlay = self.kitty.open_overlay()
         self.overlay.set_user_var(BOX_VAR, "30x10")
-        self.focus: list[tuple[int, bool]] = []
-        for window in (self.kitty.pane, self.overlay):
-            window.actions_on_focus_change.append(partial(self.heard, window.id))
-
-    def heard(self, window_id: int, _window: object, focused: bool) -> None:
-        """A focus change reaching window `window_id`."""
-        self.focus.append((window_id, focused))
+        self.focus = hear_focus(self.kitty.pane, self.overlay)
 
     def test_it_undoes_the_patches_then_moves_the_window_to_the_top_of_its_group_then_marks_the_overlay(self) -> None:
         kitty = Kitty()
@@ -281,6 +275,23 @@ class HandBackTest(unittest.TestCase):
         self.assertEqual(self.kitty.boss.closing, [self.overlay])
         self.assertNotIn(FLOAT_MARK, vars(self.kitty.tab))
 
+    def test_a_switch_releases_the_float_then_moves_the_window_then_marks_the_overlay_then_opens_the_new_one(
+        self,
+    ) -> None:
+        kitty = Kitty()
+        boss = _OrderedBoss(kitty.boss.window_id_map, active_window_id=PANE_ID)
+        kitty.boss = boss
+        overlay = kitty.open_overlay()
+        launches = len(kitty.launched)
+
+        another = kitty.open(("another", "float"), over=OVERLAY_ID)
+
+        self.assertEqual(boss.reorders, [(PANE_ID, False, False)], "moved with the float's patches still on")
+        self.assertEqual(boss.closing_after, [1], "marked for close before the window was moved back")
+        self.assertEqual(boss.closing, [overlay])
+        self.assertEqual(len(kitty.launched), launches + 1)
+        self.assertIs(boss.active_window, another, "the new float opened after the hand back")
+
     def test_an_overlay_its_tab_no_longer_floats_is_only_marked_leaving_the_float_that_took_its_place(self) -> None:
         hand_back(self.kitty.boss, self.overlay)
         after = self.kitty.open(("another", "float"))
@@ -316,24 +327,44 @@ class OneFloatPerTabTest(unittest.TestCase):
         self.assertEqual(len(kitty.launched), 1)
         self.assertEqual(kitty.boss.closing, [overlay])
 
-    def test_closes_leave_the_tab_as_kitty_had_it_whatever_their_order(self) -> None:
-        # Leader in A, focus B, leader again (closing A's float), back to A and Esc, then B's leader again.
+    def test_its_key_twice_before_kitty_removed_the_float_closes_it_then_opens_it_again(self) -> None:
         kitty = Kitty()
-        tab_before = dict(vars(kitty.tab))
         overlay = kitty.open_overlay()
-        kitty.open(over=OTHER_PANE_ID)
-        kitty.open(over=OTHER_PANE_ID)  # pressed again before kitty closed it
-        kitty.close(overlay)
 
-        self.assertEqual(vars(kitty.tab), tab_before | {"layouts": kitty.tab.layouts})
-        self.assertEqual(kitty.last_borders(), BORDERS)
-        self.assertIsNotNone(kitty.open(over=OTHER_PANE_ID))  # the tab floats again once that one closed
+        self.assertIsNone(kitty.open(over=OVERLAY_ID))
+        again = kitty.open()
+
+        assert isinstance(again, FakeWindow), "the second press opened nothing"
+        self.assertEqual(kitty.boss.closing, [overlay])
+        self.assertEqual(kitty.tab.group, [overlay, kitty.pane, again])
+        self.assertEqual(kitty.boss.active_window_id, again.id)
+
+    def test_closes_leave_the_tab_as_kitty_had_it_whatever_their_order(self) -> None:
+        # Leader in A, again in B (closing A's float), back to A and the leader, then the leader again in that float;
+        # kitty removes the two overlays in either order.
+        for first_removed in (0, 1):
+            with self.subTest(first_removed=first_removed):
+                kitty = Kitty()
+                tab_before = dict(vars(kitty.tab))
+                overlays = [kitty.open_overlay()]
+                kitty.open(over=OTHER_PANE_ID)
+                again = kitty.open()
+                assert isinstance(again, FakeWindow)
+                overlays.append(again)
+                self.assertIsNone(kitty.open(over=again.id))
+
+                kitty.close(overlays.pop(first_removed))
+                kitty.close(overlays.pop())
+
+                self.assertEqual(vars(kitty.tab), tab_before | {"layouts": kitty.tab.layouts})
+                self.assertEqual(kitty.last_borders(), BORDERS)
+                self.assertIsNotNone(kitty.open())  # the tab floats again
 
 
 class UnfloatedClaimTest(unittest.TestCase):
     """A float that opens only while its tab floats nothing (the Which-key popup), never in another's place."""
 
-    KIND = Kind("unfloated", lambda _window_id: None, gives_way_to_leader_chord=True)
+    KIND = Kind("unfloated", gives_way_to_leader_chord=True)
 
     def test_a_tab_floating_something_gives_no_claim_and_its_float_stays_open(self) -> None:
         kitty = Kitty()

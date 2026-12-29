@@ -13,7 +13,6 @@ from pathlib import Path
 
 from float_fakes import (
     OTHER_PANE_ID,
-    OVERLAY_ID,
     PANE_ID,
     ActionRunningBoss,
     AsItRan,
@@ -293,13 +292,11 @@ class FailureTest(unittest.TestCase):
             self.launch.open(dataclasses.replace(self.launch.world, internals=internals))
         self.assertEqual(self.launch.row_files(), [])
 
-    def test_a_tab_floating_another_float_closes_it_then_the_palette_opens_over_its_window(self) -> None:
+    def test_a_tab_floating_another_float_hands_it_back_and_the_palette_opens_over_its_window_at_once(self) -> None:
         other = self.launch.kitty.open_overlay()
         self.launch.open()
         self.assertEqual(self.launch.boss.closing, [other])
-        self.assertEqual(self.launch.row_files(), [])
-        self.launch.kitty.close(other)
-        self.launch.kitty.tick()
+        self.assertEqual(self.launch.boss.reorders, [(PANE_ID, False, False)])
         self.assertEqual(self.launch.kitty.launched[-1][:2], ["--type=overlay", f"--next-to=id:{PANE_ID}"])
         self.assertIn("Command palette", self.launch.row_file())
         self.assertEqual(self.launch.boss.errors, [])
@@ -364,8 +361,11 @@ class ToggleTest(unittest.TestCase):
         launch = Launch(self)
         launch.open()
         overlay = launch.overlay()
-        launch.open(target_window_id=OVERLAY_ID)  # the key map runs the kitten over the focused palette
+        launch.open(target_window_id=overlay.id)  # the key map runs the kitten over the focused palette
         self.assertEqual(launch.boss.closing, [overlay])
+        self.assertEqual(launch.boss.reorders, [(PANE_ID, False, False)], "the Target window handed back in the call")
+        self.assertEqual(launch.boss.active_window_id, PANE_ID)
+        self.assertNotIn(FLOAT_MARK, vars(launch.kitty.tab))
         self.assertEqual(len(launch.kitty.launched), 1, "no second palette")
         launch.kitty.close(overlay)
         launch.kitty.tick()
@@ -381,7 +381,7 @@ class WorkspacePickerToggleTest(unittest.TestCase):
         self.launch = Launch(self)
         self.launch.open_workspaces()
         self.picker = self.launch.overlay()
-        self.target = self.launch.press_leader(OVERLAY_ID)  # ctrl+space in the Workspace picker
+        self.target = self.launch.press_leader(self.picker.id)  # ctrl+space in the Workspace picker
 
     def test_the_picker_closes_and_the_chord_takes_its_target_window(self) -> None:
         self.assertEqual(self.launch.boss.closing, [self.picker])
@@ -404,8 +404,10 @@ class WorkspacePickerToggleTest(unittest.TestCase):
 
 
 class SwitchTest(unittest.TestCase):
-    """`ctrl+space g o` in the Command palette: the palette gives way to the Leader chord, which takes its Target
-    window, and `g o` there opens the Workspace picker over that window."""
+    """Another Picker's key in the Command palette: its kitty shortcut (the key map runs the kitten over the focused
+    palette), which hands the palette's Target window back and opens that Picker over it in the key's call; or
+    `ctrl+space g o`, where the palette gives way to the Leader chord, which takes its Target window, and `g o` there
+    opens the Workspace picker over that window."""
 
     def setUp(self) -> None:
         self.launch = Launch(self)
@@ -414,17 +416,46 @@ class SwitchTest(unittest.TestCase):
 
     def switch(self) -> None:
         """ctrl+space in the palette, which kitty closes; `g o` in the chord."""
-        target = self.launch.press_leader(OVERLAY_ID)
+        target = self.launch.press_leader(self.palette.id)
         self.launch.run_chord(target, GO_TO_WORKSPACE)
 
-    def test_then_g_o_opens_the_workspace_picker_over_the_palettes_target_window(self) -> None:
-        self.switch()
-        self.assertEqual(self.launch.boss.closing, [self.palette])
+    def assertWorkspacePickerOverTheTargetWindow(self) -> None:
         self.assertEqual(self.launch.kitty.launched[-1][:2], ["--type=overlay", f"--next-to=id:{PANE_ID}"])
         rows = WorkspacePicker(self.launch.workspaces, PANE_ID, ("gamma",), {}).rows()
         self.assertEqual([row.title for row in rows], ["alpha", "beta", "gamma"])
         self.assertEqual(self.launch.row_file(), encode(RowFile("Workspace picker", rows, "Go to a Workspace…")))
         self.assertEqual(self.launch.boss.errors, [])
+
+    def test_its_shortcut_in_the_palette_opens_the_workspace_picker_over_the_palettes_target_window_at_once(
+        self,
+    ) -> None:
+        self.launch.open_workspaces(target_window_id=self.palette.id)
+
+        self.assertEqual(self.launch.boss.closing, [self.palette])
+        self.assertEqual(self.launch.boss.reorders, [(PANE_ID, False, False)], "the palette handed its window back")
+        picker = self.launch.overlay()
+        self.assertEqual(self.launch.kitty.tab.group, [self.palette, self.launch.kitty.pane, picker])
+        self.assertEqual(self.launch.boss.active_window_id, picker.id)
+        self.assertWorkspacePickerOverTheTargetWindow()
+
+    def test_after_its_shortcut_the_leader_key_and_g_o_in_the_workspace_picker_open_nothing(self) -> None:
+        self.launch.open_workspaces(target_window_id=self.palette.id)
+        picker = self.launch.overlay()
+        self.launch.kitty.close(self.palette)
+
+        target = self.launch.press_leader(picker.id)
+        self.launch.run_chord(target, GO_TO_WORKSPACE)
+
+        self.assertEqual(target, LeaderChordTarget(PANE_ID, "picker workspaces"))
+        self.assertEqual(len(self.launch.kitty.launched), 2, "the palette, the picker, then no picker")
+        self.assertEqual(self.launch.workspace_pickers, 1, "nothing built for the open that closes it")
+        self.assertNotIn(FLOAT_MARK, vars(self.launch.kitty.tab))
+        self.assertEqual(self.launch.boss.errors, [])
+
+    def test_then_g_o_opens_the_workspace_picker_over_the_palettes_target_window(self) -> None:
+        self.switch()
+        self.assertEqual(self.launch.boss.closing, [self.palette])
+        self.assertWorkspacePickerOverTheTargetWindow()
 
     def test_its_run_switches_workspace_and_is_recorded_under_the_name(self) -> None:
         self.switch()
@@ -434,41 +465,46 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(load(usage), {"gamma": Use(1, NOW)})
         self.assertEqual(self.launch.boss.errors, [])
 
-    def test_the_palettes_key_in_it_switches_back_building_nothing_until_kitty_removed_it(self) -> None:
+    def test_the_palettes_key_in_it_switches_back_at_once_its_row_file_written_in_the_keys_call(self) -> None:
         self.switch()
         picker = self.launch.overlay()
-        picker_row_files = self.launch.row_files()
-        self.launch.open(target_window_id=OVERLAY_ID)  # ctrl+shift+; in the Workspace picker
+        reorders = len(self.launch.boss.reorders)
+
+        self.launch.open(target_window_id=picker.id)  # ctrl+shift+; in the Workspace picker
+
         self.assertEqual(self.launch.boss.closing[-1], picker)
-        self.assertEqual(self.launch.row_files(), picker_row_files, "no palette row file while the picker closes")
-        self.launch.kitty.close(picker)
-        self.launch.kitty.tick()
+        self.assertEqual(self.launch.boss.reorders[reorders:], [(PANE_ID, False, False)])
+        palette = self.launch.overlay()
+        self.assertEqual(self.launch.kitty.tab.group, [picker, self.launch.kitty.pane, palette])
+        self.assertEqual(self.launch.kitty.launched[-1][:2], ["--type=overlay", f"--next-to=id:{PANE_ID}"])
         self.assertIn("Command palette", self.launch.row_file())
+        self.assertEqual(self.launch.boss.errors, [])
 
     def test_a_go_to_workspace_row_in_the_palette_that_replaced_the_picker_opens_it(self) -> None:
         """Only its Leader chord toggles the Workspace picker: a palette row is not its key."""
         self.switch()
         picker = self.launch.overlay()
         go_to = Command("go to workspace", "Workspaces", ("␣go",), "Go to a Workspace", GO_TO_WORKSPACE)
-        self.launch.open(target_window_id=OVERLAY_ID, palette=(go_to,))  # ctrl+shift+; in the Workspace picker
+        self.launch.open(target_window_id=picker.id, palette=(go_to,))  # ctrl+shift+; in the Workspace picker
         self.launch.kitty.close(picker)
-        self.launch.kitty.tick()
         self.launch.reply(run_reply(0))
         self.assertIn("Workspace picker", self.launch.row_file())
         self.assertEqual(self.launch.boss.errors, [])
 
-    def test_a_target_window_closed_meanwhile_shows_an_error_and_opens_nothing(self) -> None:
+    def test_a_target_window_closed_before_the_switch_shows_an_error_and_opens_nothing(self) -> None:
         self.switch()
         picker = self.launch.overlay()
-        self.launch.open(target_window_id=OVERLAY_ID)  # ctrl+shift+; in the Workspace picker
-        launched = len(self.launch.kitty.launched)
-        self.launch.kitty.close(picker)
+        launched, row_files = len(self.launch.kitty.launched), self.launch.row_files()
         del self.launch.boss.window_id_map[PANE_ID]
-        self.launch.kitty.tick()
-        self.assertEqual(len(self.launch.kitty.launched), launched)
-        ((title, message),) = self.launch.boss.errors
+
+        self.launch.open(target_window_id=picker.id)  # ctrl+shift+; in the Workspace picker
+
+        ((title, _),) = self.launch.boss.errors
         self.assertEqual(title, "Command palette failed")
-        self.assertIn(f"(id {PANE_ID}) closed", message)
+        self.assertEqual(len(self.launch.kitty.launched), launched)
+        self.assertEqual(self.launch.row_files(), row_files, "no palette row file")
+        self.assertEqual(self.launch.boss.closing[-1], picker)
+        self.assertNotIn(FLOAT_MARK, vars(self.launch.kitty.tab))
 
 
 class WindowPickerTest(unittest.TestCase):
@@ -762,7 +798,7 @@ class LeaderChordTest(unittest.TestCase):
         launch.open()
         palette = launch.overlay()
 
-        target = leader_chord_target(launch.boss, OVERLAY_ID, "the Leader chord")
+        target = leader_chord_target(launch.boss, palette.id, "the Leader chord")
 
         self.assertEqual(target, LeaderChordTarget(PANE_ID, "picker commands"))
         self.assertEqual(launch.boss.closing, [palette])

@@ -49,6 +49,7 @@ from kitty_remote.live_testing import (
     Action,
     FocusChange,
     KeyPress,
+    KeysHandled,
     Pause,
     Step,
     Write,
@@ -74,6 +75,8 @@ from pickers.workspaces import TITLE as WORKSPACE_PICKER
 from text_cells import cell_width
 from which_key_live import (
     BROKEN_ERROR,
+    DEMOTE_KITTEN,
+    DEMOTE_KITTEN_NAME,
     ESCAPE,
     FOCUSED,
     FRAME_COLUMNS,
@@ -89,8 +92,11 @@ from which_key_live import (
     SEPARATOR,
     SMALLER_FONTS,
     WHICH_KEY_BUILD,
+    DemoteKittenRequest,
+    FloatWatch,
     LiveLeaderChordTestCase,
     PopupTestCase,
+    assert_a_and_b_typed,
     bottom_right_box,
     builds,
     checkout_copy,
@@ -100,6 +106,8 @@ from which_key_live import (
     directory_lookups,
     doctor_launcher_copy,
     error_window,
+    keys_then_a_and_b,
+    kitten_lines,
     kitty_fds,
     largest_box_of,
     launcher_copy,
@@ -441,29 +449,33 @@ class KittyShortcutOnAChordKeyTest(LiveLeaderChordTestCase):
         self.assertLogClean(self.kitty)
 
 
-class CommandPaletteGivesWayTest(LiveLeaderChordTestCase):
-    """The launcher's key pressed in an open Command palette: the palette closes, handing its Target window back at
-    once, and the chord takes that window. Keys handed in the press's own turn of kitty's main loop land while kitty
-    has not yet removed the palette; a chord still pending on a later turn has the popup showing over the Target
-    window, which PickerGivesWayToThePopupTest pins with the popup's binary built."""
+class PickerShortcutTestCase(LiveLeaderChordTestCase):
+    """The Pickers' binary linked, and the Window picker's kitty shortcut (F9), the checkout's Pickers' kitten as
+    open_picker runs it."""
 
     def setUp(self) -> None:
         self.skip_without_the_pickers_binary()
         super().setUp()
+
+    def more_conf(self) -> tuple[str, ...]:
+        return (f"map f9 kitten {PICKER_KITTEN} windows",)
+
+    def assertPaletteGone(self, palette: int, windows: set[int]) -> None:
+        self.assertPaletteRemoved(palette)
+        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows - {palette})
+
+
+class CommandPaletteGivesWayTest(PickerShortcutTestCase):
+    """The launcher's key pressed in an open Command palette: the palette closes, handing its Target window back at
+    once, and the chord takes that window. Keys handed in the press's own turn of kitty's main loop land while kitty
+    has not yet removed the palette; a chord still pending on a later turn has the popup showing over the Target
+    window, which PickerGivesWayToThePopupTest pins with the popup's binary built."""
 
     def copy(self, root: Path) -> Path:
         spec = checkout_copy(root)
         # The Chord spec's own palette chord names the live config's path; this one runs the copy's Pickers' kitten.
         with_chords(spec, {"p": f"kitten {root}/scripts/picker_kitten.py commands"})
         return spec
-
-    def more_conf(self) -> tuple[str, ...]:
-        # Another Picker's kitty shortcut: the checkout's Pickers' kitten, as open_picker runs it.
-        return (f"map f9 kitten {PICKER_KITTEN} windows",)
-
-    def assertPaletteGone(self, palette: int, windows: set[int]) -> None:
-        self.assertPaletteRemoved(palette)
-        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows - {palette})
 
     def test_the_launchers_key_in_the_palette_closes_it_and_a_leaf_typed_at_once_runs_against_its_target_window(
         self,
@@ -538,6 +550,64 @@ class CommandPaletteGivesWayTest(LiveLeaderChordTestCase):
         self.assertTrue(wait_until(lambda: picker not in self.kitty.window_ids()), "the Window picker stayed open")
         self.kitty.dispatch_keys([KeyPress.typing("x")])
         self.assertEqual(settled(received.read_bytes, QUIET_S), b"x", "the chord left a mode on kitty's stack")
+        self.assertLogClean(self.kitty)
+
+
+class PickerSwitchTest(PickerShortcutTestCase):
+    """A Picker's kitty shortcut pressed in the Command palette, the kitten run against the palette, kitty's active
+    window: the palette hands its Target window back at once, and another Picker's (F9, the Window picker) opens over
+    that window in the key's own call, while the palette's own (F8) only closes it. Keys typed in that turn and the
+    next, before kitty removed the palette, reach what is on top then; kitty's removal of the palette later reaches no
+    window with a focus change."""
+
+    def more_conf(self) -> tuple[str, ...]:
+        return (*super().more_conf(), f"map f8 kitten {PICKER_KITTEN} commands")
+
+    def heard_after(self, key: KeyPress, palette: int, target: int) -> tuple[KeysHandled, FloatWatch]:
+        """`key` pressed in the palette over the Target window, DEMOTE_KITTEN watching the palette in its turn, then
+        `a` in that turn and `b` on the next, both before kitty removed the palette (keys_then_a_and_b): what handing
+        them to kitty did, and what the kitten logged once kitty removed the palette."""
+        kitten = self.scratch / DEMOTE_KITTEN_NAME
+        kitten.write_text(DEMOTE_KITTEN)
+        out, request = DemoteKittenRequest(palette, target).write(self.scratch, 0)
+
+        handled = keys_then_a_and_b(self, self.kitty, [key, Action(f"kitten {kitten} {request}")], palette)
+
+        self.assertPaletteRemoved(palette)
+        return handled, FloatWatch.read(kitten_lines(self, self.kitty, out, ("removed",)))
+
+    def test_another_pickers_shortcut_opens_it_over_the_target_window_in_its_keys_call_and_keys_reach_it(
+        self,
+    ) -> None:
+        target, received, palette = self.palette_over_recorder()
+        windows = self.kitty.window_ids()
+
+        handled, watch = self.heard_after(F9, palette, target)
+
+        self.assertEqual(len(handled.started), 1, "the Window picker did not start in F9's call")
+        picker = window_showing(self, self.kitty, windows, WINDOW_PICKER)
+        self.assertEqual((watch.before["active"], watch.before["group"]), (picker, [palette, target, picker]))
+        _ = self.assertFloatsOver(picker, target, "the Window picker")
+        self.assertEqual((watch.removal["active"], watch.focus_at_removal()), (picker, []))
+        self.assertEqual(self.kitty.active_window(), picker)
+        assert_a_and_b_typed(self, self.kitty, picker)
+        self.assertEqual(settled(received.read_bytes, QUIET_S), b"", "a key reached the Target window's program")
+        self.assertLogClean(self.kitty)
+
+    def test_the_palettes_own_shortcut_closes_it_with_the_target_window_active_in_its_call_and_keys_reach_it(
+        self,
+    ) -> None:
+        target, received, palette = self.palette_over_recorder()
+        windows = self.kitty.window_ids()
+
+        handled, watch = self.heard_after(F8, palette, target)
+
+        self.assertEqual(handled.started, frozenset(), "a second palette started its process")
+        self.assertEqual((watch.before["active"], watch.before["group"]), (target, [palette, target]))
+        self.assertEqual((watch.removal["active"], watch.focus_at_removal()), (target, []))
+        self.assertEqual(settled(received.read_bytes, QUIET_S), b"ab")
+        self.assertPaletteGone(palette, windows)
+        self.assertEqual(self.kitty.active_window(), target)
         self.assertLogClean(self.kitty)
 
 
