@@ -12,9 +12,17 @@ from __future__ import annotations
 
 import base64
 import shlex
+from pathlib import Path
 from typing import Final
 
 USAGE: Final = "usage: leader_chord_kitten.py [key KEY_NAME | shortcut ENCODED_ACTION]"
+
+
+def chord_spec(kitten: str) -> Path:
+    """The Chord spec the kitten at path `kitten` (args[0], as kitty.conf's map writes it, not resolved) runs:
+    kittens/which_key_spec.py beside the kitten's directory, so a copy of kittens/ beside a link to scripts/ runs its
+    own Chord spec."""
+    return Path(kitten).parent.parent / "kittens" / "which_key_spec.py"
 
 
 def key_action(kitten: str, key: str) -> str:

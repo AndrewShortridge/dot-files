@@ -4,7 +4,9 @@
 #
 # Run: `bash scripts/tests/float/run.sh` (unit tests only).
 # Live: `WHICH_KEY_LIVE=1 bash scripts/tests/float/run.sh` also runs test_live_float.py (a stub
-# floated over tabs of counting panes), test_live_leader_chord.py (the Leader chord's launcher
+# floated over tabs of counting panes), test_live_demoted_float.py (the kitty internals ADR-0008
+# relies on: a float demoted in one call hands its Target window back at once),
+# test_live_leader_chord.py (the Leader chord's launcher
 # on ctrl+space, keys handed to kitty's key dispatch, and the Which-key popup),
 # test_live_which_key_text.py (the Which-key popup aligned on wide characters and emoji) and
 # test_live_which_key_emphasis.py (the Which-key popup's attributes cell for cell), each in a

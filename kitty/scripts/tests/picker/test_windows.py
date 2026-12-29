@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import unittest
 
-from float_fakes import ActionRunningBoss
 from kitty_float.host import KittyInternalsMissing
 from kitty_remote.fake_tree import os_window, tab, window
 from kitty_remote.tree import OSWindow
@@ -13,6 +12,7 @@ from kitty_workspaces.kitty_snapshot import os_window_snapshot
 from picker_fakes import (
     HOME,
     SWITCH_TO_BETA,
+    BareBoss,
     FakeChild,
     FakeKittyWindow,
     FakeTabManager,
@@ -215,7 +215,7 @@ class OSWindowWorkspacesTest(unittest.TestCase):
 class SourceTest(unittest.TestCase):
     def test_a_boss_that_cannot_list_its_tabs_is_named(self) -> None:
         with self.assertRaisesRegex(KittyInternalsMissing, r"^kitty has no `Boss\.all_tab_managers`"):
-            source(Opening(ActionRunningBoss({}), TARGET, {}))
+            source(Opening(BareBoss(), TARGET, {}))
 
     def test_a_boss_that_cannot_run_remote_control_commands_is_named(self) -> None:
         with self.assertRaisesRegex(KittyInternalsMissing, r"^kitty has no `Boss\.call_remote_control`"):

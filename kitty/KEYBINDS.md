@@ -130,15 +130,17 @@ tier.
 ### Leader chord (`ctrl+space > …`)
 
 Defined in `kittens/which_key_spec.py`. Pressing `ctrl+space` starts the
-chord; each key runs at once, with no process started. The popup shows when
-100 ms (`WAIT_S` in `scripts/leader_chord/popup_wait.py`) pass with the chord
-pending and no key pressed; the wait starts again on each key, so a chord
-typed at under 100 ms per key never shows it. Once shown it stays until the
-chord ends and redraws at once on every level change. The chord ends on a
-leaf, `Esc`, `Backspace` out of the root, `ctrl+space`, any other kitty
-shortcut (which then runs), or the focus moving away; a key the current level
-does not bind is ignored: silently until the popup shows, with the bell once
-it shows.
+chord; each key runs at once, with no process started. The popup shows from
+kitty's next main-loop turn after the press (`WAIT_S` in
+`scripts/leader_chord/popup_wait.py` is 0), at the root level, so a key typed
+after the press normally finds it open. Keys kitty receives together with the
+press (a macro, keys read in one go) run first: a chord they finish shows
+nothing, and one they leave pending shows the popup on the next turn at the
+level they reached. Once shown it stays until the chord ends and redraws at
+once on every level change. The chord ends on a leaf, `Esc`, `Backspace` out
+of the root, `ctrl+space`, any other kitty shortcut (which then runs), or the
+focus moving away; a key the current level does not bind is ignored: silently
+in the press's own turn, with the bell once the popup shows.
 Its rows are grouped under headers — Windows, Navigate, Tabs, Go to tab,
 Sessions, Tools, Workspaces — set by each entry's `"section"` label in the spec
 (display only; the keystroke is still `ctrl+space > key`). `g` is the only
@@ -166,13 +168,26 @@ The box is the `kitty-which-key` binary (Rust, `crates/kitty_picker` and
 `crates/which_key`), floated by the float host (`scripts/kitty_float`), which
 relies on kitty internals; if a kitty upgrade removes one, `ctrl+space` shows
 an error naming it. The box only draws: the launcher runs the chosen chord's
-action inside kitty against the window `ctrl+space` was pressed in. If kitty's
-error window says the binary is not installed, or is from another build,
-chords typed without a pause still run and each pause shows the error again;
-the one command under [Command palette](#command-palette) installs it beside
+action inside kitty against the window `ctrl+space` was pressed in. If the
+binary is not installed, or is from another build, the first chord that asks
+for the box ends with kitty's error window naming the binary's path and the
+command that installs it. After that, chords run without the box: no window
+opens, and every chord key still works. The error shows again only when the
+failure changes (missing to another build, or the reverse) or kitty restarts.
+Installing the binary brings the box back on the next chord, with no
+reload; if it later goes missing or out of date, the error shows again. The
+one command under [Command palette](#command-palette) installs it beside
 `kitty-picker`.
 
 If a chord's action fails, kitty's error window shows why.
+
+kitty builds the chord's mode from the spec once as it starts (the
+`picker_warmup_watcher.py` watcher in `kitty.conf`, Drawers included), so the
+first `ctrl+space` is as quick as the later ones; an edit to the spec, or a
+config reload, builds it again on the next press. A failure there shows in
+kitty's error window as "Leader chord warm-up failed", and the first press
+then builds the mode itself. The watcher must sit in the same directory as
+the kitten the `ctrl+space` map runs, or the first press builds again.
 
 | Chord | Action |
 |---|---|
@@ -464,15 +479,15 @@ were handled, in microseconds after the press, and how the chord ended
 (`ran`, `cancelled` or `failed`). Without the variable nothing is timed and
 nothing is written.
 
-A chord that paused long enough to show the Which-key popup also has a
-`popup` part in its line, in microseconds after the press: `wait_ended_us`
-(the pause ended), `asked_us` (the popup's box asked of kitty, its first
-level already sent), `opened_us` (kitty opened the box and started the
+A chord that showed the Which-key popup also has a `popup` part in its
+line, in microseconds after the press: `wait_ended_us` (the wait ended, on
+kitty's turn after the press), `asked_us` (the popup's box asked of kitty,
+its first level already sent), `opened_us` (kitty opened the box and started the
 popup's program), then the popup's own stamps: `started_us` (it started),
 `ready_us` (kitty had sized its box) and `first_frame_us` (the popup wrote
 its first frame; kitty shows it a few milliseconds later). `first_frame_us`
 minus `wait_ended_us` is how long the popup took to write its first frame
-once the pause ended. The popup sends its stamps just after it writes that
+once the wait ended. The popup sends its stamps just after it writes that
 frame, so a chord ended while the popup was opening or within a few
 milliseconds of it showing (or a popup that refused its level) has only the
 first three. A chord that never showed the popup has no `popup` part.
@@ -958,8 +973,8 @@ so they still work.
 - **`ctrl+space` leader** = everything tab-related, command palette, pickers,
   and a mirror of split/window actions for when single-tap chords feel
   awkward. Driven by the launcher over the chord spec
-  (`kittens/which_key_spec.py`): kitty matches each key; a pause shows the
-  Which-key popup of the available continuations.
+  (`kittens/which_key_spec.py`): kitty matches each key; the Which-key popup
+  of the available continuations shows from the turn after the press.
 - **`ctrl+space > g`** = Workspaces: go to one or open a recipe (the
   Workspace picker, `g o`), create or save a Workspace recipe, flip, close,
   walk or jump between Workspaces, and the Sidebar. The tab bar and tab

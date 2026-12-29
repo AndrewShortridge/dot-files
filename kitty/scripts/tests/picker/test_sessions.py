@@ -13,6 +13,7 @@ from typing import Final
 from float_fakes import ActionRunningBoss
 from kitty_float.host import KittyInternalsMissing
 from picker_fakes import (
+    BareBoss,
     FakeChild,
     FakeKittyWindow,
     FakeTabManager,
@@ -362,7 +363,7 @@ class SourceTest(unittest.TestCase):
     def test_a_boss_lacking_everything_names_all_of_it(self) -> None:
         names = "all_tab_managers.*set_active_window.*call_remote_control.*mark_os_window_for_close"
         with self.assertRaisesRegex(KittyInternalsMissing, names):
-            source(Opening(ActionRunningBoss({}), TARGET, {}))
+            source(Opening(BareBoss(), TARGET, {}))
 
 
 if __name__ == "__main__":

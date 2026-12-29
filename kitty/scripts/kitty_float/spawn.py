@@ -44,8 +44,9 @@ environment, or kitty's hold kitten when it cannot. A window kitty hands stdin
 data, extra fds or forwarded stdio starts through kitty's fork as before.
 
 The float programs this checkout builds, `kitty-picker` and `kitty-which-key`, are looked for in INSTALL_DIR, where
-INSTALL puts both; a launcher checks one is installed (not_installed) before it starts anything, and kitty's error
-window names the binary's path and INSTALL while it is not.
+INSTALL puts both; a launcher checks one is installed before it starts anything (the Pickers' not_installed; the
+Which-key popup's own one-stat lookup, leader_chord.popup), and kitty's error window names the binary's path and
+INSTALL while it is not (not_installed_message).
 """
 
 from __future__ import annotations
@@ -296,6 +297,11 @@ def not_installed(binary: Path) -> str | None:
     is."""
     if os.access(binary, os.X_OK):
         return None
+    return not_installed_message(binary)
+
+
+def not_installed_message(binary: Path) -> str:
+    """What kitty's error window says while `binary` is not installed: its path and INSTALL."""
     return f"{binary} is not installed. Install it with:\n\n    {INSTALL}"
 
 

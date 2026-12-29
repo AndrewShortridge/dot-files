@@ -627,6 +627,99 @@ class LauncherSourceChangeTest(LauncherTestCase):
         self.assertEqual(actions(self.kitty), ["close_window"])
 
 
+class WarmUpTest(LauncherTestCase):
+    """The launcher's warm-up as kitty starts (Launcher.warm_up), then the presses after it."""
+
+    TYPO_NAMED: ClassVar[tuple[str, str]] = (ERROR_TITLE, f"{LEFT_OUT}\nkitty reads no key named `nonsense`")
+    """kitty's error window for typo_spec_file's chord key, which the mode cannot hold."""
+
+    def typo_spec_file(self) -> ChordSpecFile:
+        """SPEC with one more chord, on a key kitty reads no name for."""
+        return chord_spec_file(scratch_dir(self), [*SPEC, {"key": "nonsense", "action": "goto_tab 3"}])
+
+    def test_a_warm_up_pushes_nothing_and_the_first_press_pushes_the_mode_it_built(self) -> None:
+        self.kitty.warm_up()
+
+        self.assertEqual(len(self.source.loaded), 1)
+        self.assertEqual((self.kitty.stack, self.kitty.timers.started), ([], []))
+        self.assertEqual(hooks(self.kitty.target), ([], []))
+        self.kitty.press()
+        self.kitty.type("z")
+        self.assertEqual(len(self.source.loaded), 1)
+        self.assertEqual(actions(self.kitty), ["close_window"])
+        self.assertEqual((self.kitty.stack, self.kitty.boss.errors), ([], []))
+
+    def test_a_warm_up_that_fails_keeps_nothing_and_the_first_press_builds_the_mode(self) -> None:
+        self.memory.failure = SyntaxError("the Chord spec is broken")
+
+        with self.assertRaises(SyntaxError):
+            self.kitty.warm_up()
+        self.assertEqual(self.kitty.stack, [])
+        self.memory.failure = None
+        self.kitty.press()
+        self.kitty.type("z")
+
+        self.assertEqual(len(self.source.loaded), 1)
+        self.assertEqual(actions(self.kitty), ["close_window"])
+
+    def test_a_chord_spec_edit_or_a_config_reload_after_the_warm_up_builds_the_mode_again_on_the_next_press(
+        self,
+    ) -> None:
+        for change in ("a Chord spec edit", "a config reload"):
+            with self.subTest(change=change):
+                memory = MemoryChords(self.chords)
+                source = CountingSource(memory)
+                kitty = Kitty(source)
+                kitty.warm_up()
+                if change == "a config reload":
+                    kitty.boss.mappings.reload_config()
+                else:
+                    memory.edits += 1
+
+                kitty.press()
+                kitty.type("z")
+
+                self.assertEqual(len(source.loaded), 2)
+                self.assertEqual(actions(kitty), ["close_window"])
+
+    def test_a_warm_up_with_a_chord_pending_leaves_it_pending_on_the_mode_it_pushed(self) -> None:
+        self.kitty.press()
+        (mode,) = self.kitty.stack
+
+        self.kitty.warm_up()
+
+        self.assertEqual(self.kitty.stack, [mode])
+        self.kitty.type("z")
+        self.assertEqual(len(self.source.loaded), 1)
+        self.assertEqual(actions(self.kitty), ["close_window"])
+
+    def test_a_chord_key_the_mode_cannot_hold_is_named_once_at_the_first_press_and_not_at_the_warm_up(self) -> None:
+        kitty = Kitty(self.typo_spec_file())
+
+        kitty.warm_up()
+        self.assertEqual(kitty.boss.errors, [])
+        for _ in range(2):
+            kitty.press()
+            kitty.type("z")
+
+        self.assertEqual(kitty.boss.errors, [self.TYPO_NAMED])
+        self.assertEqual(actions(kitty), ["close_window", "close_window"])
+
+    def test_a_chord_spec_edit_after_the_warm_up_that_keeps_a_chord_key_the_mode_cannot_hold_names_it_once(
+        self,
+    ) -> None:
+        file = self.typo_spec_file()
+        kitty = Kitty(file)
+        kitty.warm_up()
+        edit_chord_spec(file.spec, "SPEC.append({'key': 'u', 'action': 'goto_tab 2', 'desc': 'tab 2'})")
+
+        kitty.press()
+        kitty.type("u")
+
+        self.assertEqual(kitty.boss.errors, [self.TYPO_NAMED])
+        self.assertEqual(actions(kitty), ["goto_tab 2"])
+
+
 class ChordSpecEditTest(unittest.TestCase):
     """Edits to a copy of the Chord spec file, between presses of one launcher."""
 
@@ -969,9 +1062,9 @@ WORKSPACE_PICKER: Final = "kitten picker_kitten.py workspaces"
 
 
 class PickerGivesWayTest(LauncherTestCase):
-    """The launcher's key pressed in the Command palette: the palette closes and the chord takes its Target window, in
-    the press's own call, so the keys typed while kitty removes the palette go to the mode; a leaf that would open the
-    palette again only closes it."""
+    """The launcher's key pressed in the Command palette: the palette closes, handing the Target window back, and the
+    chord takes that window, in the press's own call, so the keys typed while kitty removes the palette go to the mode,
+    and once the chord ends to the Target window's program; a leaf that would open the palette again only closes it."""
 
     spec: ClassVar[Sequence[Mapping[str, object]]] = [
         *SPEC,
@@ -990,16 +1083,19 @@ class PickerGivesWayTest(LauncherTestCase):
         kitty.boss.kittens[PALETTE] = picker_kitten(kitty, PALETTE_KIND)
         kitty.boss.kittens[WORKSPACE_PICKER] = picker_kitten(kitty, ("picker", "workspaces"))
         kitty.floats.open(PALETTE_KIND, gives_way_to_leader_chord=gives_way_to_leader_chord)
-        kitty.target.is_focused = False  # the palette has focus
-        kitty.boss.active_window_id = OVERLAY_ID  # and is kitty's active window until kitty removes it
         return kitty.boss.window_id_map[OVERLAY_ID]
+
+    def pressed_in_the_palette(self) -> tuple[Kitty, FakeWindow]:
+        """A fresh kitty with the palette open and the launcher's key pressed in it; and the palette's window."""
+        kitty = Kitty(MemoryChords(self.chords))
+        palette = self.open_palette(kitty)
+        kitty.press_in(OVERLAY_ID)
+        return kitty, palette
 
     def leaf_typed_in_the_palette(self, key: str, *, removed_first: bool) -> Kitty:
         """A fresh kitty with the palette open, the launcher's key pressed in it and `key` typed, kitty removing the
         palette before `key` when `removed_first`, after it otherwise."""
-        kitty = Kitty(MemoryChords(self.chords))
-        self.open_palette(kitty)
-        kitty.press_in(OVERLAY_ID)
+        kitty, _palette = self.pressed_in_the_palette()
         if removed_first:
             kitty.close_marked()
         kitty.type(key)
@@ -1007,12 +1103,49 @@ class PickerGivesWayTest(LauncherTestCase):
             kitty.close_marked()
         return kitty
 
-    def test_the_press_in_the_palette_closes_it_and_pushes_the_mode_in_the_same_call(self) -> None:
+    def test_the_press_in_the_palette_hands_the_target_window_back_and_pushes_the_mode_in_the_same_call(self) -> None:
         self.kitty.press_in(OVERLAY_ID)
 
+        self.assertEqual(self.kitty.boss.reorders, [(TARGET_ID, False, False)], "moved with the palette released")
+        self.assertEqual(self.kitty.active, TARGET_ID)
+        self.assertNotIn(FLOAT_MARK, vars(self.kitty.floats.tab))
         self.assertEqual(self.kitty.boss.closing, [self.palette])
         self.assertEqual(len(self.kitty.stack), 1)
         self.assertIn(self.palette, self.kitty.floats.tab.group, "kitty has not removed it yet")
+
+    def test_a_key_typed_once_a_leaf_or_esc_ended_the_chord_before_kitty_removed_the_palette_reaches_the_program(
+        self,
+    ) -> None:
+        """Issue 34 of the which-key-rust PRD: that key went to the dying palette, and nobody got it."""
+        for ending, leaf in (("z", "close_window"), ("escape", None)):
+            with self.subTest(ending=ending):
+                kitty, palette = self.pressed_in_the_palette()
+
+                kitty.type(ending, "x")
+
+                self.assertEqual((kitty.program, kitty.received[OVERLAY_ID]), (["x"], []))
+                self.assertEqual(kitty.boss.ran, [] if leaf is None else [(leaf, kitty.target)])
+                self.assertIs(kitty.boss.window_id_map.get(OVERLAY_ID), palette, "kitty has not removed it yet")
+                self.assertEqual((kitty.stack, kitty.boss.errors), ([], []))
+
+    def test_the_chords_hook_on_the_target_window_hears_nothing_of_the_palettes_demotion(self) -> None:
+        heard: list[tuple[bool, tuple[list[object], list[object]]]] = []
+        self.kitty.target.actions_on_focus_change.append(
+            lambda _window, focused: heard.append((focused, hooks(self.kitty.target)))
+        )
+        before = hooks(self.kitty.target)
+
+        self.kitty.press_in(OVERLAY_ID)
+
+        self.assertEqual(heard, [(True, before)], "the Target window's focus gain came before the chord's hook")
+        self.assertEqual(self.kitty.boss.reorders, [(TARGET_ID, False, False)])
+        (mode,) = self.kitty.stack
+        self.assertNotEqual(hooks(self.kitty.target), before, "the chord's hook is on the Target window")
+        self.kitty.close_marked()  # kitty removes the palette: no longer the top of its group, it moves no focus
+        self.assertEqual((self.kitty.stack, len(heard)), ([mode], 1))
+        self.kitty.move_focus(OTHER_ID)  # the hook is live: a focus loss ends the chord
+        self.kitty.type("z")
+        self.assertEqual((self.kitty.stack, self.kitty.received[OTHER_ID], self.kitty.boss.ran), ([], ["z"], []))
 
     def test_keys_typed_before_kitty_removed_the_palette_go_to_the_mode_and_the_leaf_runs_against_its_target(
         self,
@@ -1067,6 +1200,22 @@ class PickerGivesWayTest(LauncherTestCase):
         self.kitty.type("p")
 
         self.assertEqual(len(self.kitty.floats.launched), 2)
+
+    def test_a_second_press_starts_a_chord_over_the_target_window_whose_palette_chord_opens_the_palette(self) -> None:
+        """The first press handed the Target window back, so the second, kitty having removed the palette or not,
+        finds nothing that gives way: its chord's `p` opens the palette."""
+        for removed_first, typed in self.TIMINGS:
+            with self.subTest(typed=typed):
+                kitty, _palette = self.pressed_in_the_palette()
+                if removed_first:
+                    kitty.close_marked()
+
+                kitty.press()
+                kitty.type("p")
+
+                self.assertEqual(kitty.boss.ran, [(PALETTE, kitty.target)])
+                self.assertEqual(len(kitty.floats.launched), 2, "the palette opens again")
+                self.assertEqual((kitty.stack, kitty.boss.errors), ([], []))
 
     def test_a_failed_build_leaves_the_palette_open(self) -> None:
         self.memory.failure = RuntimeError("broken on purpose")
@@ -1213,7 +1362,7 @@ class FocusLossTest(LauncherTestCase):
                     self.assertEqual((kitty.received[reached], kitty.boss.ran), (["z"], []))
 
     def test_the_target_window_gaining_focus_leaves_the_chord_pending(self) -> None:
-        self.kitty.target.is_focused = False  # a Picker that gave way had focus till kitty removed it
+        self.kitty.target.is_focused = False  # so the focus gain below is a change kitty reports
         self.kitty.press()
         (mode,) = self.kitty.stack
 
@@ -1504,7 +1653,7 @@ class TargetWindowHookTest(LauncherTestCase):
 
     def test_a_copy_loaded_afresh_mid_chord_leaves_a_hook_that_takes_no_newer_copys_mode_off(self) -> None:
         kitty = self.kitty
-        kitty.target.is_focused = False  # a Picker that gave way had focus: the Target window hears no loss yet
+        kitty.target.is_focused = False  # the move below is no loss kitty reports: the old hook stays to hear the close
         kitty.press()
         kitty.launcher = Launcher()  # kitten_loading loaded a fresh copy: a source file changed
         kitty.type("z")  # the fresh copy takes the old copy's mode off
@@ -1649,7 +1798,10 @@ class TraceTest(LauncherTestCase):
             "a kitty internal missing at the end": (("failed",), raising(mode_stack_gone_at_the_end)),
             "a press over no window": (("failed",), lambda kitty: kitty.press_in(0)),
             "the launcher failing to load mid-chord": (("failed",), launcher_failing_to_load_mid_chord),
-            "a pause with the popup's binary not installed": (("failed",), then(lambda kitty: kitty.timers.expire())),
+            "the wait's end with the popup's binary not installed": (
+                ("failed",),
+                then(lambda kitty: kitty.timers.expire()),
+            ),
         }
         for index, (ending, (words, act)) in enumerate(cases.items()):
             with self.subTest(ending=ending):

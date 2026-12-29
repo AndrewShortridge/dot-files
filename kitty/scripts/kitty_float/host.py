@@ -35,13 +35,24 @@ kitty) are the only modules that touch them:
   another kind opens over the closed one's window once kitty has removed it
   (one Picker's key over another switches Pickers over the same Target window).
 - A float's Kind also says whether it gives way to the Leader chord (a Picker
-  does). Pressed in its tab, the launcher's key closes it with nothing in its
-  place (leader_chord_target), and the chord takes its Target window and
-  remembers its kind, which pressed_again names while the chord's leaf runs.
-- Everything is undone in the overlay's `actions_on_close`, which kitty runs
-  before it removes the window and lays the tab out again (boss.py:1190). The
-  float closes its overlay when kitty moves it to another tab (detach_window),
-  or when one of its callbacks fails; a failure is shown in kitty's error window.
+  does). Pressed in it, kitty's active window, the launcher's key closes it
+  with nothing in its place, handing its window back at once (hand_back,
+  below), and the chord takes its Target window and remembers its kind, which
+  pressed_again names while the chord's leaf runs (leader_chord_target).
+- A float closing to run something after it hands its window back at once
+  (hand_back, ADR-0008): in one call it undoes every patch, makes the window
+  under it kitty's active window again by moving it back to the top of its
+  window group (Boss.set_active_window, a list reorder: tabs.py:1284-1287,
+  window_list.py:618-628, with its focus change fired in that call,
+  window_list.py:367-374), then marks the overlay for close. In that order:
+  moved first, with the patches still on, the window stays undrawn until kitty
+  removes the overlay. kitty later removes an overlay that is no longer the top
+  of its group with no focus change (boss.py:1223-1228).
+- Everything not undone by a hand back is undone in the overlay's
+  `actions_on_close`, which kitty runs before it removes the window and lays
+  the tab out again (boss.py:1190); undoing twice does nothing. The float
+  closes its overlay when kitty moves it to another tab (detach_window), or
+  when one of its callbacks fails; a failure is shown in kitty's error window.
 
 When kitty lacks an internal this needs, or its shape changed, opening raises KittyInternalsMissing naming it.
 """
@@ -157,8 +168,9 @@ class Kind:
     """Open this float over the window with this id, in the place of a float that has closed for it (Float.give_way).
     Raises as opening it raises."""
     gives_way_to_leader_chord: bool
-    """Whether the launcher's key pressed in its tab closes it and the Leader chord takes its Target window (a
-    Picker), or the chord targets the float's own window (a float that holds a terminal; none exists yet)."""
+    """Whether the launcher's key pressed in it, kitty's active window, closes it, handing its Target window back,
+    and the Leader chord takes that window (a Picker), or the chord targets the float's own window (a float that
+    holds a terminal; none exists yet). Pressed in another window of its tab, it stays open either way."""
 
 
 class Watchers(Protocol):
@@ -233,7 +245,13 @@ def failure_report(error: Exception) -> str:
     return str(error) if isinstance(error, KittyInternalsMissing) else traceback.format_exc()
 
 
-_BOSS_INTERNALS: Final = ("window_id_map", "show_error", "mark_window_for_close")
+_BOSS_INTERNALS: Final = (
+    "window_id_map",
+    "show_error",
+    "mark_window_for_close",
+    "active_window",
+    "set_active_window",
+)
 _WINDOW_INTERNALS: Final = (
     "id",
     "geometry",
@@ -391,6 +409,42 @@ class _Floating(Protocol):
 
 
 @runtime_checkable
+class _HandingBack(Protocol):
+    """The Float a tab floats, when its copy of this module hands back (hand_back). A Float made by an older copy
+    lacks this: its overlay is only marked for close, as it was then."""
+
+    def hand_back(self, overlay: object) -> bool: ...
+
+
+@runtime_checkable
+class _Demoting(Protocol):
+    """kitty's Boss as a hand back demotes a float (Boss.active_window, Boss.set_active_window), which claim checks
+    kitty has (_BOSS_INTERNALS). Kept out of FloatBoss, so a Boss type that only opens floats need not name them."""
+
+    @property
+    def active_window(self) -> object: ...
+    def set_active_window(self, window: KittyWindow) -> object: ...
+
+
+def _floating_over(window: KittyWindow) -> object | None:
+    """The Float, maybe made by another copy of this module, that the tab of `window` floats; None for none or no
+    tab."""
+    tab = window.tabref()
+    return None if tab is None else vars(tab).get(FLOAT_MARK)
+
+
+def hand_back(boss: FloatBoss, overlay: KittyWindow) -> None:
+    """Close the float `overlay` to run something after it, the window under it handed back at once (ADR-0008): the
+    float's patches undone, that window kitty's active window again and drawn, in this call, then the overlay marked
+    for close (Float.hand_back). An overlay its tab no longer floats (its float failed, or kitty moved it to another
+    tab) is only marked for close."""
+    floating = _floating_over(overlay)
+    if isinstance(floating, _HandingBack) and floating.hand_back(overlay):
+        return
+    boss.mark_window_for_close(overlay)
+
+
+@runtime_checkable
 class _GivingWayToLeaderChord(Protocol):
     """The Float a tab floats, when its copy of this module knows the Leader chord. Kept apart from _Floating: a
     Float made by an older copy lacks this, and claim must still find it, so a tab keeps one float."""
@@ -411,9 +465,11 @@ class LeaderChordTarget:
 def leader_chord_target(boss: FloatBoss, window_id: int, relied_on_by: str) -> LeaderChordTarget:
     """The Target window of a Leader chord whose key was pressed in window `window_id`, the window kitty handed.
 
-    When that window's tab floats a float whose kind gives way to the Leader chord (a Picker), that float closes with
-    nothing in its place and the chord takes its Target window and kind; otherwise (no float, a kind that does not
-    give way, a float made by a copy of this module from before the Leader chord) the chord targets `window_id`.
+    When that window's tab floats a float whose kind gives way to the Leader chord (a Picker) and whose overlay is
+    kitty's active window, that float closes with nothing in its place, its Target window handed back in this call
+    (Float.give_way_to_leader_chord): kitty's active window again, drawn, the tab floating nothing. The chord takes
+    that window and the float's kind. Otherwise (no float, a kind that does not give way, a float the key was not
+    pressed in, a float made by a copy of this module from before the Leader chord) the chord targets `window_id`.
     Raises KittyInternalsMissing, for `relied_on_by`, before closing anything when kitty's objects lack what this
     reads.
     """
@@ -422,8 +478,7 @@ def leader_chord_target(boss: FloatBoss, window_id: int, relied_on_by: str) -> L
     if window is None:  # no window had focus (id 0), or it closed
         return LeaderChordTarget(window_id, None)
     require_attributes(window, "Window", ("tabref",), relied_on_by)
-    tab = window.tabref()
-    floating = None if tab is None else vars(tab).get(FLOAT_MARK)
+    floating = _floating_over(window)
     if isinstance(floating, _GivingWayToLeaderChord):
         gave_way = floating.give_way_to_leader_chord()
         if gave_way is not None:
@@ -569,15 +624,44 @@ class Float:
             self._successor = partial(_take_place, self._kitty.boss, self._pane.id, kind.reopen, error_title)
         self._close()
 
+    def hand_back(self, overlay: object) -> bool:
+        """Close to run something after this float, the window under it handed back at once (hand_back), when
+        `overlay` is this float's; whether it was.
+
+        Undoes every patch first, then moves the window back to the top of its group, then marks the overlay for
+        close: moved with the patches still on, the window would stay undrawn until kitty removes the overlay. The
+        window is moved only while the overlay is kitty's active window and the window is still open: in a background
+        tab, kitty's reorder would hand a hidden window a focus gain, and kitty's own removal later moves nothing
+        there either. `for_keep_focus` is left off: for a window of the overlay's own group it changes nothing, and
+        it matches kitty's group history against a window id (window_list.py:679-682)."""
+        if overlay is not self._overlay:
+            return False
+        self._release()
+        boss = self._demoting_boss()
+        if boss is not None and self._pane.id in self._kitty.boss.window_id_map:
+            _ = boss.set_active_window(self._pane)
+        self._close()
+        return True
+
+    def _demoting_boss(self) -> _Demoting | None:
+        """kitty's Boss while this float's overlay is kitty's active window; None otherwise. claim checked kitty has
+        active_window and set_active_window (_BOSS_INTERNALS): the isinstance only narrows the type."""
+        boss = self._kitty.boss
+        return boss if isinstance(boss, _Demoting) and boss.active_window is self._overlay else None
+
     def give_way_to_leader_chord(self) -> tuple[int, str] | None:
-        """Close for a Leader chord pressed in the tab, with nothing in this float's place, when this float's kind
-        gives way to it: its Target window's id and its kind's name, plain values whichever copy of this module made
-        it. None, left open, when its kind does not give way. A float asked for before kitty closed it is dropped."""
+        """Close for a Leader chord pressed in this float, with nothing in its place, handing its Target window back
+        at once (hand_back): its Target window's id and its kind's name, plain values whichever copy of this module
+        made it. A float asked for before kitty closed it is dropped.
+
+        None, left open, when its kind does not give way, or when its overlay is not kitty's active window: the
+        Leader key was then pressed in another window of the tab, which the chord targets, so the popup of an ended
+        chord, still closing, never draws a new chord back to its old Target window."""
         kind = self._kitty.kind
-        if not kind.gives_way_to_leader_chord:
+        if not (kind.gives_way_to_leader_chord and self._demoting_boss() is not None):
             return None
         self._successor = None
-        self._close()
+        _ = self.hand_back(self._overlay)
         return self._pane.id, kind.name
 
     # -- kitty's callbacks: each failure closes the float -------------------------------------------------------

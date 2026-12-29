@@ -11,6 +11,9 @@ caches, first imports; printed to stderr):
   ends and the Which-key popup (this checkout's release build of kitty-which-key, linked into the private kitty's
   home) draws its first frame; Esc, handed to kitty's key dispatch from kitty's timer, then ends the chord, and the
   next run waits for the popup to be gone.
+- `launcher leaf`: ctrl+space alone, then no key for SLOW_PAUSE, so the popup shows, then `z` handed to kitty's key
+  dispatch in a call of its own: a leaf pressed with the popup showing. The run fails when the popup's first frame was
+  not written before `z` was pressed.
 
 `z` is a root leaf the copy's Chord spec gains: a no-UI kitten that stamps, in kitty's process, both clocks.
 
@@ -31,16 +34,33 @@ The slow runs, ms, from the chord's trace line (leader_chord.trace), every stamp
 or the binary's, read from the line once the chord has ended (nothing is asked of kitty while the popup opens);
 popup_run says what each is. first_frame_written is the press to the first frame written (stamped by the binary as it
 hands its frame to its terminal); wait_to_frame is the wait ending to the first frame written, the span the
-first-frame budget bounds; the rows after them break it down by the line's stamps. Only these runs are traced: a no-UI
-kitten turns the trace's switch on in kitty's process just before each and off right after it, so the fast runs run
-with the trace off.
+first-frame budget bounds; the rows after them break it down by the line's stamps.
+
+The leaf runs, ms (leaf_run): leaf_ran, `z` pressed to the leaf's action running (the stamp is polled for: a launcher
+that runs the action only once kitty has removed the popup's overlay stamps it later), and leaf_key, kitty's main
+thread dispatching `z`, the action included when it runs inside. The slow and leaf runs are the only ones traced: a
+no-UI kitten turns the trace's switch on in kitty's process just before each and off right after it, so the fast runs
+run with the trace off.
 
 Budgets (the PRD's Budgets: medians, warm), printed after the table:
 
 - fast chord: ran within 10 ms of the press;
 - kitty's main thread per chord key, the launcher's handler: at most 1 ms for press_key and for z_key alike;
-- the Which-key popup's first frame: wait_to_frame within 16 ms of the wait ending (so within 116 ms of the press),
-  printed with its spread and how many rounds were over, since kitty's open varies from one session to the next.
+- the Which-key popup's first frame: wait_to_frame within 16 ms of the wait ending (the main loop's turn after the
+  press, the wait being 0), printed with its spread and how many rounds were over, since kitty's open varies from one
+  session to the next.
+
+Then, for each leaf kind, its leaf_ran and in how many rounds its action ran inside `z`'s own dispatch: leaf_ran at
+most leaf_key, a round counting only when it surely did, since `z`'s press is stamped just before kitty is handed it.
+
+With --against DIR, the session also benches DIR's launcher: DIR is an older tree of this repo (`git archive <commit>`
+into a directory named after the commit, which labels its kinds). Its kinds run in a second private kitty, from a copy
+of DIR's kittens/ beside a link to DIR's scripts/, with this tree's harness (keys, stamps, trace parse, figures), so
+only the launcher differs. Both kitties stay open for the whole session and the six kinds share each round's shuffled
+order, so a drift in the machine's load falls on both trees alike; wait_late_at_least takes each tree's own WAIT_S.
+After the leaf lines, this tree against DIR (against_lines): the fast chord, the press to the first frame and the
+leaf, each this tree's median against DIR's spread, within it while at most DIR's p90 (the rule the start-up session's
+warm spread uses).
 
 The launcher's path needs no focus (kitty is handed the keys for its OS window by id), but its slow run keeps a chord
 pending, which ends when its Target window loses focus: once at the start kitty drops the compositor's focus callbacks
@@ -58,15 +78,39 @@ printed at the start and the end, so a contaminated run shows in its own output.
 The bench refuses to start while WHICH_KEY_BUILD is not built or is older than any source file cargo's dep-info beside
 it lists, naming the command that builds it.
 
+With --starts, the bench runs the start-up session instead: the first press after kitty starts, with and without the
+Leader chord's warm-up. Each run starts a private kitty afresh, from one checkout copy whose Chord spec counts the
+launcher's builds (which_key_live.counting_builds), runs a fast chord as `launcher fast` does (the first press), then
+WARM_PRESSES more (the warm press, in the same kitty), then one after `load_config_file` (the first press after a
+config reload, which builds the mode again). Kinds, one start of each per round in an order shuffled from the same seed,
+after one discarded cold start of each:
+
+- `with the warm-up`: the copy's picker_warmup_watcher, as kitty.conf names it beside the map, so the warm-up builds
+  the mode the first press pushes; the first press waits for that build (at most WARM_UP_S);
+- `without the warm-up`: a watcher running the Command palette's warm-up alone (PICKERS_WARM_UP_WATCHER), as kitty
+  started before the Leader chord warmed up too;
+- with --against DIR, a kind labelled DIR's name: DIR's launcher with DIR's own watcher (kitty.conf's line pointing
+  into DIR's copy), the first press waiting for no build.
+
+Each run's builds before the first press, at it and at the press after the reload are printed with the times, so a
+tree whose watcher does not warm the Leader chord up shows it. After the table, for each kind: the first press's median
+against the warm press's spread (every warm chord of every start of that kind), within it while the median is at most
+its p90, and the first press after a config reload. No popup opens (each chord is typed in one turn), so the session
+needs no kitty-which-key build.
+
 Run from the repo root, in a Wayland session (an OS window shows on screen):
 
     cargo build --release --locked -p kitty_picker --bin kitty-which-key
     PYTHONPATH=scripts:scripts/tests/picker:scripts/tests/workspaces \\
-        python3 scripts/tests/float/bench_which_key_latency.py [rounds, default 30] [--target-reports-its-directory]
+        python3 scripts/tests/float/bench_which_key_latency.py [rounds, default 30] [--target-reports-its-directory] \\
+        [--against DIR]
+    PYTHONPATH=scripts:scripts/tests/picker:scripts/tests/workspaces \\
+        python3 scripts/tests/float/bench_which_key_latency.py --starts [starts, default 10] [--against DIR]
 """
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import os
 import platform
@@ -77,13 +121,15 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Final
 
 from kitty_remote.client import RemoteControlError
 from kitty_remote.live_testing import (
+    REPO,
     KeyPress,
     KittyInstance,
     Pause,
@@ -105,10 +151,13 @@ from which_key_live import (
     POPUP_PART,
     WHICH_KEY_BUILD,
     WHICH_KEY_BUILD_COMMAND,
+    builds,
     checkout_copy,
     copy_conf_line,
+    counting_builds,
     reporting,
     running,
+    warm_up_conf_line,
     with_chords,
 )
 
@@ -121,17 +170,37 @@ FAST_CHORD_METRIC: Final = "ran"
 PRESS_KEY_METRIC: Final = "press_key"
 CHORD_KEY_METRIC: Final = f"{CHORD_KEY}_key"
 FIRST_FRAME_BUDGET_MS: Final = 16.0
-"""The Which-key popup's first frame is written within this of its wait ending (median, warm): within 116 ms of the
-last key."""
+"""The Which-key popup's first frame is written within this of its wait ending (median, warm): with the wait of 0,
+within this of the main loop's turn after the press."""
 FIRST_FRAME_METRIC: Final = "first_frame_written"
 """A slow run's press to the popup's first frame written."""
 WAIT_TO_FRAME_METRIC: Final = "wait_to_frame"
 """The launcher's slow run: its wait ending to the popup's first frame written, the span the first-frame budget
 bounds."""
+LEAF_RAN_METRIC: Final = "leaf_ran"
+"""The leaf run: the leaf's key pressed with the popup showing, to the leaf's action running."""
+LEAF_KEY_METRIC: Final = "leaf_key"
+"""The leaf run: kitty's main thread dispatching the leaf's key, the action included when it runs inside."""
+LEAF_FIGURE: Final = "the leaf pressed with the popup showing (its key to its action running)"
+"""What leaf_lines and against_lines call the leaf runs' figure."""
+FAST_KIND: Final = "fast"
+SLOW_KIND: Final = "slow"
+LEAF_KIND: Final = "leaf"
+"""The default session's kinds per tree, each named `<the tree's label> <kind>`."""
 SLOW_PAUSE: Final = Pause(0.5)
 """How long the launcher's slow run leaves its chord pending after the press before Esc: past the wait and the popup's
 first frame, so the binary's report of it is heard before the chord ends."""
 TARGET_REPORTS_ITS_DIRECTORY: Final = "--target-reports-its-directory"
+AGAINST: Final = "--against"
+WAIT_SOURCE: Final = Path("scripts/leader_chord/popup_wait.py")
+"""Where a tree's launcher sets its wait before the popup (WAIT_S)."""
+TREE_NEEDS: Final = (
+    Path("scripts/leader_chord_kitten.py"),
+    Path("scripts/leader_chord/launcher.py"),
+    Path("kittens/which_key_spec.py"),
+    WAIT_SOURCE,
+)
+"""The files a tree given with --against must have for the bench to run its launcher."""
 DEFAULT_ROUNDS: Final = 30
 SETTLE_S: Final = 0.3
 """Pause between runs, so the scope call kitty makes after each launch and the closed overlay are done."""
@@ -202,6 +271,37 @@ handle_result.no_ui = True
 """
 """Turns the trace's switch on (args[2] `on`) or off in kitty's process: the Leader chord's kitten reads it at every
 call, so the next chord is traced or not."""
+STARTS: Final = "--starts"
+DEFAULT_STARTS: Final = 10
+WARM_PRESSES: Final = 5
+"""The warm fast chords after each start's first, which give the warm press's spread in the same kitty."""
+WARM_UP_S: Final = 3.0
+"""How long a start with the warm-up waits for its build before the first press; a tree without the Leader chord's
+warm-up never builds, and the start's builds say so."""
+WITH_WARM_UP: Final = "with the warm-up"
+WITHOUT_WARM_UP: Final = "without the warm-up"
+FIRST: Final = "first"
+WARM: Final = "warm"
+RELOAD: Final = "reload"
+BUILDS: Final = "builds (count)"
+"""The start-up session's count of the launcher's builds of the mode, per step (the Chord spec copy counts them)."""
+EACH: Final = " #"
+"""Joins a metric that a run measures several times and the number of each measure: summary pools them."""
+PICKERS_WARM_UP_WATCHER: Final = """\
+import sys
+
+sys.path.insert(0, {scripts!r})
+
+import picker_kitten
+from kitty.fast_data_types import add_timer
+
+
+def on_load(boss, data):
+    add_timer(lambda timer_id: picker_kitten.warm_up(boss), 0, False)
+"""
+"""The start-up session's watcher for a kitty started without the Leader chord's warm-up: the Command palette's alone,
+as picker_warmup_watcher ran it before the Leader chord warmed up too (which-key zero wait, issue 05), so the first
+press pays the launcher's cold start and nothing of the Pickers'."""
 Run = dict[str, float]
 
 
@@ -209,19 +309,61 @@ class BenchError(RuntimeError):
     """A run that did not complete: the popup never opened, the chord never ran, or the popup never drew."""
 
 
-class LauncherBench:
-    """The launcher's path, its keys handed to kitty's key dispatch on the Leader key's map: the fast chord, and the
-    press alone, which shows the Which-key popup."""
+class TreeProblem(ValueError):
+    """Why a directory given with --against is not a tree whose launcher the bench can run."""
 
-    def __init__(self, kitty: KittyInstance, stamps: Path, leaf_timer_source: str) -> None:
-        """`stamps`: the chord's stamps; `leaf_timer_source`: the LEAF_TIMER_KITTEN's source."""
+
+@dataclass(frozen=True, slots=True)
+class Tree:
+    """A tree of this repo whose launcher the bench runs: its label (the first word of its kinds' names), its root,
+    and the wait its launcher waits before the popup (its leader_chord.popup_wait.WAIT_S), in seconds."""
+
+    label: str
+    root: Path
+    wait_s: float
+
+
+THIS_TREE: Final = Tree("launcher", REPO, WAIT_S)
+
+
+def against_tree(root: Path) -> Tree:
+    """The Tree at `root`, labelled with its directory's name. Raises TreeProblem when it lacks a file of TREE_NEEDS
+    or a number for WAIT_S, or its name is THIS_TREE's label."""
+    if missing := [str(path) for path in TREE_NEEDS if not (root / path).is_file()]:
+        raise TreeProblem(f"{root} has no {', '.join(missing)}: not a tree of this repo with the launcher")
+    if root.name == THIS_TREE.label:
+        raise TreeProblem(f"{root}'s name labels this tree's kinds: name it after its commit")
+    return Tree(root.name, root, wait_s(root / WAIT_SOURCE))
+
+
+def wait_s(source: Path) -> float:
+    """WAIT_S in the Python file `source`, read without running it (`WAIT_S: Final = <number>`). Raises TreeProblem
+    when it assigns WAIT_S no number."""
+    for node in ast.parse(source.read_text()).body:
+        if (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "WAIT_S"
+            and isinstance(node.value, ast.Constant)
+            and isinstance(number := node.value.value, int | float)
+            and not isinstance(number, bool)
+        ):
+            return float(number)
+    raise TreeProblem(f"{source} assigns WAIT_S no number")
+
+
+class LauncherBench:
+    """The launcher's path, its keys handed to kitty's key dispatch on the Leader key's map: the fast chord, the press
+    alone, which shows the Which-key popup, and a leaf pressed with the popup showing."""
+
+    def __init__(self, kitty: KittyInstance, chord: FastChordCopy) -> None:
+        """`chord`: the tree's copy `kitty` runs, with the chord's stamps and the LEAF_TIMER_KITTEN's source."""
         self.kitty = kitty
         self.windows = kitty.window_ids()
         """The private kitty's windows before any run."""
         self.failed_attempts: list[str] = []
         """Why each failed attempt failed."""
-        self.stamps = stamps
-        self.leaf_timer_source = leaf_timer_source
+        self.chord = chord
         self.trace_log = kitty.config_dir / RUNTIME_DIR / TRACE_LOG
 
     def _attempted(self, run: Callable[[], Run], speed: str) -> Run:
@@ -256,19 +398,55 @@ class LauncherBench:
         return self._attempted(self._slow, "slow")
 
     def _slow(self) -> Run:
-        count = len(trace_lines(self.trace_log))
-        self._trace("on")
-        try:
+        with self._traced() as count:
             handled = self.kitty.handle_keys([LEADER, SLOW_PAUSE, ESCAPE])
-        finally:
-            self._trace("off")
+        return popup_run(handled.pressed, handled.handled_s[0], self._line_after(count), self.chord.tree.wait_s)
+
+    def leaf(self) -> Run:
+        """ctrl+space, no key until the popup shows, then `z`: the leaf's key to its action running (leaf_run); the
+        run returns once the popup is gone."""
+        return self._attempted(self._leaf, "leaf")
+
+    def _leaf(self) -> Run:
+        self.chord.stamps.unlink(missing_ok=True)
+        with self._traced() as count:
+            _ = self.kitty.handle_keys([LEADER])
+            time.sleep(SLOW_PAUSE.seconds)  # nothing is asked of kitty while the popup opens
+            # A call of its own, so that its `pressed` is kitty's clock just before the leaf's key.
+            handled = self.kitty.handle_keys([KeyPress.typing(CHORD_KEY)])
+        ran = poll(self._stamp, RUN_TIMEOUT_S)
+        if ran is None:
+            raise BenchError(f"the leaf never ran; kitty's log:\n{self.kitty.log.read_text()}")
+        return leaf_run(handled.pressed, handled.handled_s[0], ran, self._line_after(count))
+
+    def _stamp(self) -> float | None:
+        """The chord's leaf's monotonic stamp once its kitten has written its line whole; None before."""
+        with contextlib.suppress(FileNotFoundError):
+            if (text := self.chord.stamps.read_text()).endswith("\n"):
+                return float(text.split()[1])
+        return None
+
+    def _line_after(self, count: int) -> JsonObject:
+        """The chord's trace line, the first after the `count` lines before the chord, once the popup's binary has
+        exited and only the windows open before any run are."""
         line = poll(lambda: lines[count] if len(lines := trace_lines(self.trace_log)) > count else None, RUN_TIMEOUT_S)
         if line is None:
             raise BenchError(f"the chord wrote no trace line; kitty's log:\n{self.kitty.log.read_text()}")
         if not wait_until(lambda: running(WHICH_KEY_BUILD) == [], RUN_TIMEOUT_S):
-            raise BenchError("kitty-which-key still runs after Esc")
+            raise BenchError("kitty-which-key still runs after the chord ended")
         self._closed()
-        return popup_run(handled.pressed, handled.handled_s[0], line)
+        return line
+
+    @contextlib.contextmanager
+    def _traced(self) -> Generator[int]:
+        """The trace's switch on for the block and off after it, also when the block raises; yields the count of
+        trace lines before the block (_line_after's `count`)."""
+        count = len(trace_lines(self.trace_log))
+        self._trace("on")
+        try:
+            yield count
+        finally:
+            self._trace("off")
 
     def _trace(self, switch: str) -> None:
         """The trace's switch in kitty's process turned `switch` (`on` or `off`)."""
@@ -276,19 +454,20 @@ class LauncherBench:
 
     def fast(self) -> Run:
         """ctrl+space and `z` at once: press to the leaf's action running, and kitty's main thread per key."""
-        return self._attempted(self._fast, "fast")
+        return self._attempted(self.fast_once, "fast")
 
-    def _fast(self) -> Run:
-        self.stamps.unlink(missing_ok=True)
+    def fast_once(self) -> Run:
+        """fast, attempted once: the first chord after kitty starts or reads kitty.conf again, which a second attempt
+        would not be. Raises BenchError when it failed."""
+        self.chord.stamps.unlink(missing_ok=True)
         before = self.kitty.window_ids()
         handled = self.kitty.handle_keys([LEADER, KeyPress.typing(CHORD_KEY)])
         # The leaf runs inside z's dispatch, which returned before the key kitten answered.
-        if not self.stamps.exists():
+        if (ran := self._stamp()) is None:
             raise BenchError(f"the chord never ran; kitty's log:\n{self.kitty.log.read_text()}")
-        ran = float(self.stamps.read_text().split()[1])
         if handled.started or self.kitty.window_ids() != before:
             raise BenchError(f"the chord started processes {set(handled.started)} or changed the windows")
-        self.stamps.unlink()  # the timed leaf creates the file, as the chord's leaf did
+        self.chord.stamps.unlink()  # the timed leaf creates the file, as the chord's leaf did
         leaf_s = self._leaf_s()
         time.sleep(SETTLE_S)
         press_s, key_s = handled.handled_s
@@ -302,23 +481,71 @@ class LauncherBench:
 
     def _leaf_s(self) -> float:
         """The seconds the leaf's action alone takes in kitty's process."""
-        took = self.kitty.kitten_answer("leaf_timer.py", self.leaf_timer_source, "leaf timer")
+        took = self.kitty.kitten_answer("leaf_timer.py", self.chord.leaf_timer_source, "leaf timer")
         if not isinstance(took, float):
             raise BenchError(f"the leaf timer answered {took!r}")
         return took
 
 
-def popup_run(pressed_s: float, press_handled_s: float, line: JsonObject) -> Run:
+class StartBench:
+    """kitty started afresh for each run, from one checkout copy whose Chord spec counts the launcher's builds: the
+    first fast chord after the start, WARM_PRESSES warm ones, and one after kitty reads kitty.conf again."""
+
+    def __init__(self, chord: FastChordCopy, builds_log: Path) -> None:
+        """`chord` as LauncherBench's; `builds_log`: where the copy's Chord spec counts the launcher's builds
+        (counting_builds)."""
+        self.chord = chord
+        self.builds_log = builds_log
+        self.failed_attempts: list[str] = []
+        """Why each failed attempt at a warm chord failed."""
+
+    def run(self, conf: Sequence[str], *, warm_up: bool) -> Run:
+        """One kitty start with kitty.conf ending in `conf`, and its chords, in ms, each metric named after its
+        step (FIRST, WARM numbered, RELOAD), with the builds before and at each step; with `warm_up`, the first
+        press waits for the warm-up's build, at most WARM_UP_S."""
+        started = builds(self.builds_log)
+        with KittyInstance.private(conf, prefix="which-key-bench-") as kitty:
+            kitty.settle()
+            if warm_up:
+                _ = wait_until(lambda: builds(self.builds_log) > started, WARM_UP_S)
+            before_press = builds(self.builds_log)
+            kitty.dispatch_keys([HELD, FOCUSED])
+            launcher = LauncherBench(kitty, self.chord)
+            try:
+                first = launcher.fast_once()
+                at_first = builds(self.builds_log)
+                warm = [launcher.fast() for _ in range(WARM_PRESSES)]
+                kitty.action("load_config_file")
+                reload = launcher.fast_once()
+            finally:
+                self.failed_attempts.extend(launcher.failed_attempts)
+            at_reload = builds(self.builds_log)
+        return {
+            **_step(FIRST, first),
+            **{f"{WARM} {metric}{EACH}{number}": run[metric] for number, run in enumerate(warm, 1) for metric in run},
+            **_step(RELOAD, reload),
+            f"warm-up {BUILDS}": before_press - started,
+            f"{FIRST} press {BUILDS}": at_first - before_press,
+            f"{RELOAD} press {BUILDS}": at_reload - at_first,
+        }
+
+
+def _step(step: str, run: Run) -> Run:
+    """`run`'s ran and press_key, named after `step`."""
+    return {f"{step} {metric}": run[metric] for metric in (FAST_CHORD_METRIC, PRESS_KEY_METRIC)}
+
+
+def popup_run(pressed_s: float, press_handled_s: float, line: JsonObject, launcher_wait_s: float) -> Run:
     """The launcher's slow run, in ms, from its chord's trace line `line` (leader_chord.trace) and its press:
     `pressed_s`, kitty's time.monotonic() just before kitty was handed the press, which its main thread took
-    `press_handled_s` to dispatch.
+    `press_handled_s` to dispatch; `launcher_wait_s`, the wait the launcher that wrote the line waits before the popup.
 
     - first_frame_written: the press to the popup's first frame written to its terminal (the binary's stamp right
       after its write returned; kitty holds the frame on its screen a few ms later);
     - wait_to_frame: the wait ending to the first frame written;
     - wait_ended: the press to the wait ending; wait_late_at_least: the least the wait fired late by: the wait ending
-      less WAIT_S after the press's dispatch ended. The wait is armed inside that dispatch, so it fired this late or
-      later, by at most the dispatch's own length more;
+      less `launcher_wait_s` after the press's dispatch ended. The wait is armed inside that dispatch, so it fired this
+      late or later, by at most the dispatch's own length more;
     - launcher_open: the wait ending to the open asked (the launcher: the binary looked for, the level built and
       written); kitty_open: the open asked to the overlay opened (kitty's launch, the spawn, the float host's layout);
     - binary_start: the open asked to the binary's start; ready_wait: its start to kitty ready (the overlay laid out);
@@ -346,13 +573,34 @@ def popup_run(pressed_s: float, press_handled_s: float, line: JsonObject) -> Run
         FIRST_FRAME_METRIC: after_press("first_frame_us"),
         WAIT_TO_FRAME_METRIC: between("wait_ended_us", "first_frame_us"),
         "wait_ended": after_press("wait_ended_us"),
-        "wait_late_at_least": after_press("wait_ended_us") - (press_handled_s + WAIT_S) * 1000,
+        "wait_late_at_least": after_press("wait_ended_us") - (press_handled_s + launcher_wait_s) * 1000,
         "launcher_open": between("wait_ended_us", "asked_us"),
         "kitty_open": between("asked_us", "opened_us"),
         "binary_start": between("asked_us", "started_us"),
         "ready_wait": between("started_us", "ready_us"),
         "binary_frame": between("ready_us", "first_frame_us"),
     }
+
+
+def leaf_run(pressed_s: float, key_handled_s: float, ran_s: float, line: JsonObject) -> Run:
+    """The launcher's leaf run, in ms: `pressed_s`, kitty's time.monotonic() just before kitty was handed the leaf's
+    key, which its main thread took `key_handled_s` to dispatch; `ran_s`, the leaf's action running, on the same
+    clock; `line`, the chord's trace line (leader_chord.trace).
+
+    - leaf_ran: the leaf's key pressed to its action running;
+    - leaf_key: kitty's main thread dispatching the leaf's key, the action included when it ran inside.
+
+    Raises BenchError when the popup was not showing as the key was pressed: no first frame on the line, or one
+    written after the press.
+    """
+    start_ns = line.get("start_ns")
+    popup = line.get("popup")
+    frame_us = popup.get("first_frame_us") if isinstance(popup, JsonObject) else None
+    if not isinstance(start_ns, int) or not isinstance(frame_us, int):
+        raise BenchError(f"the popup never drew its first frame; the chord's line: {line}")
+    if start_ns + frame_us * 1000 > pressed_s * 1e9:
+        raise BenchError(f"the popup's first frame came after the leaf's key was pressed; the chord's line: {line}")
+    return {LEAF_RAN_METRIC: (ran_s - pressed_s) * 1000, LEAF_KEY_METRIC: key_handled_s * 1000}
 
 
 def _processes() -> Iterator[tuple[Path, bytes]]:
@@ -375,21 +623,28 @@ def kitty_rss_mb(address: str) -> float | None:
     return None
 
 
-def other_kitties(address: str) -> int:
-    """The kitty processes besides the private kitty on `address` and its helpers: the Main kitty, other live tests'."""
+def other_kitties(addresses: Sequence[str]) -> int:
+    """The kitty processes besides the private kitties on `addresses` and their helpers: the Main kitty, other live
+    tests'."""
     return sum(
         1
         for _, cmdline in _processes()
-        if Path(cmdline.split(b"\0")[0].decode(errors="replace")).name == "kitty" and address.encode() not in cmdline
+        if Path(cmdline.split(b"\0")[0].decode(errors="replace")).name == "kitty"
+        and not any(address.encode() in cmdline for address in addresses)
     )
 
 
-def session_line(address: str, when: str) -> str:
-    """The private kitty's resident size, the load and the other kitties, `when`."""
-    rss = kitty_rss_mb(address)
-    load = " ".join(f"{average:.2f}" for average in os.getloadavg())
-    resident = f"{rss:.0f} MB" if rss is not None else "unknown"
-    return f"{when}: private kitty RSS {resident}, load {load}, other kitty processes {other_kitties(address)}"
+def session_line(addresses: Sequence[str], when: str) -> str:
+    """Each private kitty's resident size, the load and the other kitties, `when`."""
+    resident = ", ".join(
+        f"{rss:.0f} MB" if (rss := kitty_rss_mb(address)) is not None else "unknown" for address in addresses
+    )
+    return f"{when}: private kitty RSS {resident}, load {load()}, other kitty processes {other_kitties(addresses)}"
+
+
+def load() -> str:
+    """The load averages over 1, 5 and 15 minutes."""
+    return " ".join(f"{average:.2f}" for average in os.getloadavg())
 
 
 def machine() -> str:
@@ -451,16 +706,112 @@ def distribution(values: Sequence[float]) -> Distribution:
 
 
 def summary(kind: str, runs: Sequence[Run]) -> list[str]:
-    """Markdown rows: each metric's median, p10, p90, min and max over the runs that have it, in ms, and how many;
-    none for a kind with no runs."""
+    """Markdown rows: each metric's median, p10, p90, min and max over the runs that have it, in ms, and how many,
+    a metric measured several times per run pooled (pooled); none for a kind with no runs."""
     rows: list[str] = []
-    for metric in runs[0] if runs else ():
-        spread = distribution(values(runs, metric))
+    for metric, found in pooled(runs).items():
+        spread = distribution(found)
         rows.append(
             f"| {kind} | {metric} | {spread.median:.2f} | {spread.p10:.2f} | {spread.p90:.2f} "
             f"| {spread.least:.2f} | {spread.most:.2f} | {spread.count} |"
         )
     return rows
+
+
+def pooled(runs: Sequence[Run]) -> dict[str, list[float]]:
+    """Each metric's values over `runs`, in the order the first run that has it names it; a metric measured several
+    times per run (`<metric> #<number>`) gives one metric of every value."""
+    found: dict[str, list[float]] = {}
+    for run in runs:
+        for metric, value in run.items():
+            found.setdefault(metric.partition(EACH)[0], []).append(value)
+    return found
+
+
+def start_lines(results: Mapping[str, Sequence[Run]]) -> list[str]:
+    """For each kind of start that ran: its first press against the warm press's spread in the same kittys (within it
+    while the first press's median is at most the warm p90), and its first press after a config reload."""
+    lines: list[str] = []
+    for kind, runs in results.items():
+        found = pooled(runs)
+        first, warm, reload = (found.get(f"{step} {FAST_CHORD_METRIC}") for step in (FIRST, WARM, RELOAD))
+        if not (first and warm and reload):
+            continue
+        spread = distribution(warm)
+        median = statistics.median(first)
+        lines.extend(
+            (
+                f"first press after kitty starts (press to its action running), {kind}: median {median:.2f} ms "
+                f"(n={len(first)}), kitty's main thread on the press median "
+                f"{statistics.median(found[f'{FIRST} {PRESS_KEY_METRIC}']):.2f} ms; the warm press p10 "
+                f"{spread.p10:.2f}, median {spread.median:.2f}, p90 {spread.p90:.2f} ms (n={spread.count}): "
+                f"{_spread_verdict(median, spread)} the warm spread",
+                f"first press after a config reload (press to its action running), {kind}: median "
+                f"{statistics.median(reload):.2f} ms (n={len(reload)}), kitty's main thread on the press median "
+                f"{statistics.median(found[f'{RELOAD} {PRESS_KEY_METRIC}']):.2f} ms",
+            )
+        )
+    return lines
+
+
+def _spread_verdict(median: float, spread: Distribution) -> str:
+    """`within` while `median` is at most `spread`'s p90, `outside` past it: the one rule for a median against a
+    spread."""
+    return "within" if median <= spread.p90 else "outside"
+
+
+def leaf_lines(results: Mapping[str, Sequence[Run]]) -> list[str]:
+    """For each kind that pressed a leaf with the popup showing: its key to its action running, kitty's main thread on
+    the key, and in how many rounds the action ran inside the key's own dispatch: leaf_ran at most leaf_key, since the
+    key's press is stamped just before kitty is handed it, a round counts only when its action surely ran inside."""
+    lines: list[str] = []
+    for kind, runs in results.items():
+        timed = [run for run in runs if LEAF_RAN_METRIC in run]
+        if not timed:
+            continue
+        spread = distribution(values(timed, LEAF_RAN_METRIC))
+        inside = sum(run[LEAF_RAN_METRIC] <= run[LEAF_KEY_METRIC] for run in timed)
+        lines.append(
+            f"{LEAF_FIGURE}, {kind}: {_spread_text(spread)}; kitty's main thread on its key median "
+            f"{statistics.median(values(timed, LEAF_KEY_METRIC)):.2f} ms; its action ran inside the key's own "
+            f"dispatch in {inside} of {len(timed)} rounds"
+        )
+    return lines
+
+
+AGAINST_FIGURES: Final = (
+    (FAST_KIND, FAST_CHORD_METRIC, "the chord typed in the press's own turn (press to its action running)"),
+    (SLOW_KIND, FIRST_FRAME_METRIC, "the press to the popup's first frame written"),
+    (LEAF_KIND, LEAF_RAN_METRIC, LEAF_FIGURE),
+)
+"""What against_lines compares, per kind: the metric and what it measures."""
+
+
+def against_lines(results: Mapping[str, Sequence[Run]], this: str, against: str) -> list[str]:
+    """For each figure of AGAINST_FIGURES that both trees measured: the tree labelled `this` against the tree
+    labelled `against`, each's median, p10 and p90, and this tree's median within or outside the other's spread
+    (_spread_verdict)."""
+    lines: list[str] = []
+    for kind, metric, what in AGAINST_FIGURES:
+        ours, theirs = (values(results.get(f"{label} {kind}", ()), metric) for label in (this, against))
+        if not (ours and theirs):
+            continue
+        mine, old = distribution(ours), distribution(theirs)
+        lines.append(
+            f"{what}, {this} against {against}: {_tree_spread(this, mine)}, {_tree_spread(against, old)}: "
+            f"{_spread_verdict(mine.median, old)} the {against} spread"
+        )
+    return lines
+
+
+def _spread_text(spread: Distribution) -> str:
+    """`median <M> ms, p10 <P>, p90 <P>`: `spread`'s median and deciles, as the figures' lines write them."""
+    return f"median {spread.median:.2f} ms, p10 {spread.p10:.2f}, p90 {spread.p90:.2f}"
+
+
+def _tree_spread(label: str, spread: Distribution) -> str:
+    """`<label> median <M> ms (p10 <P>, p90 <P>)`: one tree's side of an against_lines line."""
+    return f"{label} median {spread.median:.2f} ms (p10 {spread.p10:.2f}, p90 {spread.p90:.2f})"
 
 
 def values(runs: Sequence[Run], metric: str) -> list[float]:
@@ -489,7 +840,7 @@ def first_frame_line(kind: str, runs: Sequence[Run]) -> str | None:
     over = sum(frame > FIRST_FRAME_BUDGET_MS for frame in frames)
     return (
         f"the Which-key popup's first frame (the wait ending to the first frame written), {kind}: "
-        f"median {spread.median:.2f} ms, p10 {spread.p10:.2f}, p90 {spread.p90:.2f}, min {spread.least:.2f}, "
+        f"{_spread_text(spread)}, min {spread.least:.2f}, "
         f"max {spread.most:.2f}, {over} of {spread.count} rounds over {FIRST_FRAME_BUDGET_MS:g} ms; "
         f"the press to the first frame written median {statistics.median(pressed):.2f} ms; "
         f"{_judged(spread.median, FIRST_FRAME_BUDGET_MS)}"
@@ -595,16 +946,40 @@ def measure(kinds: Mapping[str, Callable[[], Run]], rounds: int) -> Measured:
 
 def main(argv: Sequence[str]) -> int:
     arguments = list(argv[1:])
-    reporting = TARGET_REPORTS_ITS_DIRECTORY in arguments
-    if reporting:
-        arguments.remove(TARGET_REPORTS_ITS_DIRECTORY)
-    rounds = int(arguments[0]) if arguments else DEFAULT_ROUNDS
-    if (problem := build_problem(WHICH_KEY_BUILD)) is not None:
+    try:
+        against = _taken_against(arguments)
+    except TreeProblem as problem:
         print(f"bench_which_key_latency: {problem}", file=sys.stderr)
         return 1
-    # Short, as checkout_copy asks.
-    with tempfile.TemporaryDirectory(prefix="which-key-bench-") as scratch:
-        return bench(Path(scratch), rounds, reporting=reporting)
+    trees = (THIS_TREE, *((against,) if against is not None else ()))
+    session: Callable[[Path], int]
+    if STARTS in arguments:
+        arguments.remove(STARTS)
+        session = partial(bench_starts, starts=int(arguments[0]) if arguments else DEFAULT_STARTS, trees=trees)
+    else:
+        reporting = TARGET_REPORTS_ITS_DIRECTORY in arguments
+        if reporting:
+            arguments.remove(TARGET_REPORTS_ITS_DIRECTORY)
+        rounds = int(arguments[0]) if arguments else DEFAULT_ROUNDS
+        session = partial(bench, rounds=rounds, reporting=reporting, trees=trees)
+        if (problem := build_problem(WHICH_KEY_BUILD)) is not None:
+            print(f"bench_which_key_latency: {problem}", file=sys.stderr)
+            return 1
+    with tempfile.TemporaryDirectory(prefix="which-key-bench-") as scratch:  # short, as checkout_copy asks
+        return session(Path(scratch))
+
+
+def _taken_against(arguments: list[str]) -> Tree | None:
+    """The tree --against names, the option and its directory taken out of `arguments`; None without the option.
+    Raises TreeProblem when no directory follows it or it is no tree the bench can run (against_tree)."""
+    if AGAINST not in arguments:
+        return None
+    at = arguments.index(AGAINST)
+    given = arguments[at + 1 : at + 2]
+    del arguments[at : at + 2]
+    if not given:
+        raise TreeProblem(f"{AGAINST} needs the directory of the tree to bench against")
+    return against_tree(Path(given[0]).resolve())
 
 
 def report_a_directory_and_run_a_program(kitty: KittyInstance) -> str:
@@ -618,40 +993,147 @@ def report_a_directory_and_run_a_program(kitty: KittyInstance) -> str:
     return "its shell reported a directory (OSC 7), then ran `sleep` in its place"
 
 
-def bench(scratch: Path, rounds: int, *, reporting: bool) -> int:
-    stamps = scratch / "chord.stamps"
-    stamp_kitten = scratch / "stamp_kitten.py"
+@dataclass(frozen=True, slots=True)
+class FastChordCopy:
+    """A copy of a tree whose Chord spec binds CHORD_KEY to a kitten stamping each run of the chord."""
+
+    tree: Tree
+    """The tree whose kittens/ the copy copies and whose scripts/ it links to."""
+    stamps: Path
+    """Where the fast chord's kitten stamps its runs."""
+    copy: Path
+    """The checkout copy's root."""
+    spec: Path
+    """The copy's Chord spec."""
+    leader_map: str
+    """kitty.conf's Leader key map, pointing into the copy."""
+    leaf_timer_source: str
+    """The LEAF_TIMER_KITTEN's source for the fast chord's leaf."""
+
+
+def fast_chord_copy(scratch: Path, tree: Tree, name: str) -> FastChordCopy:
+    """The FastChordCopy of `tree` in `scratch`, the copy and its files named after `name` (short, as checkout_copy
+    asks)."""
+    stamps = scratch / f"{name}.stamps"
+    stamp_kitten = scratch / f"{name}_stamp.py"
     stamp_kitten.write_text(STAMP_KITTEN.format(path=str(stamps)))
     leaf = f"kitten {stamp_kitten}"
-    copy = scratch / "wk"
-    spec = checkout_copy(copy)
+    copy = scratch / name
+    spec = checkout_copy(copy, tree.root)
     with_chords(spec, {CHORD_KEY: leaf})
-    conf = (copy_conf_line(LEADER_MAP, copy),)
-    built = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(WHICH_KEY_BUILD.stat().st_mtime))
-    with (
-        session_home((WHICH_KEY_BUILD,)),
-        KittyInstance.private(conf, prefix="which-key-bench-") as kitty,
-    ):
+    return FastChordCopy(
+        tree, stamps, copy, spec, copy_conf_line(LEADER_MAP, copy), LEAF_TIMER_KITTEN.format(leaf=leaf)
+    )
+
+
+def _copies(scratch: Path, trees: Sequence[Tree]) -> list[FastChordCopy]:
+    """Each tree's FastChordCopy in `scratch`, in order."""
+    return [fast_chord_copy(scratch, tree, f"w{number}") for number, tree in enumerate(trees)]
+
+
+def _settled(kitties: Sequence[KittyInstance], *, reporting: bool) -> str:
+    """Every private kitty settled (with `reporting`, its Target window reporting a directory and running a program),
+    then, once all are open, told its OS window has focus with the compositor's focus callbacks dropped: the last
+    kitty to open took the compositor's focus. The Target window, for the report."""
+    target = "/bin/sh at its prompt, reporting no directory"
+    for kitty in kitties:
         kitty.settle()
-        target = "/bin/sh at its prompt, reporting no directory"
         if reporting:
             target = report_a_directory_and_run_a_program(kitty)
             kitty.settle()
+    for kitty in kitties:
         kitty.dispatch_keys([HELD, FOCUSED])
-        start = session_line(kitty.address, "start")
-        launcher = LauncherBench(kitty, stamps, LEAF_TIMER_KITTEN.format(leaf=leaf))
-        measured = measure({"launcher fast": launcher.fast, "launcher slow": launcher.slow}, rounds)
-        end = session_line(kitty.address, "end")
+    return target
+
+
+def _tree_line(tree: Tree) -> str:
+    return f"tree {tree.label}: {tree.root}, its launcher's wait before the popup {tree.wait_s * 1000:g} ms"
+
+
+def bench(scratch: Path, rounds: int, *, reporting: bool, trees: Sequence[Tree]) -> int:
+    """The default session: each tree's fast, slow and leaf kinds, each tree in a private kitty of its own, every
+    kitty open for the whole session."""
+    chords = _copies(scratch, trees)
+    built = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(WHICH_KEY_BUILD.stat().st_mtime))
+    with contextlib.ExitStack() as stack:
+        _ = stack.enter_context(session_home((WHICH_KEY_BUILD,)))
+        kitties = [
+            stack.enter_context(KittyInstance.private((chord.leader_map,), prefix="which-key-bench-"))
+            for chord in chords
+        ]
+        target = _settled(kitties, reporting=reporting)
+        addresses = [kitty.address for kitty in kitties]
+        start = session_line(addresses, "start")
+        launchers = [LauncherBench(kitty, chord) for kitty, chord in zip(kitties, chords, strict=True)]
+        kinds = {
+            f"{launcher.chord.tree.label} {kind}": run
+            for launcher in launchers
+            for kind, run in ((FAST_KIND, launcher.fast), (SLOW_KIND, launcher.slow), (LEAF_KIND, launcher.leaf))
+        }
+        measured = measure(kinds, rounds)
+        end = session_line(addresses, "end")
     session = (
         f"date: {time.strftime('%Y-%m-%d %H:%M')}",
         f"kitty-which-key: {WHICH_KEY_BUILD}, built {built}",
+        *(_tree_line(tree) for tree in trees),
+        f"private kitties: one per tree, open together for the whole session ({len(kitties)}); the RSS is each one's",
         f"Target window: {target}",
-        "traced: the launcher slow runs only (the trace's switch on just before each, off right after)",
+        "traced: the slow and leaf runs only (the trace's switch on just before each, off right after)",
         start,
         end,
     )
-    report(session, rounds, [f"launcher {reason}" for reason in launcher.failed_attempts], measured)
+    verdicts = [
+        *budget_lines(measured.results),
+        *leaf_lines(measured.results),
+        *(line for tree in trees[1:] for line in against_lines(measured.results, THIS_TREE.label, tree.label)),
+    ]
+    report(session, rounds, _labelled_failures(launchers), measured, verdicts)
     return 0 if measured.stopped is None else 1
+
+
+def bench_starts(scratch: Path, starts: int, trees: Sequence[Tree]) -> int:
+    """The start-up session: `starts` rounds of one kitty start of each kind: this tree with the Leader chord's
+    warm-up (the copy's picker_warmup_watcher, as kitty.conf names it) and without it (PICKERS_WARM_UP_WATCHER), and
+    each other tree with its own watcher, waiting for no build."""
+    starter, *others = [_counting_start(scratch, copy) for copy in _copies(scratch, trees)]
+    chord = starter.chord
+    pickers_only = scratch / "pickers_warm_up.py"
+    pickers_only.write_text(PICKERS_WARM_UP_WATCHER.format(scripts=str(chord.copy / "scripts")))
+    kinds: dict[str, Callable[[], Run]] = {
+        WITH_WARM_UP: partial(starter.run, (chord.leader_map, warm_up_conf_line(chord.copy)), warm_up=True),
+        WITHOUT_WARM_UP: partial(starter.run, (chord.leader_map, f"watcher {pickers_only}"), warm_up=False),
+    }
+    for other in others:
+        conf = (other.chord.leader_map, warm_up_conf_line(other.chord.copy))
+        kinds[other.chord.tree.label] = partial(other.run, conf, warm_up=False)
+    with session_home(()):
+        start = f"start: load {load()}"
+        measured = measure(kinds, starts)
+        end = f"end: load {load()}"
+    session = (
+        f"date: {time.strftime('%Y-%m-%d %H:%M')}",
+        *(_tree_line(tree) for tree in trees),
+        f"kitty starts: each run a private kitty started afresh; {WITHOUT_WARM_UP} runs the Command palette's "
+        f"warm-up alone; each other tree runs its own watcher; the first press, then {WARM_PRESSES} warm ones, then "
+        "one after load_config_file",
+        start,
+        end,
+    )
+    report(session, starts, _labelled_failures([starter, *others]), measured, start_lines(measured.results))
+    return 0 if measured.stopped is None else 1
+
+
+def _counting_start(scratch: Path, copy: FastChordCopy) -> StartBench:
+    """The StartBench of `copy`, its Chord spec counting the launcher's builds into `<scratch>/<copy's name>.builds`
+    (counting_builds)."""
+    builds_log = scratch / f"{copy.copy.name}.builds"
+    counting_builds(copy.spec, builds_log)
+    return StartBench(copy, builds_log)
+
+
+def _labelled_failures(runners: Sequence[LauncherBench | StartBench]) -> list[str]:
+    """Why each attempt of `runners` failed, each named after its tree's label."""
+    return [f"{runner.chord.tree.label} {reason}" for runner in runners for reason in runner.failed_attempts]
 
 
 def rounds_lines(rounds: int, measured: Measured) -> list[str]:
@@ -666,9 +1148,11 @@ def rounds_lines(rounds: int, measured: Measured) -> list[str]:
     ]
 
 
-def report(session: Sequence[str], rounds: int, failed_attempts: Sequence[str], measured: Measured) -> None:
-    """The session, the rounds, every failed attempt, the table and the budgets; an INCOMPLETE session says so last
-    as well."""
+def report(
+    session: Sequence[str], rounds: int, failed_attempts: Sequence[str], measured: Measured, verdicts: Sequence[str]
+) -> None:
+    """The session, the rounds, every failed attempt, the table and the `verdicts` on it (the budgets, say); an
+    INCOMPLETE session says so last as well."""
     lines = [
         f"kitty: {kitty_version()}",
         f"machine: {machine()}",
@@ -679,7 +1163,7 @@ def report(session: Sequence[str], rounds: int, failed_attempts: Sequence[str], 
         "| runs | metric (ms) | median | p10 | p90 | min | max | n |",
         "|---|---|---|---|---|---|---|---|",
         *(row for kind, kind_runs in measured.results.items() for row in summary(kind, kind_runs)),
-        *budget_lines(measured.results),
+        *verdicts,
     ]
     if (incomplete := measured.incomplete(rounds)) is not None:
         lines.append(incomplete)

@@ -8,29 +8,43 @@ import io
 import os
 import tempfile
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from bench_which_key_latency import (
     CHORD_KEY_METRIC,
+    EACH,
     FAST_CHORD_BUDGET_MS,
     FAST_CHORD_METRIC,
+    FIRST,
     FIRST_FRAME_BUDGET_MS,
     FIRST_FRAME_METRIC,
     KEY_HANDLER_BUDGET_MS,
+    LEAF_KEY_METRIC,
+    LEAF_RAN_METRIC,
     MAX_FAILED_ROUNDS,
     PRESS_KEY_METRIC,
+    RELOAD,
+    TREE_NEEDS,
+    WAIT_SOURCE,
     WAIT_TO_FRAME_METRIC,
+    WARM,
     BenchError,
     Distribution,
     Measured,
     Run,
+    TreeProblem,
+    against_lines,
+    against_tree,
     budget_lines,
     build_problem,
     distribution,
+    leaf_lines,
+    leaf_run,
     measure,
     popup_run,
     rounds_lines,
+    start_lines,
     summary,
 )
 from pickers.json_object import JsonObject, parse_json
@@ -42,9 +56,13 @@ POPUP_LINE = (
     '"end_us":501876,"end":"cancelled"}'
 )
 """A real chord's line: the press, no key, Esc 500 ms after it, from a private kitty showing issue 27's build (issue
-28's investigation); kitty pressed at POPUP_PRESSED_S and took POPUP_PRESS_HANDLED_S to dispatch the press."""
+28's investigation), whose launcher waited POPUP_WAIT_S; kitty pressed at POPUP_PRESSED_S and took
+POPUP_PRESS_HANDLED_S to dispatch the press."""
+POPUP_WAIT_S = 0.1
 POPUP_PRESSED_S = 4596.586754486
 POPUP_PRESS_HANDLED_S = 0.0012909499992019846
+LEAF_PRESSED_S = POPUP_PRESSED_S + 0.3
+"""The leaf's key pressed 300 ms after POPUP_LINE's press, past its first frame (125.103119 ms after that press)."""
 UNHEARD_LINE = (
     '{"start_ns":4727830547820,"press":true,"keys":[],"popup":{"wait_ended_us":100589,"asked_us":101146,'
     '"opened_us":113670},"end_us":162394,"end":"failed"}'
@@ -139,13 +157,14 @@ class BudgetLinesTest(unittest.TestCase):
 
 class PopupRunTest(unittest.TestCase):
     def test_a_line_with_every_stamp_gives_the_press_and_the_wait_to_the_first_frame_and_each_step(self) -> None:
-        run = popup_run(POPUP_PRESSED_S, POPUP_PRESS_HANDLED_S, line(POPUP_LINE))
+        run = popup_run(POPUP_PRESSED_S, POPUP_PRESS_HANDLED_S, line(POPUP_LINE), POPUP_WAIT_S)
 
         expected = {
             FIRST_FRAME_METRIC: 125.103119,  # 0.705119 ms from the press to the handler, then 124.398
             WAIT_TO_FRAME_METRIC: 23.647,
             "wait_ended": 101.456119,
-            "wait_late_at_least": 0.1651690007980154,  # less 1.29095 ms of the press's dispatch and the 100 ms wait
+            # less 1.29095 ms of the press's dispatch and the 100 ms wait the line's launcher waited
+            "wait_late_at_least": 0.1651690007980154,
             "launcher_open": 0.714,
             "kitty_open": 22.32,
             "binary_start": 22.186,
@@ -160,11 +179,118 @@ class PopupRunTest(unittest.TestCase):
         with self.assertRaisesRegex(
             BenchError, "no first frame on the chord's line, started_us, ready_us, first_frame_us"
         ):
-            popup_run(4727.830092872, 0.0008532540005035116, line(UNHEARD_LINE))
+            popup_run(4727.830092872, 0.0008532540005035116, line(UNHEARD_LINE), POPUP_WAIT_S)
 
     def test_a_line_without_the_popup_is_a_failed_run(self) -> None:
         with self.assertRaisesRegex(BenchError, "the popup never opened"):
-            popup_run(81234.567, 0.002, line(UNOPENED_LINE))
+            popup_run(81234.567, 0.002, line(UNOPENED_LINE), POPUP_WAIT_S)
+
+    def test_the_wait_late_is_against_the_wait_of_the_launcher_that_wrote_the_line(self) -> None:
+        late = popup_run(POPUP_PRESSED_S, POPUP_PRESS_HANDLED_S, line(POPUP_LINE), 0)["wait_late_at_least"]
+
+        self.assertAlmostEqual(late, 100.165169, places=6)
+
+
+class LeafRunTest(unittest.TestCase):
+    def test_a_leaf_pressed_after_the_first_frame_gives_its_key_to_its_action_and_kittys_main_thread_on_it(
+        self,
+    ) -> None:
+        run = leaf_run(LEAF_PRESSED_S, 0.0021, LEAF_PRESSED_S + 0.0015, line(POPUP_LINE))
+
+        self.assertEqual(list(run), [LEAF_RAN_METRIC, LEAF_KEY_METRIC])
+        self.assertAlmostEqual(run[LEAF_RAN_METRIC], 1.5, places=6)
+        self.assertAlmostEqual(run[LEAF_KEY_METRIC], 2.1, places=6)
+
+    def test_a_leaf_pressed_before_the_first_frame_is_a_failed_run_naming_it(self) -> None:
+        before_the_frame = POPUP_PRESSED_S + 0.1
+        with self.assertRaisesRegex(BenchError, "the popup's first frame came after the leaf's key was pressed"):
+            leaf_run(before_the_frame, 0.002, before_the_frame + 0.001, line(POPUP_LINE))
+
+    def test_a_line_without_the_first_frame_is_a_failed_run(self) -> None:
+        for text in (UNHEARD_LINE, UNOPENED_LINE):
+            with self.subTest(text=text), self.assertRaisesRegex(BenchError, "the popup never drew its first frame"):
+                leaf_run(LEAF_PRESSED_S, 0.002, LEAF_PRESSED_S + 0.001, line(text))
+
+
+LEAF_LINE = "the leaf pressed with the popup showing"
+
+
+class LeafLinesTest(unittest.TestCase):
+    def test_a_round_counts_inside_the_keys_dispatch_while_its_action_ran_at_most_the_keys_length_after_it(
+        self,
+    ) -> None:
+        runs: list[Run] = [
+            {LEAF_RAN_METRIC: 1.0, LEAF_KEY_METRIC: 2.0},
+            {LEAF_RAN_METRIC: 2.0, LEAF_KEY_METRIC: 2.0},
+            {LEAF_RAN_METRIC: 2.01, LEAF_KEY_METRIC: 2.0},
+            {LEAF_RAN_METRIC: 40.0, LEAF_KEY_METRIC: 0.5},
+        ]
+        (leaf,) = leaf_lines({"launcher leaf": runs, "launcher fast": launcher_runs(5.0, 0.5, 0.5)})
+
+        self.assertTrue(leaf.startswith(f"{LEAF_LINE} (its key to its action running), launcher leaf: "), leaf)
+        self.assertIn("median 2.00 ms", leaf)
+        self.assertIn("kitty's main thread on its key median 2.00 ms", leaf)
+        self.assertTrue(leaf.endswith("its action ran inside the key's own dispatch in 2 of 4 rounds"), leaf)
+
+
+def fast_runs(*ran: float) -> list[Run]:
+    return [{FAST_CHORD_METRIC: value} for value in ran]
+
+
+class AgainstLinesTest(unittest.TestCase):
+    """The old tree's fast chords 1 to 10 ms: its spread p10 1.1, median 5.5, p90 9.9."""
+
+    OLD = fast_runs(*(float(value) for value in range(1, 11)))
+
+    def test_this_trees_median_at_the_old_p90_is_within_the_old_spread_and_one_just_above_it_outside(self) -> None:
+        for median, expected in ((9.9, "within"), (9.91, "outside"), (0.5, "within")):
+            with self.subTest(median=median):
+                (fast,) = against_lines(
+                    {"launcher fast": fast_runs(median), "617a19e fast": self.OLD}, "launcher", "617a19e"
+                )
+                self.assertTrue(fast.endswith(f": {expected} the 617a19e spread"), fast)
+                self.assertIn("617a19e median 5.50 ms (p10 1.10, p90 9.90)", fast)
+
+    def test_each_figure_both_trees_measured_is_compared_and_no_other(self) -> None:
+        results: dict[str, list[Run]] = {
+            "launcher slow": popup_runs(5.0, 6.0, 7.0),
+            "617a19e slow": popup_runs(105.0, 106.0, 107.0),
+            "launcher leaf": [{LEAF_RAN_METRIC: 1.0, LEAF_KEY_METRIC: 2.0}],
+            "launcher fast": fast_runs(2.0),
+        }
+        (slow,) = against_lines(results, "launcher", "617a19e")
+
+        self.assertTrue(slow.startswith("the press to the popup's first frame written, launcher against 617a19e"))
+        self.assertIn("launcher median 106.00 ms", slow)
+        self.assertIn("617a19e median 206.00 ms", slow)
+
+
+class AgainstTreeTest(unittest.TestCase):
+    def tree(self, root: Path, wait: str) -> None:
+        """A tree at `root` with the files the bench needs, its popup_wait.py assigning WAIT_S `wait`."""
+        for name in TREE_NEEDS:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("")
+        (root / WAIT_SOURCE).write_text(f"from typing import Final\n\nWAIT_S: Final = {wait}\n")
+
+    def test_a_tree_is_labelled_with_its_directorys_name_and_has_its_launchers_wait(self) -> None:
+        with tempfile.TemporaryDirectory() as made:
+            root = Path(made) / "617a19e"
+            self.tree(root, "0.1")
+
+            tree = against_tree(root)
+
+        self.assertEqual((tree.label, tree.root, tree.wait_s), ("617a19e", root, 0.1))
+
+    def test_a_tree_without_a_number_for_its_wait_or_without_the_launcher_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as made:
+            root = Path(made) / "old"
+            self.tree(root, "WAIT")
+            with self.assertRaisesRegex(TreeProblem, "assigns WAIT_S no number"):
+                against_tree(root)
+            (root / "scripts/leader_chord/launcher.py").unlink()
+            with self.assertRaisesRegex(TreeProblem, "has no scripts/leader_chord/launcher.py"):
+                against_tree(root)
 
 
 class StatisticsTest(unittest.TestCase):
@@ -185,6 +311,52 @@ class StatisticsTest(unittest.TestCase):
                 "| kind | b | 2.00 | 2.00 | 2.00 | 2.00 | 2.00 | 1 |",
             ],
         )
+
+
+def start_run(first: float, warm: Sequence[float], reload: float) -> Run:
+    """One kitty start's run: its first chord `first` ms, its warm chords `warm`, its chord after a config reload
+    `reload`, each press a tenth of its chord."""
+    measures = [(FIRST, first), *((WARM, ran) for ran in warm), (RELOAD, reload)]
+    run: Run = {}
+    for number, (step, ran) in enumerate(measures):
+        each = f"{EACH}{number}" if step == WARM else ""
+        run[f"{step} {FAST_CHORD_METRIC}{each}"] = ran
+        run[f"{step} {PRESS_KEY_METRIC}{each}"] = ran / 10
+    return run
+
+
+START_LINE = "first press after kitty starts"
+RELOAD_LINE = "first press after a config reload"
+
+
+class StartLinesTest(unittest.TestCase):
+    """Two kitty starts of one kind, their warm chords 1 to 10 ms between them: the warm spread p10 1.1, p90 9.9."""
+
+    def runs(self, first: float) -> list[Run]:
+        return [start_run(first, (1.0, 2.0, 3.0, 4.0, 5.0), 20.0), start_run(first, (6.0, 7.0, 8.0, 9.0, 10.0), 30.0)]
+
+    def test_a_first_press_at_the_warm_p90_is_within_the_warm_spread_and_one_just_above_it_outside(self) -> None:
+        for first, expected in ((9.9, "within the warm spread"), (9.91, "outside the warm spread"), (0.5, "within")):
+            with self.subTest(first=first):
+                lines = start_lines({"with the warm-up": self.runs(first)})
+                self.assertTrue(verdicts(lines, START_LINE)[0].startswith(expected), lines)
+
+    def test_the_warm_spread_pools_every_warm_chord_of_every_start_and_the_reload_line_takes_their_median(self) -> None:
+        start, reload = start_lines({"without the warm-up": self.runs(70.0)})
+
+        self.assertIn("without the warm-up: median 70.00 ms (n=2), kitty's main thread on the press median 7.00", start)
+        self.assertIn("the warm press p10 1.10, median 5.50, p90 9.90 ms (n=10): outside", start)
+        self.assertTrue(reload.startswith(RELOAD_LINE), reload)
+        self.assertIn("median 25.00 ms (n=2), kitty's main thread on the press median 2.50 ms", reload)
+
+    def test_the_table_pools_a_metric_measured_several_times_per_run(self) -> None:
+        rows = summary("kind", self.runs(70.0))
+
+        self.assertIn(f"| kind | {WARM} {FAST_CHORD_METRIC} | 5.50 | 1.10 | 9.90 | 1.00 | 10.00 | 10 |", rows)
+        self.assertEqual(len(rows), 6, rows)
+
+    def test_a_kind_with_no_runs_says_nothing(self) -> None:
+        self.assertEqual(start_lines({"with the warm-up": []}), [])
 
 
 class MeasureTest(unittest.TestCase):

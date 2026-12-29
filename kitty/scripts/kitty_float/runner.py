@@ -1,10 +1,11 @@
-"""Runs the kitty action a float asks for against the Target window, from inside kitty's process, once the float has
-closed.
+"""Runs the kitty action a float asks for against the Target window, from inside kitty's process, as the float closes.
 
-RunAfterClose hears what was asked of one float, closes the overlay, and runs it once kitty has removed it, as a key
-map would against the window the float opened over: the overlay is gone by then, so actions that work on a tab's
-active window (neighboring_window, move_window) act on the Target window too, and a Picker an action opens can float
-in the same tab. No remote-control round trip and no detached process.
+RunAfterClose hears what was asked of one float, closes the overlay handing the Target window back at once
+(kitty_float.host.hand_back, ADR-0008), and runs it in the same call, as a key map would against the window the float
+opened over: the float is released and the Target window is kitty's active window by then, so actions that work on a
+tab's active window (neighboring_window, move_window) act on the Target window too, a Picker an action opens can float
+in the same tab, and a key typed next reaches the window the action left active. No remote-control round trip and no
+detached process.
 
 combine_against runs a kitty action as a key map would (Boss.combine) against the Target window, under the
 pressed-again mark: the Leader chord's leaves.
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Protocol
 
-from kitty_float.host import FloatBoss, KittyInternalsMissing, KittyWindow, pressed_again
+from kitty_float.host import FloatBoss, KittyInternalsMissing, KittyWindow, hand_back, pressed_again
 
 
 class ActionBoss(FloatBoss, Protocol):
@@ -63,47 +64,49 @@ def combine_against(
 @dataclass(slots=True)
 class RunAfterClose:
     """What was asked of one float, by its program or by the launcher that opened it: heard while the float is open,
-    done once kitty has closed it.
+    done as it closes.
 
-    Only the first request (`run` or `fail`) counts; it closes the overlay. What it asked for runs on a later tick
-    of kitty's main loop against the Target window, and every failure shows in kitty's error window.
+    Only the first request (`run` or `fail`) counts. It hands the Target window back (hand_back: the float released,
+    the Target window kitty's active window, the overlay marked for close), then what it asked for runs in the same
+    call against the Target window, and every failure shows in kitty's error window, opened over the Target window, not
+    over the dying overlay. A close with nothing to run (`close`) hands back the same way, once, and counts as no
+    request.
 
     A request heard once kitty has run the overlay's close actions (from its close watchers, which kitty calls after
-    them, Boss.on_child_death) finds nothing to close: it is done on a later tick at once. Asking kitty to close a
-    window it already removed would do nothing, and the request would never be done.
+    them, Boss.on_child_death) finds nothing to hand back: kitty is removing the overlay, still its active window, so
+    it is done on a later tick, once kitty is done. Asking kitty to close a window it already removed would do nothing.
     """
 
     boss: FloatBoss
     target_window_id: int
     error_title: str
     later: Callable[[Callable[[], None]], None]
-    """Run on a later tick of kitty's main loop, once kitty is done closing the overlay."""
-    _pending: Callable[[], None] | None = field(default=None, init=False)
-    """What to do once the overlay has closed; None until the program asks."""
+    """Run on a later tick of kitty's main loop: a request heard once kitty is removing the overlay, and `soon`."""
+    _requested: bool = field(default=False, init=False)
+    """Whether the first request (`run` or `fail`) came."""
+    _handed_back: bool = field(default=False, init=False)
+    """Whether the overlay was closed handing the Target window back."""
     _closed: bool = field(default=False, init=False)
     """Whether kitty has run the overlay's close actions, this one's on_close among them."""
 
-    def run(
-        self,
-        overlay: KittyWindow,
-        what: str,
-        act: Callable[[KittyWindow], object],
-        *,
-        gone: Callable[[], None] | None = None,
-    ) -> None:
-        """Close `overlay`, then `act` on the Target window, its answer dropped; `what` names it should the Target
-        window be gone, which shows in kitty's error window and then calls `gone`, when given, in place of `act`."""
-        self._ask(overlay, partial(self._run, what, act, gone))
+    def run(self, overlay: KittyWindow, what: str, act: Callable[[KittyWindow], object]) -> None:
+        """Close `overlay` handing the Target window back, then `act` on it at once, its answer dropped; `what` names
+        it should the Target window be gone, which shows in kitty's error window in place of `act`."""
+        self._ask(overlay, partial(self._run, what, act))
 
     def fail(self, overlay: KittyWindow, message: str) -> None:
-        """Close `overlay`, then show `message`."""
+        """Close `overlay` handing the Target window back, then show `message` at once."""
         self._ask(overlay, partial(self.show, message))
 
+    def close(self, overlay: KittyWindow) -> None:
+        """Close `overlay` handing the Target window back, with nothing to run: a later request still counts. Once kitty
+        is removing the overlay, its float already released, the hand back only asks kitty to close a window it
+        removed, which does nothing."""
+        self._hand_back(overlay)
+
     def on_close(self, _overlay: KittyWindow) -> None:
-        """kitty is closing the overlay: do what was asked for once kitty is done."""
+        """kitty is closing the overlay: a request heard from now on is done on a later tick."""
         self._closed = True
-        if self._pending is not None:
-            self.later(self._pending)
 
     def soon(self, act: Callable[[], None]) -> None:
         """Do `act` on a later tick of kitty's main loop, the overlay left open; what it raises shows in kitty's error
@@ -114,21 +117,25 @@ class RunAfterClose:
         """Show `message` in kitty's error window."""
         self.boss.show_error(self.error_title, message)
 
-    def _ask(self, overlay: KittyWindow, pending: Callable[[], None]) -> None:
-        if self._pending is not None:
+    def _ask(self, overlay: KittyWindow, request: Callable[[], None]) -> None:
+        if self._requested:
             return
-        self._pending = pending
+        self._requested = True
         if self._closed:
-            self.later(pending)
-        else:
-            self.boss.mark_window_for_close(overlay)
+            self.later(request)
+            return
+        self._hand_back(overlay)
+        request()
 
-    def _run(self, what: str, act: Callable[[KittyWindow], object], gone: Callable[[], None] | None) -> None:
+    def _hand_back(self, overlay: KittyWindow) -> None:
+        if not self._handed_back:
+            self._handed_back = True
+            hand_back(self.boss, overlay)
+
+    def _run(self, what: str, act: Callable[[KittyWindow], object]) -> None:
         target = self.boss.window_id_map.get(self.target_window_id)
         if target is None:
             self.show(f"The Target window (id {self.target_window_id}) closed before {what} could run.")
-            if gone is not None:
-                self._guarded(gone)
             return
         self._guarded(partial(act, target))
 
@@ -136,5 +143,5 @@ class RunAfterClose:
         """Do `act`, its answer dropped, its traceback shown should it raise."""
         try:
             _ = act()
-        except Exception:  # kitty's timer would only log it
+        except Exception:  # shown: kitty's timer or its user-var watcher would only log it
             self.show(traceback.format_exc())

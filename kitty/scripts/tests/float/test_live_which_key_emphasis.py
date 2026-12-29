@@ -13,11 +13,6 @@ from collections.abc import Callable
 from typing import Final
 
 from which_key_live import (
-    FOCUSED,
-    GAP,
-    HELD,
-    LEADER,
-    PREFIX,
     Pen,
     PopupTestCase,
     StyledCell,
@@ -50,11 +45,6 @@ class PopupEmphasisTest(PopupTestCase):
         self.close(popup)
         return cells
 
-    def prefix(self) -> int:
-        """The Leader key, then `u`: the popup's window, once it shows the prefix's level."""
-        popup, _handled = self.popup_after([HELD, FOCUSED, LEADER, GAP, PREFIX], "╭─ which-key u ")
-        return popup
-
     def test_the_root_level_draws_its_keys_headers_frame_and_title_in_their_attributes(self) -> None:
         cells = self.drawn(self.open_popup)
 
@@ -67,7 +57,7 @@ class PopupEmphasisTest(PopupTestCase):
         self.assertEqual(pens_of(cells, "╰─"), [FRAME] * 2)
 
     def test_a_prefix_level_draws_its_title_with_the_path_and_its_keys_in_their_attributes(self) -> None:
-        cells = self.drawn(self.prefix)
+        cells = self.drawn(self.open_prefix_popup)
 
         self.assertEqual(pens_of(cells, "which-key u"), [TITLE] * 11)
         self.assertEqual(pens_of(cells, "E  →  below"), [KEY] + [DEFAULT] * 10)

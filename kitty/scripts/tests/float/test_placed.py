@@ -11,6 +11,7 @@ from unittest import mock
 from float_fakes import (
     BORDERS,
     ERROR_TITLE,
+    OTHER_PANE_ID,
     OVERLAY_ID,
     PANE_ID,
     SLOT,
@@ -298,8 +299,9 @@ RELIED_ON_BY = "the test's Leader chord"
 
 class LeaderChordTest(unittest.TestCase):
     """The launcher's key pressed in a tab that floats a float: whether the float gives way is its kind's to say. One
-    that does closes with nothing in its place and hands the chord its Target window and kind; one that does not stays
-    open and the chord targets the window pressed in."""
+    that does, pressed in it, hands its Target window back at once with nothing in its place and hands the chord its
+    Target window and kind; one that does not, or one pressed in another window of its tab, stays open and the chord
+    targets the window pressed in."""
 
     def setUp(self) -> None:
         self.kitty = Kitty()
@@ -307,11 +309,17 @@ class LeaderChordTest(unittest.TestCase):
     def target(self, window_id: int) -> LeaderChordTarget:
         return leader_chord_target(self.kitty.boss, window_id, RELIED_ON_BY)
 
-    def test_a_kind_that_gives_way_closes_and_hands_the_chord_its_target_window_and_kind(self) -> None:
+    def test_a_kind_that_gives_way_hands_its_target_window_back_in_the_call_and_the_chord_takes_it_and_its_kind(
+        self,
+    ) -> None:
         overlay = self.kitty.open_overlay()
 
         self.assertEqual(self.target(OVERLAY_ID), LeaderChordTarget(PANE_ID, "stub --flag"))
 
+        self.assertEqual(self.kitty.boss.reorders, [(PANE_ID, False, False)], "moved with the float's patches off")
+        self.assertEqual(self.kitty.boss.active_window_id, PANE_ID)
+        self.assertTrue(self.kitty.pane.visible and self.kitty.pane.rendered)
+        self.assertNotIn(FLOAT_MARK, vars(self.kitty.tab), "the tab floats nothing before kitty removes the overlay")
         self.assertEqual(self.kitty.boss.closing, [overlay])
         self.kitty.close(overlay)
         self.kitty.tick()
@@ -324,20 +332,28 @@ class LeaderChordTest(unittest.TestCase):
 
         self.assertEqual(self.target(OVERLAY_ID), LeaderChordTarget(OVERLAY_ID, None))
 
-        self.assertEqual(self.kitty.boss.closing, [])
+        self.assertEqual((self.kitty.boss.closing, self.kitty.boss.reorders), ([], []))
         self.assertIn(FLOAT_MARK, vars(self.kitty.tab))
+
+    def test_a_kind_that_gives_way_pressed_in_another_window_of_its_tab_stays_open_and_the_chord_targets_that(
+        self,
+    ) -> None:
+        """The popup of an ended chord, closing while another pane has focus, draws no new chord back over its old
+        Target window."""
+        self.kitty.open()
+        self.kitty.boss.activate(self.kitty.boss.window_id_map[OTHER_PANE_ID])
+
+        self.assertEqual(self.target(OTHER_PANE_ID), LeaderChordTarget(OTHER_PANE_ID, None))
+
+        self.assertEqual((self.kitty.boss.closing, self.kitty.boss.reorders), ([], []))
+        self.assertIn(FLOAT_MARK, vars(self.kitty.tab))
+        self.assertEqual(self.kitty.boss.active_window_id, OTHER_PANE_ID)
 
     def test_with_no_float_the_chord_targets_the_window_pressed_in(self) -> None:
         for window_id in (PANE_ID, 0):  # 0: no window had focus
             with self.subTest(window_id=window_id):
                 self.assertEqual(self.target(window_id), LeaderChordTarget(window_id, None))
         self.assertEqual(self.kitty.boss.closing, [])
-
-    def test_pressed_again_before_kitty_closed_it_the_same_target_window_and_kind(self) -> None:
-        self.kitty.open()
-        first = self.target(OVERLAY_ID)
-
-        self.assertEqual(self.target(OVERLAY_ID), first)
 
     def test_a_float_asked_for_before_kitty_closed_it_is_dropped(self) -> None:
         overlay = self.kitty.open_overlay()

@@ -9,9 +9,10 @@ On each open it:
   area, sized once for the whole open (palette_size), shown at once, in the
   Picker's look (theme.LAUNCH_COLOURS), the binary
   started without forking kitty (kitty_float.spawn, docs/adr/0003);
-- on a run reply (a user var, protocol.parse_reply), closes the overlay; once
-  kitty has removed it, the source runs the row against the Target window, and
-  the run is recorded in the usage store;
+- on a run reply (a user var, protocol.parse_reply), closes the overlay
+  handing the Target window back at once (kitty_float.host.hand_back), then the
+  source runs the row against the Target window in the same call, and the run
+  is recorded in the usage store;
 - on each delete reply (`ctrl+d` twice, only for a source.DeletingSource,
   which the row file says), has the source delete the row on a later tick of
   kitty's main loop while the Picker stays open, then forgets the row's use in
@@ -20,8 +21,9 @@ On each open it:
 
 One Picker floats per tab, and nothing is built for an open the float host
 turns down (host.claim). A Picker's key pressed while it is open closes it:
-its key map over the Picker, or its Leader chord, whose Leader key closed the
-Picker (host.leader_chord_target) and whose leaf then opens nothing
+its key map over the Picker, or its Leader chord, whose Leader key pressed in
+the Picker closed it, the Target window handed back at once
+(host.leader_chord_target), and whose leaf then opens nothing
 (host.pressed_again). Pressed while another Picker or the Which-key popup is
 open, it closes that one and opens over the same Target window once kitty has
 removed it (the float host's Kind).
@@ -326,7 +328,7 @@ def write_row_file(runtime_dir: str | None, row_file: RowFile) -> Path:
 
 @dataclass(frozen=True, slots=True)
 class _Session:
-    """One open Picker: hears its replies; `after` acts on a run or a failure once the overlay has closed."""
+    """One open Picker: hears its replies; `after` acts on a run or a failure as the overlay closes."""
 
     _boss: PickerBoss
     _source: PickerSource
@@ -343,8 +345,9 @@ class _Session:
         try:
             reply = parse_reply(value)
         except ProtocolError as error:
-            self._after.fail(overlay, str(error))
-            return
+            # Read as the binary's own failure, shown below outside the `except`: kitty adds a traceback prompt to an
+            # error shown while one is handled (Boss.show_error).
+            reply = Failed(str(error))
         match reply:
             case Failed(message=message):
                 self._after.fail(overlay, message)
@@ -356,7 +359,8 @@ class _Session:
                 self._after.run(overlay, "the row", partial(self._run, row))
 
     def on_close(self, overlay: KittyWindow) -> None:
-        """kitty is closing the overlay: delete the row file, then act on the reply once kitty is done."""
+        """kitty is closing the overlay: delete the row file, and tell `after`, so a reply heard from now on is acted
+        on once kitty is done."""
         try:
             self._row_file.unlink(missing_ok=True)
         except OSError as error:

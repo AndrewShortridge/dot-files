@@ -11,7 +11,16 @@ from contextlib import contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 
-from float_fakes import OTHER_PANE_ID, OVERLAY_ID, PANE_ID, ActionRunningBoss, Kitty, box_at_top_centre
+from float_fakes import (
+    OTHER_PANE_ID,
+    OVERLAY_ID,
+    PANE_ID,
+    ActionRunningBoss,
+    AsItRan,
+    Kitty,
+    as_it_runs,
+    box_at_top_centre,
+)
 from kitty_float.geometry import CellSize
 from kitty_float.host import FLOAT_MARK, GAVE_WAY_MARK, KittyWindow, LeaderChordTarget, leader_chord_target
 from kitty_float.protocol import BoxSize
@@ -176,15 +185,20 @@ class ReplyTest(unittest.TestCase):
         self.launch = Launch(self)
         self.launch.open()
 
-    def test_a_run_reply_closes_the_overlay_then_runs_the_command_against_the_target_window(self) -> None:
+    def test_a_run_reply_hands_the_target_window_back_then_runs_the_command_against_it_in_the_same_call(self) -> None:
         overlay = self.launch.overlay()
+        kitty, boss = self.launch.kitty, self.launch.boss
+        seen = as_it_runs(kitty, boss, "close_window")
+
         overlay.set_user_var(REPLY_VAR, run_reply(0))
-        self.assertEqual(self.launch.boss.closing, [overlay])
-        self.launch.kitty.close(overlay)
-        self.assertEqual(self.launch.boss.ran, [])  # not while kitty closes the overlay
-        self.launch.kitty.tick()
-        self.assertEqual(self.launch.boss.ran, [("close_window", self.launch.kitty.pane)])
-        self.assertEqual(self.launch.boss.errors, [])
+
+        self.assertEqual(boss.ran, [("close_window", kitty.pane)])
+        # A key typed next goes to kitty's active window, the top of the Target window's group.
+        self.assertEqual(seen, [AsItRan(PANE_ID, True, False, True, True)], "the Picker was not handed back as it ran")
+        self.assertEqual(boss.closing, [overlay])
+        kitty.close(overlay)
+        kitty.tick()
+        self.assertEqual((boss.ran, boss.active_window_id, boss.errors), ([("close_window", kitty.pane)], PANE_ID, []))
 
     def test_only_the_first_reply_counts(self) -> None:
         overlay = self.launch.overlay()
@@ -216,6 +230,7 @@ class ReplyTest(unittest.TestCase):
                 )
             ],
         )
+        self.assertEqual(self.launch.boss.handling, [None], "shown while an exception was handled: a traceback prompt")
         self.assertEqual(self.launch.boss.ran, [])
 
     def test_an_error_reply_shows_its_message(self) -> None:
@@ -229,15 +244,14 @@ class ReplyTest(unittest.TestCase):
         self.assertIn("row 3", message)
         self.assertEqual(self.launch.boss.ran, [])
 
-    def test_a_vanished_target_window_shows_an_error(self) -> None:
+    def test_a_vanished_target_window_shows_an_error_at_once(self) -> None:
         overlay = self.launch.overlay()
+        del self.launch.boss.window_id_map[PANE_ID]  # kitty does not close an overlay with the window under it
         overlay.set_user_var(REPLY_VAR, run_reply(0))
-        self.launch.kitty.close(overlay)
-        del self.launch.boss.window_id_map[PANE_ID]
-        self.launch.kitty.tick()
         ((_, message),) = self.launch.boss.errors
         self.assertIn(f"Target window (id {PANE_ID}) closed", message)
         self.assertEqual(self.launch.boss.ran, [])
+        self.assertEqual(self.launch.boss.closing, [overlay])
 
 
 class FailureTest(unittest.TestCase):

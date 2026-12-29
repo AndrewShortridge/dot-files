@@ -22,6 +22,7 @@ from kitty_workspaces.resumable_programs import NO_RESUMABLE_PROGRAMS
 from kitty_workspaces_agents import AgentRecord, AgentState, AgentTable, agent_clock
 from picker_fakes import (
     SWITCH_TO_BETA,
+    BareBoss,
     FakeKittyWindow,
     FakeTabManager,
     FloatHost,
@@ -35,6 +36,7 @@ from picker_fakes import (
 from pickers import agents, launcher, next_waiting_agent
 from pickers.launcher import AGENT_PICKER, SOURCES, World, open_picker, usage_store
 from pickers.next_waiting_agent import NEXT_WAITING_AGENT, go_to_next
+from pickers.source import PickerBoss
 from program_status_probe import program_status_record
 from which_key_live import LIVE_CONFIG
 
@@ -226,7 +228,7 @@ class InKittyTest(AgentTableCase):
     over the Agent table kitty's watcher keeps. Going to an Agent loads no kitty internals, which this process lacks: a
     Picker opening would fail here."""
 
-    def run_command(self, boss: ActionRunningBoss) -> None:
+    def run_command(self, boss: PickerBoss) -> None:
         launcher.open_in_kitty(boss, TARGET, [NEXT_WAITING_AGENT], ERROR_TITLE, None)
 
     def test_it_goes_to_the_agent_switching_workspace_opening_nothing_and_starting_no_process(self) -> None:
@@ -241,7 +243,7 @@ class InKittyTest(AgentTableCase):
     def test_a_boss_lacking_what_the_command_relies_on_is_named(self) -> None:
         relied_on = r", which next waiting agent \(scripts/pickers/next_waiting_agent\.py\) relies on$"
         cases = (
-            (ActionRunningBoss({}), r"^kitty has no `Boss\.all_tab_managers, Boss\.window_id_map/set_active_window, "),
+            (BareBoss(), r"^kitty has no `Boss\.all_tab_managers, Boss\.window_id_map/set_active_window, "),
             (WindowsBoss({}), r"^kitty has no `Boss\.call_remote_control`" + relied_on),
         )
         for boss, message in cases:
@@ -367,7 +369,8 @@ class NothingElseWaitsTest(AgentTableCase):
         rows = self.assert_agent_picker_as_its_own_chord_opens_it()
         self.assertLess(rows.index('"blocked 2h30m"'), rows.index('"working 10m"'), "the waiting order")
         self.kitty.reply(run_reply(1))  # Enter on row 1
-        self.assertEqual(self.kitty.boss.log, [("focus", OTHER_PANE_ID, True)])
+        # The Picker hands the Target window back (no OS window raised), then the row focuses the Agent's window.
+        self.assertEqual(self.kitty.boss.log, [("focus", PANE_ID, False), ("focus", OTHER_PANE_ID, True)])
         self.assertEqual((self.kitty.boss.errors, self.kitty.row_files()), ([], []))
 
     def test_with_another_waiting_agent_it_goes_there_and_no_picker_opens(self) -> None:
@@ -391,14 +394,16 @@ class NothingElseWaitsTest(AgentTableCase):
                     self.assertEqual(kitty.row_files(), [])
                     self.assertNotIn(FLOAT_MARK, vars(kitty.kitty.tab))
                     self.assertNotIn(GAVE_WAY_MARK, vars(kitty.kitty.pane))
-                    self.assertEqual((kitty.boss.log, kitty.boss.errors), ([], []))
+                    # The press hands the Target window back (no OS window raised); nothing focuses after it.
+                    self.assertEqual((kitty.boss.log, kitty.boss.errors), ([("focus", PANE_ID, False)], []))
 
     def test_its_key_pressed_in_it_once_another_agent_waits_goes_there(self) -> None:
         self.kitty.press_next_waiting_agent()
         target = self.kitty.press_leader(OVERLAY_ID)  # ctrl+space in the Agent picker
         self.report(OTHER_PANE_ID, "blocked", 5)
         self.kitty.run_chord(target, NEXT_WAITING_AGENT_KEY)
-        self.assertEqual(self.kitty.boss.log, [("focus", OTHER_PANE_ID, True)])
+        # The press hands the Target window back (no OS window raised), then the chord focuses the Agent's window.
+        self.assertEqual(self.kitty.boss.log, [("focus", PANE_ID, False), ("focus", OTHER_PANE_ID, True)])
         self.assertEqual((len(self.kitty.kitty.launched), self.kitty.boss.errors), (1, []))
 
 

@@ -134,8 +134,8 @@ _KEYS_KITTEN: Final = '''\
 """No-UI kitten for the live tests (kitty_remote.live_testing): hands key presses to kitty's key dispatch, making the
 focus changes, file writes and kitty actions among them with kitty's own calls and running each stretch after a pause
 from kitty's timer, then writes as JSON kitty's child processes from before and after, the time.monotonic() just
-before the first step, how long kitty took to dispatch each press (seconds), and per press the time.time_ns() and
-kitty's window ids just before it."""
+before the first step, how long kitty took to dispatch each press (seconds), and per press kitty's window ids just
+before it."""
 import json
 import os
 import time
@@ -183,7 +183,6 @@ def run(boss, steps, os_window_id, answer):
             continue
         _, key, shifted_key, mods, text = step
         answer["windows"].append(sorted(boss.window_id_map))
-        answer["pressed_ns"].append(time.time_ns())
         started = time.monotonic()
         inject_key(key, shifted_key, 0, mods, GLFW_PRESS, text or None, os_window_id)
         answer["handled"].append(time.monotonic() - started)
@@ -214,7 +213,7 @@ def handle_result(args, answer, target_window_id, boss):
             offsets.append(offsets[-1] + step[1])
         else:
             stretches[-1].append(step)
-    found = {"before": children(), "handled": [], "pressed_ns": [], "windows": []}
+    found = {"before": children(), "handled": [], "windows": []}
     # Every later stretch is due its whole offset from now, not from the stretch before: kitty calls due timers in
     # the order they fall due, so a stall of kitty's main thread keeps the stretches in order.
     for index in range(1, len(stretches)):
@@ -298,9 +297,8 @@ class Pause:
     """A pause among the key presses handed to kitty (KittyInstance.dispatch_keys): kitty's main loop, its timers
     included, runs between the steps before it and the steps after it. The steps after it run from kitty's timer
     once the pauses up to it, added up, have passed since the first step: a pause is not a least gap between two
-    keys, since a stretch of steps that runs long shortens the gap to the next (a test that needs a gap measures it,
-    KeysHandled.pressed_ns), and the steps keep their order however long kitty's main thread stalls, since kitty
-    calls due timers in the order they fall due."""
+    keys, since a stretch of steps that runs long shortens the gap to the next, and the steps keep their order however
+    long kitty's main thread stalls, since kitty calls due timers in the order they fall due."""
 
     seconds: float
 
@@ -336,15 +334,13 @@ class KeysHandled:
     `started`: the ids of the processes kitty started meanwhile (running or not yet reaped). `pressed`: kitty's
     `time.monotonic()` (CLOCK_MONOTONIC, the clock a stamp taken in kitty's process reads) just before the first
     press. `handled_s`: per press, in order, the seconds kitty's main thread took to dispatch it, its maps, keyboard
-    modes and the no-UI kittens they run included; releases are left out. `pressed_ns`: per press, kitty's
-    `time.time_ns()` just before it, the clock a window's `created_at` in `ls` reads. `windows`: per press, the ids of
-    kitty's windows just before it.
+    modes and the no-UI kittens they run included; releases are left out. `windows`: per press, the ids of kitty's
+    windows just before it.
     """
 
     started: frozenset[int]
     pressed: float
     handled_s: tuple[float, ...]
-    pressed_ns: tuple[int, ...]
     windows: tuple[frozenset[int], ...]
 
 
@@ -355,7 +351,6 @@ class _KeysAnswer(TypedDict):
     after: list[int]
     pressed: float
     handled: list[float]
-    pressed_ns: list[int]
     windows: list[list[int]]
 
 
@@ -452,12 +447,6 @@ def columns(window: Window) -> int:
 def screen_lines(window: Window) -> int:
     """The window's height in cells; `ls` sends it, the tree's Window type leaves it out."""
     return cast("int", cast("Mapping[str, object]", window)["lines"])
-
-
-def created_at(window: Window) -> int:
-    """When kitty made the window, its `time.time_ns()` (kitty/window.py); `ls` sends it, the tree's Window type
-    leaves it out."""
-    return cast("int", cast("Mapping[str, object]", window)["created_at"])
 
 
 def window_cwd(window: Window) -> str:
@@ -641,7 +630,6 @@ class KittyInstance:
             started,
             answer["pressed"],
             tuple(answer["handled"]),
-            tuple(answer["pressed_ns"]),
             tuple(frozenset(ids) for ids in answer["windows"]),
         )
 

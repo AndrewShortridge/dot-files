@@ -14,10 +14,10 @@ the turns ends it.
 The private kitty runs with a home of its own (picker_live.private_session_home), so whether the user installed
 `kitty-which-key` never matters: its ~/.local/bin holds the user's `kitty-picker`, if installed, and the Which-key
 popup's binary only for the popup's own tests, which link this checkout's release build (run.sh builds it with
-WHICH_KEY_LIVE=1; skipped without it). Every other test runs with no binary to find, so a pause ends the chord with
-kitty's error window naming it (issue 23): a test that keeps a chord pending from one step to the next keeps each gap
-under the wait (Pause), or makes the change it needs mid-chord in the same turn (Write, Action), unless it means to
-see that error.
+WHICH_KEY_LIVE=1; skipped without it). Every other test runs with no binary to find, so the first chord still
+pending on the turn after the press, in each private kitty, ends with kitty's error window naming it: a test that
+keeps a chord pending past the press's own turn links the build, or makes the change it needs mid-chord in the
+press's turn (Write, Action), unless it means to see that error.
 """
 
 from __future__ import annotations
@@ -31,13 +31,13 @@ import sys
 import tempfile
 import time
 import unittest
-from collections.abc import Set
-from itertools import pairwise
+from collections.abc import Callable, Set
 from pathlib import Path
 from typing import ClassVar, Final, cast
 from unittest import mock
 
 from float_probe import Probe
+from kitty_float.host import FLOAT_MARK
 from kitty_float.protocol import BOX_VAR, BoxSize
 from kitty_float.spawn import INSTALL, INSTALL_DIR_IN_HOME, READY_FD
 from kitty_remote.live_testing import (
@@ -52,23 +52,24 @@ from kitty_remote.live_testing import (
     Pause,
     Step,
     Write,
-    created_at,
     foreground,
     poll,
     settled,
     shell_runs,
     shows,
+    type_text,
     wait_until,
     window_cwd,
 )
 from leader_chord.level import REPORT_VAR, VERSION
 from leader_chord.popup import BINARY as WHICH_KEY_BINARY
-from leader_chord.popup_wait import WAIT_S
 from leader_chord.trace import TRACE_LOG
-from picker_live import RUNTIME_DIR, TracedKitty, number, open_picker, trace_lines
+from picker_live import KITTEN as PICKER_KITTEN
+from picker_live import MARKER, RUNTIME_DIR, TracedKitty, number, open_picker, trace_lines
 from pickers.commands import TITLE as COMMAND_PALETTE
 from pickers.json_object import JsonObject
 from pickers.launcher import TRACE_LOG as PICKER_TRACE_LOG
+from pickers.windows import TITLE as WINDOW_PICKER
 from pickers.workspaces import TITLE as WORKSPACE_PICKER
 from text_cells import cell_width
 from which_key_live import (
@@ -76,26 +77,28 @@ from which_key_live import (
     ESCAPE,
     FOCUSED,
     FRAME_COLUMNS,
-    GAP,
     GUTTER,
     HELD,
     LARGER_FONTS,
     LEADER,
+    NEXT_TURN,
     POPUP_PART,
     POPUP_S,
     PREFIX,
     RECORDER,
     SEPARATOR,
     SMALLER_FONTS,
-    UNDER_THE_WAIT,
     WHICH_KEY_BUILD,
     LiveLeaderChordTestCase,
     PopupTestCase,
     bottom_right_box,
+    builds,
     checkout_copy,
     column_major,
     copy_conf_line,
+    counting_builds,
     directory_lookups,
+    doctor_launcher_copy,
     error_window,
     kitty_fds,
     largest_box_of,
@@ -103,8 +106,10 @@ from which_key_live import (
     reporting,
     running,
     screen_at_rest,
-    warm_the_launcher,
+    skip_unless_built,
+    warm_up_conf_line,
     window_hooks,
+    window_showing,
     with_chord_action,
     with_chord_entries,
     with_chords,
@@ -120,14 +125,12 @@ TYPO: Final = KeyPress.typing(";")
 BELOW_THE_ROOT: Final = KeyPress.typing("E")
 """shift+e, a test chord key bound only under the test prefix `u`."""
 PAST_THE_WAIT: Final = Pause(0.5)
-"""A pause after a chord's last key past the wait, ending the keys handed to kitty: the wait falls due before it ends,
-so KeysHandled.started holds what the pause started."""
+"""A pause after a chord's last key, many turns of kitty's main loop past the turn after it, ending the keys handed
+to kitty: the wait falls due before it ends, so KeysHandled.started holds what the wait's end started. A real pause,
+not NEXT_TURN (see there)."""
 
 
 class RootLeafTest(LiveLeaderChordTestCase):
-    def test_a_root_leaf_runs_against_the_focused_window_with_no_window_opened_and_no_process_started(self) -> None:
-        self.assertLeafRunsAgainstTheFocusedWindow("z", KeyPress.typing("z"))
-
     def test_keys_handed_straight_after_the_press_are_read_in_order_and_only_the_one_after_the_leaf_reaches_the_program(
         self,
     ) -> None:
@@ -193,11 +196,6 @@ class TypoTest(LiveLeaderChordTestCase):
 
 
 class NestedChordTest(LiveLeaderChordTestCase):
-    def test_ctrl_shift_space_g_o_typed_at_once_runs_g_os_action_against_the_target_window_with_no_window_opened_and_no_process_started(
-        self,
-    ) -> None:
-        self.assertLeafRunsAgainstTheFocusedWindow("g_o", KeyPress.typing("g"), KeyPress.typing("o"))
-
     def test_backspace_after_a_prefix_returns_to_the_root_where_a_root_leaf_runs_and_the_prefixs_leaves_do_not(
         self,
     ) -> None:
@@ -215,22 +213,6 @@ class NestedChordTest(LiveLeaderChordTestCase):
         self.assertEqual(self.leaves(), [("below", target), ("bar_below", target), ("slash_below", target)])
         self.assertEqual(started, frozenset())  # the root's `slash` would start nvim
         self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows)  # the root's `bar` would split
-        self.assertLogClean(self.kitty)
-
-    def test_the_mode_stays_on_kittys_stack_between_a_chords_keys_and_is_off_after_its_leaf(self) -> None:
-        target, received = self.recorder_pane()
-
-        windows = self.kitty.window_ids()
-
-        # Each stretch after a pause runs in a later turn of kitty's main loop: the mode outlives the turn of the
-        # prefix key. Each gap is under the wait, so no popup is asked for. x is a chord key, unbound below `u`: the
-        # mode takes it, so only the second x, after the leaf, reaches the program.
-        x = KeyPress.typing("x")
-        handled = self.kitty.handle_keys([HELD, FOCUSED, LEADER, PREFIX, GAP, x, GAP, BELOW_THE_ROOT, x])
-
-        self.assertEqual(self.leaves(), [("below", target)])
-        self.assertEqual(settled(received.read_bytes, QUIET_S), b"x")
-        self.assertEqual(handled.windows, (frozenset(windows),) * 5, "no window opened between the keys")
         self.assertLogClean(self.kitty)
 
 
@@ -260,6 +242,49 @@ class ChordSpecEditTest(LiveLeaderChordTestCase):
         self.assertEqual(self.leaves(), [("z", target), ("U", target), ("y", target)])
         self.assertEqual(started, frozenset(), "no process started: nothing was built or rebuilt")
         self.assertFalse((self.kitty.config_dir / "cache" / "which_key").exists(), "a trie cache was written")
+        self.assertLogClean(self.kitty)
+
+
+class WarmUpTest(LiveLeaderChordTestCase):
+    """The private kitty runs the warm-up watcher from the copy, as kitty.conf names it beside the map, and its Chord
+    spec counts the launcher's builds (counting_builds)."""
+
+    def more_conf(self) -> tuple[str, ...]:
+        return (warm_up_conf_line(self.scratch),)
+
+    def copy(self, root: Path) -> Path:
+        spec = checkout_copy(root)
+        counting_builds(spec, root / "builds.log")
+        return spec
+
+    def warmed_up(self) -> None:
+        """Once the warm-up has built the mode, on kitty's main-loop turn after its first window."""
+        self.assertTrue(
+            wait_until(lambda: self.builds() == 1), f"no warm-up build; kitty's log:\n{self.kitty.log.read_text()}"
+        )
+
+    def builds(self) -> int:
+        return builds(self.scratch / "builds.log")
+
+    def test_the_first_press_after_kitty_starts_pushes_the_mode_the_warm_up_built(self) -> None:
+        self.warmed_up()
+        (target,) = self.kitty.window_ids()
+
+        self.kitty.dispatch_keys([LEADER, KeyPress.typing("z")])
+
+        self.assertEqual(self.leaves(), [("z", target)])
+        self.assertEqual(self.builds(), 1, "the press built the mode again")
+        self.assertLogClean(self.kitty)
+
+    def test_a_chord_spec_edited_after_the_warm_up_applies_on_the_next_press(self) -> None:
+        self.warmed_up()
+        (target,) = self.kitty.window_ids()
+
+        with_chords(self.spec, {"shift+u": f"kitten {self.leaf} U"})  # a key the Chord spec's root does not use
+        self.kitty.dispatch_keys([LEADER, KeyPress.typing("U"), LEADER, KeyPress.typing("z")])
+
+        self.assertEqual(self.leaves(), [("U", target), ("z", target)])
+        self.assertEqual(self.builds(), 2, "the edit built the mode once more, at the next press")
         self.assertLogClean(self.kitty)
 
 
@@ -417,11 +442,10 @@ class KittyShortcutOnAChordKeyTest(LiveLeaderChordTestCase):
 
 
 class CommandPaletteGivesWayTest(LiveLeaderChordTestCase):
-    """The launcher's key pressed in an open Command palette: the palette closes and the chord takes its Target
-    window. Keys handed in the press's own turn of kitty's main loop land while kitty has not yet removed the palette.
-    A test that pins the palette gone after UNDER_THE_WAIT warms the launcher first (warm_the_launcher): a warm press
-    takes 0.9-1.3 ms of kitty's main thread idle and 2.7-4.5 ms under one busy loop per CPU, so the pause leaves kitty
-    more than 80 ms to remove the palette, where the launcher's first press can take all of it."""
+    """The launcher's key pressed in an open Command palette: the palette closes, handing its Target window back at
+    once, and the chord takes that window. Keys handed in the press's own turn of kitty's main loop land while kitty
+    has not yet removed the palette; a chord still pending on a later turn has the popup showing over the Target
+    window, which PickerGivesWayToThePopupTest pins with the popup's binary built."""
 
     def setUp(self) -> None:
         self.skip_without_the_pickers_binary()
@@ -433,13 +457,12 @@ class CommandPaletteGivesWayTest(LiveLeaderChordTestCase):
         with_chords(spec, {"p": f"kitten {root}/scripts/picker_kitten.py commands"})
         return spec
 
-    def palette_over_recorder(self) -> tuple[int, Path, int]:
-        """The key recorder's pane, focused, the file its received bytes go to, and the Command palette over it."""
-        target, received = self.recorder_pane()
-        return target, received, open_picker(self, self.kitty, "commands")
+    def more_conf(self) -> tuple[str, ...]:
+        # Another Picker's kitty shortcut: the checkout's Pickers' kitten, as open_picker runs it.
+        return (f"map f9 kitten {PICKER_KITTEN} windows",)
 
     def assertPaletteGone(self, palette: int, windows: set[int]) -> None:
-        self.assertTrue(wait_until(lambda: palette not in self.kitty.window_ids()), "the palette stayed open")
+        self.assertPaletteRemoved(palette)
         self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows - {palette})
 
     def test_the_launchers_key_in_the_palette_closes_it_and_a_leaf_typed_at_once_runs_against_its_target_window(
@@ -458,21 +481,6 @@ class CommandPaletteGivesWayTest(LiveLeaderChordTestCase):
         self.assertEqual(settled(received.read_bytes, QUIET_S), b"x", "the chord left a mode on kitty's stack")
         self.assertLogClean(self.kitty)
 
-    def test_the_chord_stays_pending_once_kitty_removed_the_palette(self) -> None:
-        warm_the_launcher(self.kitty)
-        target, received, palette = self.palette_over_recorder()
-        windows = self.kitty.window_ids()
-
-        handled = self.kitty.handle_keys(
-            [HELD, FOCUSED, LEADER, UNDER_THE_WAIT, KeyPress.typing("z"), KeyPress.typing("x")]
-        )
-
-        self.assertNotIn(palette, handled.windows[1], "kitty had not removed the palette before z")
-        self.assertEqual(self.leaves(), [("z", target)])
-        self.assertEqual(settled(received.read_bytes, QUIET_S), b"x")
-        self.assertPaletteGone(palette, windows)
-        self.assertLogClean(self.kitty)
-
     def test_the_palettes_chord_typed_at_once_only_closes_the_palette(self) -> None:
         _, _, palette = self.palette_over_recorder()
         windows = self.kitty.window_ids()
@@ -483,21 +491,53 @@ class CommandPaletteGivesWayTest(LiveLeaderChordTestCase):
         self.assertPaletteGone(palette, windows)
         self.assertLogClean(self.kitty)
 
-    def test_the_palettes_chord_typed_once_kitty_removed_the_palette_opens_nothing(self) -> None:
-        warm_the_launcher(self.kitty)
-        _, received, palette = self.palette_over_recorder()
+    def assertKeysTypedAfterTheChordEndsReachTheTargetWindow(self, ending: KeyPress) -> int:
+        """The Leader key pressed in the palette over the key recorder, then `ending`, which ends the chord in that
+        turn, then a key in that turn and one on the next, both before kitty removed the palette: both reach the
+        recorder's program (issue 34 of the which-key-rust PRD lost them to the dying palette). The recorder's pane,
+        the Target window."""
+        target, received, palette = self.palette_over_recorder()
         windows = self.kitty.window_ids()
 
-        handled = self.kitty.handle_keys([HELD, FOCUSED, LEADER, UNDER_THE_WAIT, KeyPress.typing("p")])
+        self.assertKeysTypedInItsTurnAndTheNextReach([LEADER, ending], palette, received)
 
-        self.assertNotIn(palette, handled.windows[1], "kitty had not removed the palette before p")
-        self.assertEqual(handled.started, frozenset(), "a second palette started its process")
-        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows - {palette})
-        self.assertEqual(
-            settled(received.read_bytes, QUIET_S), b"", "p reached the program underneath: the chord had already ended"
-        )
+        self.assertPaletteGone(palette, windows)
+        self.assertLogClean(self.kitty)
+        return target
+
+    def test_keys_typed_in_a_leafs_turn_and_the_next_after_a_chord_pressed_in_the_palette_reach_the_target_window(
+        self,
+    ) -> None:
+        target = self.assertKeysTypedAfterTheChordEndsReachTheTargetWindow(KeyPress.typing("z"))
+
+        self.assertEqual(self.leaves(), [("z", target)])
+
+    def test_keys_typed_in_escs_turn_and_the_next_after_a_chord_pressed_in_the_palette_reach_the_target_window(
+        self,
+    ) -> None:
+        _ = self.assertKeysTypedAfterTheChordEndsReachTheTargetWindow(ESCAPE)
+
+        self.assertEqual(self.leaves(), [])
+
+    def test_another_pickers_shortcut_typed_at_once_opens_it_over_the_target_window_in_its_keys_call(self) -> None:
+        """Another Picker's kitty shortcut typed right after the Leader key pressed in the palette, before kitty removed
+        the palette: the chord ends and that Picker opens over the Target window in the shortcut's own call, since the
+        press handed the Target window back."""
+        target, received, palette = self.palette_over_recorder()
+        windows = self.kitty.window_ids()
+
+        handled = self.kitty.handle_keys([LEADER, F9])
+
+        self.assertIn(palette, handled.windows[1], "kitty removed the palette before the shortcut")
+        self.assertEqual(len(handled.started), 1, "the Window picker did not start in the shortcut's call")
+        picker = window_showing(self, self.kitty, windows, WINDOW_PICKER)
+        _ = self.assertFloatsOver(picker, target, "the Picker")
+        self.assertPaletteGone(palette, windows | {picker})
+        self.assertEqual(self.kitty.active_window(), picker)
+        self.kitty.press("escape", picker)
+        self.assertTrue(wait_until(lambda: picker not in self.kitty.window_ids()), "the Window picker stayed open")
         self.kitty.dispatch_keys([KeyPress.typing("x")])
-        self.assertEqual(settled(received.read_bytes, QUIET_S), b"x", "the leaf left a mode on kitty's stack")
+        self.assertEqual(settled(received.read_bytes, QUIET_S), b"x", "the chord left a mode on kitty's stack")
         self.assertLogClean(self.kitty)
 
 
@@ -516,8 +556,10 @@ def every_ending(target: int, other: int) -> tuple[tuple[list[KeyPress | FocusCh
 
 
 class FocusLossTest(LiveLeaderChordTestCase):
-    """The Target window losing focus or closing ends the chord at once: a chord key `z` handed in the same turn as
-    the focus change reaches the newly focused program, where a cancel waiting for a later turn would run its leaf."""
+    """The Target window losing focus ends the chord at once: a chord key `z` handed in the same turn as the focus
+    change reaches the newly focused program, where a cancel waiting for a later turn would run its leaf. The Target
+    window closing is pinned with the popup's binary built (PopupFocusLossTest): the popup opens before kitty removes
+    it."""
 
     def test_a_click_on_another_pane_ends_the_chord_at_once_and_the_next_key_reaches_that_pane(self) -> None:
         _, recorder, received = self.target_beside_recorder()
@@ -567,21 +609,6 @@ class FocusLossTest(LiveLeaderChordTestCase):
         self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows)
         self.assertEqual((self.leaves(), window_hooks(self.kitty, target)), ([], before))
         self.assertLogClean(self.kitty)
-
-    def test_the_target_window_closing_ends_the_chord_with_nothing_in_kittys_error_window(self) -> None:
-        target, recorder, received = self.target_beside_recorder()
-
-        # Held: no other app taking focus ends the chord, only the close can. kitty removes a window it marked for
-        # close on a later turn of its main loop, and the first press of a private kitty builds the mode, taking up
-        # to most of the wait: z goes in once kitty has removed the Target window, not after a pause. A chord left
-        # pending by the removal takes z (its leaf finds the Target window gone and runs nothing), or, should the wait
-        # fall due first, ends in kitty's error window: either fails below.
-        self.kitty.dispatch_keys([HELD, FOCUSED, LEADER, Action("close_window", target)])
-        self.assertTrue(wait_until(lambda: target not in self.kitty.window_ids()), "kitty never removed the window")
-        self.kitty.dispatch_keys([KeyPress.typing("z")])
-
-        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), {recorder}, "an error window opened")
-        self.assertEndedAndKeyReached(received, {recorder})
 
     def test_after_many_chords_ending_every_way_the_target_window_carries_nothing_left_over(self) -> None:
         target, recorder, _ = self.target_beside_recorder()
@@ -732,13 +759,72 @@ class TracedChordTestCase(LiveLeaderChordTestCase):
         names the binary's path and the install command and shows no traceback prompt, with no `kitty-which-key` left
         and no other window opened; its id and what it shows."""
         error, text = error_window(self.kitty, windows, POPUP_S)
-        binary = self.home / INSTALL_DIR_IN_HOME / WHICH_KEY_BINARY.name
-        for named in (*says, str(binary), INSTALL):  # compared with no whitespace: a long line wraps in the window
+        # Compared with no whitespace: a long line wraps in the window.
+        for named in (*says, str(self.popup_binary_in_home), INSTALL):
             self.assertIn("".join(named.split()), "".join(text.split()), text)
         self.assertNotIn("traceback", text)
         self.assertTrue(wait_until(lambda: running(WHICH_KEY_BUILD) == [], POPUP_S), "kitty-which-key still runs")
         self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows | {error}, "a window beside the error's")
         return error, text
+
+    @property
+    def popup_binary_in_home(self) -> Path:
+        """Where the private kitty looks for the Which-key popup's binary."""
+        return self.home / INSTALL_DIR_IN_HOME / WHICH_KEY_BINARY.name
+
+    def assertFirstErrorEndsTheChord(self, first_error: Callable[..., tuple[int, str]]) -> None:
+        """`first_error` (the class's error_window_at_the_waits_end), the chord pending at the root on the turn after
+        the press, shows the popup's failure: the chord ends, failed, with no hook left on the Target window; once its
+        error window closed, `x` (a root chord key, close_tab) reaches the Target window's program, so no mode is left
+        on kitty's stack; nothing ran and the log is clean."""
+        target, received = self.recorder_pane()
+        hooks = window_hooks(self.kitty, target)
+
+        error, _ = first_error(HELD, FOCUSED, LEADER)
+
+        self.assertEqual(window_hooks(self.kitty, target), hooks, "a hook left on the Target window")
+        self.assertEqual([line["end"] for line in self.trace(1)], ["failed"])
+        self.close_error_window(error)
+        self.kitty.dispatch_keys([KeyPress.typing("x")])
+        self.assertEqual(settled(received.read_bytes, QUIET_S), b"x")
+        self.assertEqual(self.leaves(), [])
+        self.assertLogClean(self.kitty)
+
+    def assertChordTypedInThePresssOwnTurnRuns(self) -> None:
+        """A chord whose keys all come in the press's own turn runs its leaf against the Target window, with no
+        process started and no window opened, though the popup could not open: the trace ends ran, the log clean."""
+        target, _ = self.recorder_pane()
+        windows = self.kitty.window_ids()
+
+        handled = self.kitty.handle_keys([FOCUSED, LEADER, KeyPress.typing("z"), PAST_THE_WAIT])
+
+        self.assertEqual(self.leaves(), [("z", target)])
+        self.assertEqual(handled.started, frozenset())
+        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows)
+        self.assertEqual([line["end"] for line in self.trace(1)], ["ran"])
+        self.assertLogClean(self.kitty)
+
+    def assertLaterPendingChordsRunWithNothingOpened(self, first_error: Callable[..., tuple[int, str]]) -> None:
+        """After `first_error` (the class's error_window_at_the_waits_end), pending at the root on the turn after the
+        press, showed the popup's failure and its error window closed: a chord still pending past the wait's end at
+        the root, then one still pending past it below the test prefix `u`, each starts no process and opens no
+        window, and stays pending, its leaf, typed on a later turn, running against the Target window; the trace ends
+        failed, ran, ran, with the log clean."""
+        target, _ = self.recorder_pane()
+        error, _ = first_error(HELD, FOCUSED, LEADER)
+        self.close_error_window(error)
+
+        for presses, leaf in (((LEADER,), KeyPress.typing("z")), ((LEADER, PREFIX), BELOW_THE_ROOT)):
+            windows = self.kitty.window_ids()
+
+            handled = self.kitty.handle_keys([HELD, FOCUSED, *presses, PAST_THE_WAIT])
+
+            self.assertEqual(handled.started, frozenset(), "a process started")
+            self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows, "a window opened")
+            self.assertEqual(self.kitty.dispatch_keys([FOCUSED, leaf]), frozenset(), "the leaf started a process")
+        self.assertEqual(self.leaves(), [("z", target), ("below", target)])
+        self.assertEqual([line["end"] for line in self.trace(3)], ["failed", "ran", "ran"])
+        self.assertLogClean(self.kitty)
 
 
 CHORD_LINE: Final = ("start_ns", "press", "keys", "end_us", "end")
@@ -756,7 +842,9 @@ class ChordTraceTest(TracedChordTestCase):
 
         (line,) = self.trace(1)
         self.assertEqual(self.leaves(), [("below", target)])
-        self.assertEqual(tuple(line), CHORD_LINE, "typed without a pause: the line it wrote before the popup's trace")
+        self.assertEqual(
+            tuple(line), CHORD_LINE, "typed in the press's own turn: the line it wrote before the popup's trace"
+        )
         self.assertEqual((line["press"], line["end"]), (True, "ran"))
         keys = heard(line)
         self.assertEqual([key["key"] for key in keys], ["u", "shift+e"])
@@ -804,7 +892,7 @@ class PopupTraceTest(TracedChordTestCase):
 
     which_key = WHICH_KEY_BUILD
 
-    def test_a_chord_that_pauses_writes_one_line_with_the_waits_end_the_binarys_start_and_first_frame_in_order(
+    def test_a_chord_whose_popup_shows_writes_one_line_with_the_waits_end_the_binarys_start_and_first_frame_in_order(
         self,
     ) -> None:
         (target,) = self.kitty.window_ids()
@@ -832,7 +920,6 @@ class PopupTraceTest(TracedChordTestCase):
             for name in ("wait_ended_us", "asked_us", "started_us", "ready_us", "first_frame_us")
         )
         ended = start + number(line, "end_us") * 1_000
-        self.assertGreaterEqual(wait_ended - start, WAIT_S * 1e9, "the wait ended before WAIT_S passed")
         self.assertLess(start, wait_ended, line)
         self.assertLessEqual(wait_ended, asked, line)
         # Strict: kitty starts the binary only after the launcher asked for its overlay (a spawn and exec take well
@@ -870,7 +957,7 @@ SCREEN_READS: Final = 5
 
 
 class PopupTest(PopupTestCase):
-    def test_a_pause_after_the_press_shows_the_root_level_framed_at_the_bottom_right_of_the_tab_area(self) -> None:
+    def test_the_popup_shows_the_root_level_framed_at_the_bottom_right_of_the_tab_area(self) -> None:
         first, second = self.two_panes()
         self.kitty.settle()
         second_size = self.kitty.size(second)
@@ -916,11 +1003,54 @@ class PopupTest(PopupTestCase):
         self.assertEqual(self.kitty.window_ids(), {target})
         self.assertLogClean(self.kitty)
 
-    def test_a_root_leaf_typed_before_the_wait_ends_starts_no_process_and_opens_no_window(self) -> None:
-        # Settles the windows for QUIET_S, well past the 100 ms wait: a wait left running would open the popup.
+    def test_a_root_leaf_typed_in_the_presss_own_turn_runs_opens_no_window_and_starts_no_process(self) -> None:
+        # The windows settle for QUIET_S, many turns after the press: a wait the leaf left running would open the popup.
         self.assertLeafRunsAgainstTheFocusedWindow("z", KeyPress.typing("z"))
 
         self.assertEqual(running(WHICH_KEY_BUILD), [])
+
+    def test_a_prefix_chord_typed_in_the_presss_own_turn_runs_opens_no_window_and_starts_no_process(self) -> None:
+        # g starts the wait again in the press's own turn and o, in that turn too, ends the chord, cancelling it.
+        self.assertLeafRunsAgainstTheFocusedWindow("g_o", KeyPress.typing("g"), KeyPress.typing("o"))
+
+        self.assertEqual(running(WHICH_KEY_BUILD), [])
+
+    def test_a_prefix_typed_in_the_presss_own_turn_shows_that_prefixs_level_on_the_next_turn(self) -> None:
+        windows = self.kitty.window_ids()
+
+        # u starts the wait again in the press's own turn, so the popup opens on the turn after, at u's level.
+        popup = self.open_prefix_popup()
+
+        self.assertTrue(shows(self.kitty, popup, "slash below"), "the rows are the prefix's level")
+        window = self.kitty.window(popup)
+        assert window is not None
+        # Once shown, a key the chord stays pending on neither hides the popup nor starts a second one.
+        self.kitty.dispatch_keys([BACKSPACE])
+        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows | {popup})
+        self.assertEqual(running(WHICH_KEY_BUILD), [window["pid"]])
+        self.close(popup)
+        self.assertLogClean(self.kitty)
+
+    def test_the_mode_stays_on_kittys_stack_between_a_chords_keys_on_later_turns_and_is_off_after_its_leaf(
+        self,
+    ) -> None:
+        target, received = self.recorder_pane()
+        windows = self.kitty.window_ids()
+        popup = self.open_popup()
+
+        # Each call below runs in a later turn of kitty's main loop: the mode outlives the press's turn and the
+        # prefix's. x is a chord key, unbound below `u`: the mode takes it, so only the second x, after the leaf,
+        # reaches the program.
+        x = KeyPress.typing("x")
+        _ = self.redrawn(popup, "╭─ which-key u ", PREFIX)
+        self.kitty.dispatch_keys([x])
+        self.kitty.dispatch_keys([BELOW_THE_ROOT, x])
+
+        self.assertEqual(self.leaves(), [("below", target)])
+        self.assertEqual(settled(received.read_bytes, QUIET_S), b"x")
+        self.assertPopupGone(popup)
+        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows)
+        self.assertLogClean(self.kitty)
 
 
 class PopupDirectoryTest(PopupTestCase):
@@ -963,7 +1093,7 @@ class PopupDirectoryTest(PopupTestCase):
         with contextlib.suppress(OSError):  # no reader left
             os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
 
-    def test_a_pause_shows_the_popup_with_no_proc_scan_for_a_directory(self) -> None:
+    def test_the_popup_opens_with_no_proc_scan_for_a_directory(self) -> None:
         (target,) = self.kitty.window_ids()
         # The Target window kitty's lookup costs most for: it reports a directory and runs a program.
         command = f"{reporting(Path('/tmp'))}; sleep 1000"
@@ -977,7 +1107,7 @@ class PopupDirectoryTest(PopupTestCase):
         self.assertEqual(for_the_popup, 0)
         self.assertLogClean(self.kitty)
 
-    def test_over_a_kitten_ssh_pane_a_pause_shows_the_popup_and_a_leaf_runs(self) -> None:
+    def test_over_a_kitten_ssh_pane_the_popup_opens_and_a_leaf_runs(self) -> None:
         (target,) = self.kitty.window_ids()
         self.faked_kitten_ssh(target)
         windows = self.kitty.window_ids()
@@ -1066,7 +1196,7 @@ class TypoBellTest(PopupTestCase):
             with self.subTest(typo=press.text):
                 self.assertRingsOnceWithThePopupAsItWas(press, popup, received)
 
-        self.kitty.dispatch_keys([KeyPress.typing("z")])  # runs once kitty has removed the popup's overlay
+        self.kitty.dispatch_keys([KeyPress.typing("z")])  # runs at once, the Target window handed back
         self.assertPopupGone(popup)
         self.assertTrue(wait_until(lambda: self.leaves() == [("z", target)]), self.leaves())
         self.assertEqual(settled(received.read_bytes, QUIET_S), b"")
@@ -1105,59 +1235,6 @@ class UntracedTest(LiveLeaderChordTestCase):
 
         self.assertEqual(len(self.leaves()), 1)
         self.assertEqual(list((self.kitty.config_dir / RUNTIME_DIR).iterdir()), [])
-
-
-LATE_S: Final = 0.5
-"""How much later than WAIT_S after its last key the popup's window may be made: kitty's timer and the popup's open
-(about 21.5 ms, issue 12) under the load of other private kitties on the same machine. Generous on purpose: the
-fixture tests (test_popup_wait) carry the exact rule, this the live order of the wait and the keys."""
-
-
-class RestartedWaitTest(LiveLeaderChordTestCase):
-    """The Which-key popup's wait starting again on each key the chord stays pending on, its binary this checkout's
-    release build. The keys come from kitty's timer with pauses between them (Pause), so kitty's main loop, the
-    wait's timer included, runs between them."""
-
-    which_key = WHICH_KEY_BUILD
-
-    def setUp(self) -> None:
-        super().setUp()
-        # The first press builds the mode, some 60 ms of kitty's main thread, and arms the wait only after: a press
-        # that slow would leave a wait the keys never restarted still falling due after the next key's. A chord
-        # ended at once builds the mode; the tests' presses then take a few ms.
-        self.kitty.dispatch_keys([FOCUSED, LEADER, ESCAPE])
-
-    def test_a_prefix_then_a_pause_shows_that_prefixs_level_100_ms_after_the_prefix_key(self) -> None:
-        windows = self.kitty.window_ids()
-        popup, handled = self.popup_after([HELD, FOCUSED, LEADER, GAP, PREFIX], "╭─ which-key u ")
-        self.assertTrue(shows(self.kitty, popup, "slash below"), "the rows are the prefix's level")
-        window = self.kitty.window(popup)
-        assert window is not None
-        after_prefix_s = (created_at(window) - handled.pressed_ns[1]) / 1e9
-        self.assertGreaterEqual(after_prefix_s, WAIT_S, "the popup never shows before the wait after the prefix key")
-        self.assertLess(after_prefix_s, WAIT_S + LATE_S)
-        # Once shown, a key the chord stays pending on neither hides the popup nor starts a second one.
-        self.kitty.dispatch_keys([BACKSPACE])
-        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows | {popup})
-        self.assertEqual(running(WHICH_KEY_BUILD), [window["pid"]])
-        self.assertLogClean(self.kitty)
-
-    def test_a_two_key_chord_with_every_gap_under_100_ms_but_longer_in_all_starts_no_process_and_opens_no_window(
-        self,
-    ) -> None:
-        (target,) = windows = self.kitty.window_ids()
-
-        handled = self.kitty.handle_keys([HELD, FOCUSED, LEADER, GAP, PREFIX, GAP, BELOW_THE_ROOT])
-
-        gaps_s = [(later - earlier) / 1e9 for earlier, later in pairwise(handled.pressed_ns)]
-        self.assertTrue(all(gap_s < WAIT_S for gap_s in gaps_s), f"every gap under the wait: {gaps_s}")
-        self.assertGreater((handled.pressed_ns[-1] - handled.pressed_ns[0]) / 1e9, WAIT_S, "longer in all")
-        self.assertEqual(self.leaves(), [("below", target)])
-        self.assertEqual(handled.started, frozenset())
-        self.assertEqual(handled.windows, (frozenset(windows),) * 3, "no window opened between the keys")
-        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows)
-        self.assertEqual(running(WHICH_KEY_BUILD), [])
-        self.assertLogClean(self.kitty)
 
 
 class PopupFitTest(PopupTestCase):
@@ -1274,7 +1351,7 @@ class NumberedRowsTest(LiveLeaderChordTestCase):
     """The popup's numbered rows following the private kitty's tabs and Workspaces under the user's `tab_bar_filter`.
 
     Each test cuts its Chord spec copy down to the numbered rows it looks at, so the popup's box shows them all; the
-    Workspace rows stay under the real `g` prefix, whose level a pause after `g` shows.
+    Workspace rows stay under the real `g` prefix, whose level shows on the turn after `g`.
     """
 
     which_key = WHICH_KEY_BUILD
@@ -1323,7 +1400,7 @@ class NumberedRowsTest(LiveLeaderChordTestCase):
         self.assertNotIn("workspace 3", screen)
         self.assertLogClean(self.kitty)
 
-    def test_a_tab_opened_just_before_the_pause_is_listed(self) -> None:
+    def test_a_tab_opened_just_before_the_press_is_listed(self) -> None:
         self.keep_only(GO_TO_TAB_ROWS)
         _ = self.tab()
         popup, _ = self.popup_after([HELD, FOCUSED, LEADER], "last tab")
@@ -1351,47 +1428,86 @@ class NumberedRowsTest(LiveLeaderChordTestCase):
 PROBE_KITTEN: Final = """\
 import json
 
+from kitty.fast_data_types import GLFW_PRESS, GLFW_RELEASE, add_timer, inject_key
+
 
 def main(args):
     pass
 
 
-def handle_result(args, answer, target_window_id, boss):
+def write(ran):
+    with open({log!r} + ".new", "w") as log:
+        json.dump(ran, log)
+    __import__("os").replace({log!r} + ".new", {log!r})
+
+
+def press(character, os_window_id):
+    inject_key(ord(character), 0, 0, 0, GLFW_PRESS, character, os_window_id)
+    inject_key(ord(character), 0, 0, 0, GLFW_RELEASE, None, os_window_id)
+
+
+def now(boss, target_window_id):
     target = boss.window_id_map.get(target_window_id)
     tab = None if target is None else target.tabref()
     active = boss.active_window
-    with open({log!r}, "w") as log:
-        json.dump(
-            {{
-                "target": target_window_id,
-                "active": None if active is None else active.id,
-                "windows": sorted(boss.window_id_map),
-                "floating": None if tab is None else "kitty_float" in vars(tab),
-                "stack": len(boss.mappings.keyboard_mode_stack),
-            }},
-            log,
-        )
+    return {{
+        "target": target_window_id,
+        "active": None if active is None else active.id,
+        "windows": sorted(boss.window_id_map),
+        "floating": None if tab is None else {float_mark!r} in vars(tab),
+        "stack": len(boss.mappings.keyboard_mode_stack),
+        "typed": [],
+    }}
+
+
+def handle_result(args, answer, target_window_id, boss):
+    if args[1:] == ["next_turn"]:
+        add_timer(lambda _timer_id: write(now(boss, target_window_id)), 0, False)
+        return
+    ran = now(boss, target_window_id)
+    if args[1:] != ["type"]:
+        write(ran)
+        return
+    target = boss.window_id_map.get(target_window_id)
+    ran["typed"].append(sorted(boss.window_id_map))
+    press("a", target.os_window_id)
+
+    def next_turn(_timer_id):
+        ran["typed"].append(sorted(boss.window_id_map))
+        press("b", target.os_window_id)
+        write(ran)
+
+    add_timer(next_turn, 0, False)
 
 
 handle_result.no_ui = True
 """
-"""A kitten, run as a leaf or a kitty shortcut, that logs as it runs: the window kitty ran it against, kitty's active
-window, every window, whether the Target window's tab floats an overlay (the float host's mark) and how many modes
-are on kitty's stack."""
+"""A kitten, run as a leaf, a kitty shortcut or a Picker's row, that logs as it runs: the window kitty ran it
+against, kitty's active window, every window, whether the Target window's tab floats an overlay (the float host's
+mark) and how many modes are on kitty's stack. Given `type`, it then types `a` through kitty's key dispatch in its own
+call and `b` on the next turn of kitty's main loop (NEXT_TURN), logging every window as each is typed (`typed`).
+Given `next_turn`, it logs on the next turn of kitty's main loop instead, from a 0 s timer of kitty's armed as it
+runs: run in the press's own turn, after the wait's timer the press armed, so just after the wait's end opened the
+popup in the same pass over kitty's due timers (glfw/backend_utils.c dispatchTimers, kitty 0.51.1)."""
+PROBE_TYPING: Final = "type"
+"""The probe kitten's argument that has it type `a`, then `b` on the next turn."""
+PROBE_NEXT_TURN: Final = "next_turn"
+"""The probe kitten's argument that has it log on the next turn of kitty's main loop."""
 
 
 class AfterCloseTestCase(LiveLeaderChordTestCase):
     """A leaf or a kitty shortcut pressed with the Which-key popup showing, the popup's binary this checkout's release
-    build: the chord ends, kitty removes the popup, then the action runs against the Target window. The private kitty
-    has the live config's layouts, so a second pane opens on the right, and the probe kitten (PROBE_KITTEN) in its
-    scratch directory."""
+    build: the chord ends, the popup hands the Target window back, and the action runs against it in the key's own
+    call; kitty removes the popup later. The private kitty has the live config's layouts, so a second pane opens on
+    the right, and the probe kitten (PROBE_KITTEN) in its scratch directory, which also reads kitty on the turn after
+    the press (PopupOnTheTurnAfterThePressTest)."""
 
     which_key = WHICH_KEY_BUILD
 
     def setUp(self) -> None:
         super().setUp()
         self.probe_log = self.scratch / "probe.json"
-        self.probe().write_text(PROBE_KITTEN.format(log=str(self.probe_log)))
+        self.probe().write_text(PROBE_KITTEN.format(log=str(self.probe_log), float_mark=FLOAT_MARK))
 
     def probe(self) -> Path:
         """The probe kitten (PROBE_KITTEN), written once kitty has started: kitty reads a kitten as it runs it."""
@@ -1400,11 +1516,16 @@ class AfterCloseTestCase(LiveLeaderChordTestCase):
     def more_conf(self) -> tuple[str, ...]:
         return (copy_conf_line("enabled_layouts", self.scratch),)
 
-    def assertRunsOnceThePopupIsGone(self, key: KeyPress) -> None:
-        """`key`, typed with the popup showing over the left of two panes, runs the probe kitten once the popup is
-        gone: against the Target window, kitty's active window, with the popup's window closed, the tab floating
-        nothing and no mode on kitty's stack; nothing started, the Target window's screen and hooks as before the
-        popup, kitty's log clean. The binary asks the float host for nothing but its box."""
+    def ran(self) -> dict[str, object]:
+        """What the probe kitten logged as it ran, once it has."""
+        self.assertTrue(wait_until(self.probe_log.exists), "the probe never ran")
+        return cast("dict[str, object]", json.loads(self.probe_log.read_text()))
+
+    def assertRunsAtOnce(self, key: KeyPress) -> None:
+        """`key`, typed with the popup showing over the left of two panes, runs the probe kitten in its own call,
+        before kitty removed the popup's overlay: against the Target window, kitty's active window, the tab floating
+        nothing and no mode on kitty's stack; nothing started, the popup gone afterwards, the Target window's screen
+        and hooks as before the popup, kitty's log clean. The binary asks the float host for nothing but its box."""
         left, _right = self.two_panes()
         screen = screen_at_rest(self.kitty, left)
         hooks = window_hooks(self.kitty, left)
@@ -1415,11 +1536,10 @@ class AfterCloseTestCase(LiveLeaderChordTestCase):
 
         started = self.kitty.dispatch_keys([key])
 
-        self.assertTrue(wait_until(self.probe_log.exists), "the probe never ran")
-        ran = cast("dict[str, object]", json.loads(self.probe_log.read_text()))
+        ran = self.ran()
         self.assertEqual(ran["target"], left)
         self.assertEqual(ran["active"], left, "the popup's overlay was kitty's active window as it ran")
-        self.assertNotIn(popup, cast("list[int]", ran["windows"]), "the popup was still open as it ran")
+        self.assertIn(popup, cast("list[int]", ran["windows"]), "it ran only once kitty had removed the popup")
         self.assertIs(ran["floating"], False, "the tab still floated the popup as it ran")
         self.assertEqual(ran["stack"], 0)
         self.assertEqual(started, frozenset())
@@ -1429,40 +1549,93 @@ class AfterCloseTestCase(LiveLeaderChordTestCase):
         self.assertLogClean(self.kitty)
 
     def assertMovesToThePaneOnTheRight(self, key: KeyPress) -> None:
-        """`key`, typed with the popup showing over the left of two panes, moves focus to the right pane once the
-        popup is gone."""
-        _left, right = self.two_panes()
+        """`key`, typed with the popup showing over the left of two panes, the Target window, moves focus to the pane
+        on its right, the key recorder, in its own call: a key typed in that turn and one on the next turn, both
+        before kitty removed the popup, reach the recorder's program."""
+        target, recorder, received = self.target_beside_recorder()
         popup = self.open_popup()
 
-        self.kitty.dispatch_keys([key])
+        self.assertKeysTypedInItsTurnAndTheNextReach([key], popup, received)
 
-        self.assertTrue(wait_until(lambda: self.kitty.active_window() == right), self.kitty.ls())
+        self.assertEqual(self.kitty.active_window(), recorder)
+        self.assertNotEqual(recorder, target)
+        self.assertPopupGone(popup)
+        self.assertLogClean(self.kitty)
+
+    def assertKeysReachTheTargetWindow(self, key: KeyPress) -> None:
+        """`key`, typed with the popup showing over the key recorder, the Target window: a key typed in that turn and
+        one on the next turn, both before kitty removed the popup, reach the recorder's program; none is lost to the
+        dying popup."""
+        _target, received = self.recorder_pane()
+        popup = self.open_popup()
+
+        self.assertKeysTypedInItsTurnAndTheNextReach([key], popup, received)
+
         self.assertPopupGone(popup)
         self.assertLogClean(self.kitty)
 
 
+class PopupOnTheTurnAfterThePressTest(AfterCloseTestCase):
+    """The Which-key popup opening on kitty's main-loop turn after the press, as kitty sees it in that turn."""
+
+    def test_the_popup_shows_on_the_turn_after_the_press_at_the_root_level_over_the_target_window(self) -> None:
+        left, _right = self.two_panes()
+        windows = self.kitty.window_ids()
+
+        handled = self.kitty.handle_keys([HELD, FOCUSED, LEADER, Action(f"kitten {self.probe()} {PROBE_NEXT_TURN}")])
+
+        self.assertEqual(handled.started, frozenset(), "a process started in the press's own turn")
+        ran = self.ran()
+        (popup,) = set(cast("list[int]", ran["windows"])) - windows
+        self.assertEqual(ran["target"], left, "the Target window")
+        self.assertEqual(ran["active"], popup, "the popup's overlay is kitty's active window")
+        self.assertIs(ran["floating"], True, "the Target window's tab floats the popup")
+        self.assertEqual(ran["stack"], 1, "the chord's mode")
+        self.assertTrue(poll(lambda: shows(self.kitty, popup, "╭─ which-key ─"), POPUP_S), "not the root level")
+        _ = self.assertFloatsOver(popup, left, "the popup")
+        self.close(popup)
+        self.assertLogClean(self.kitty)
+
+
 class LeafAfterCloseTest(AfterCloseTestCase):
-    """A leaf pressed with the Which-key popup showing: the chord ends, kitty removes the popup, then the leaf runs
-    against the Target window."""
+    """A leaf pressed with the Which-key popup showing: the chord ends, the popup hands the Target window back, and the
+    leaf runs against it in the key's own call. Esc hands it back the same way, with nothing run."""
 
     def setUp(self) -> None:
         super().setUp()
-        chords = {
-            "n": "neighboring_window right",
-            "w": f"kitten {self.probe()}",
-            "p": f"kitten {self.scratch}/scripts/picker_kitten.py commands",
-        }
+        chords = {"n": "neighboring_window right", "w": f"kitten {self.probe()}"}
         with_chords(self.spec, chords)  # read on the next press, as any Chord spec edit is
 
-    def test_a_leaf_runs_once_the_popup_is_gone_with_the_target_window_kittys_active_window_and_its_screen_clean(
+    def test_a_leaf_runs_in_its_keys_call_against_the_target_window_kittys_active_window_the_tab_floating_nothing(
         self,
     ) -> None:
-        self.assertRunsOnceThePopupIsGone(KeyPress.typing("w"))
+        self.assertRunsAtOnce(KeyPress.typing("w"))
 
     def test_neighboring_window_with_the_popup_showing_moves_from_the_target_window_to_the_pane_on_its_right(
         self,
     ) -> None:
         self.assertMovesToThePaneOnTheRight(KeyPress.typing("n"))
+
+    def test_a_key_typed_in_the_leafs_own_turn_and_one_on_the_next_turn_reach_the_target_windows_program(
+        self,
+    ) -> None:
+        self.assertKeysReachTheTargetWindow(KeyPress.typing("w"))
+
+    def test_keys_typed_after_esc_reach_the_target_windows_program(self) -> None:
+        self.assertKeysReachTheTargetWindow(ESCAPE)
+
+    def test_a_leader_key_typed_in_the_leafs_own_turn_starts_a_chord_over_the_target_window(self) -> None:
+        (target,) = self.kitty.window_ids()
+        popup = self.open_popup()
+
+        # From a 0 s timer of kitty's, as a keyboard key: a key the key kitten hands on from its own call carries the
+        # window active as it started (Boss.combine falls back to window_for_dispatch, boss.py:2173), here the popup's.
+        handled = self.kitty.handle_keys([NEXT_TURN, KeyPress.typing("z"), LEADER, KeyPress.typing("y")])
+
+        self.assertIn(popup, handled.windows[1], "kitty removed the popup before the Leader key in the leaf's own turn")
+        self.assertEqual(settled(self.leaves, QUIET_S), [("z", target), ("y", target)])
+        self.assertPopupGone(popup)
+        self.assertLogClean(self.kitty)
 
     def test_an_alias_with_the_popup_showing_runs_expanded_against_the_target_window(self) -> None:
         (target,) = self.kitty.window_ids()
@@ -1488,20 +1661,32 @@ class LeafAfterCloseTest(AfterCloseTestCase):
 
         self.assertIn(BROKEN_ERROR, shown)
 
-    def test_a_target_window_closed_before_the_leaf_ran_is_named_in_kittys_error_window(self) -> None:
+    def test_a_leaf_runs_before_a_close_of_the_target_window_in_its_own_turn(self) -> None:
         left, right = self.two_panes()
-        _ = self.open_popup()
-        before = self.kitty.window_ids()
+        popup = self.open_popup()
 
-        # The Target window closes in the leaf's own turn of kitty's main loop: kitty removes it with the popup.
         self.kitty.dispatch_keys([KeyPress.typing("z"), Action("close_window", left)])
 
-        _, shown = error_window(self.kitty, before)
-        self.assertIn(f"The Target window (id {left}) closed before", shown)
-        self.assertIn("could run.", shown)
+        self.assertTrue(wait_until(lambda: self.kitty.window_ids() == {right}), self.kitty.window_ids())
+        self.assertEqual(self.leaves(), [("z", left)])
+        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), {right}, "kitty's error window opened")
+        self.assertPopupGone(popup)
+        self.assertLogClean(self.kitty)
+
+    def test_once_kitty_removed_the_target_window_no_leaf_comes_its_close_ended_the_chord(self) -> None:
+        # The launcher never finds the Target window gone: kitty takes it out of its window map and calls its close
+        # watchers, the chord's hook among them, in one call (Boss.on_child_death).
+        left, right = self.two_panes()
+        popup = self.open_popup()
+
+        self.kitty.dispatch_keys([Action("close_window", left)])
+        self.assertTrue(wait_until(lambda: left not in self.kitty.window_ids()), self.kitty.window_ids())
+        self.kitty.dispatch_keys([FocusChange("pane", right), KeyPress.typing("z")])
+
+        self.assertPopupGone(popup)
+        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), {right}, "kitty's error window opened")
         self.assertEqual(self.leaves(), [])
-        self.assertNotIn(left, self.kitty.window_ids())
-        self.assertIn(right, self.kitty.window_ids())
+        self.assertLogClean(self.kitty)
 
     def test_g_o_with_the_popup_showing_opens_the_workspace_picker_over_the_target_window_on_a_clean_stack(
         self,
@@ -1512,12 +1697,18 @@ class LeafAfterCloseTest(AfterCloseTestCase):
         popup, _handled = self.popup_after([HELD, FOCUSED, LEADER, KeyPress.typing("g")], "╭─ which-key g ")
         before = self.kitty.window_ids()
 
-        self.kitty.dispatch_keys([KeyPress.typing("o")])
+        # The probe runs against kitty's active window in o's own turn, before kitty can remove the popup.
+        self.kitty.dispatch_keys([KeyPress.typing("o"), Action(f"kitten {self.probe()}")])
 
         picker = self.kitty.opened_since(before, timeout_s=POPUP_S)
         assert picker is not None, f"the {WORKSPACE_PICKER} never opened; kitty's log:\n{self.kitty.log.read_text()}"
+        ran = self.ran()
+        self.assertEqual(ran["windows"], sorted((target, popup, picker)), "it opened once kitty removed the popup")
+        self.assertEqual(ran["active"], picker)
+        self.assertIs(ran["floating"], True, "the Picker floats, its float mark in the popup's place")
+        self.assertEqual(ran["stack"], 0)
         self.assertIsNotNone(poll(lambda: shows(self.kitty, picker, WORKSPACE_PICKER)), self.kitty.screen_text(picker))
-        self.assertNotIn(popup, self.kitty.window_ids())
+        self.assertPopupGone(popup)
         self.assertEqual(self.kitty.window_ids(), {target, picker})
         self.kitty.press("escape", picker)
         self.assertTrue(wait_until(lambda: self.kitty.window_ids() == {target}), self.kitty.window_ids())
@@ -1525,19 +1716,64 @@ class LeafAfterCloseTest(AfterCloseTestCase):
         self.assertEqual(self.leaves(), [("z", target)])
         self.assertLogClean(self.kitty)
 
-    def test_the_palettes_chord_with_the_popup_showing_in_a_chord_pressed_in_the_palette_opens_nothing(self) -> None:
+
+class PickerGivesWayToThePopupTest(AfterCloseTestCase):
+    """A Leader chord pressed in the Command palette, which hands its Target window back at the press: the popup opens
+    over the Target window on the turn after the press, whether kitty has removed the palette by then or not, a leaf
+    typed with the popup showing runs against the Target window, and the palette's own chord pressed with the popup
+    showing opens nothing (pressed_again)."""
+
+    def setUp(self) -> None:
         self.skip_without_the_pickers_binary()
-        _target, received = self.recorder_pane()
-        windows = self.kitty.window_ids()
-        palette = open_picker(self, self.kitty, "commands")
-        popup = self.open_popup()  # the press closed the palette; the popup opened once kitty had removed it
-        self.assertNotIn(palette, self.kitty.window_ids())
+        super().setUp()
+        # The checkout's Pickers' kitten, as open_picker runs it.
+        chords = {"w": f"kitten {self.probe()}", "p": f"kitten {PICKER_KITTEN} commands"}
+        with_chords(self.spec, chords)  # read on the next press, as any Chord spec edit is
+
+    def test_a_leader_chord_pressed_in_the_palette_shows_the_popup_over_the_target_window(self) -> None:
+        target, received, palette = self.palette_over_recorder()
+        windows = self.kitty.window_ids() - {palette}
+
+        # The probe runs in the press's own turn, before kitty can remove the palette: idle, kitty removes it before
+        # even a 0 s wait ends, so only this sees the Target window handed back with the palette still there.
+        popup, _handled = self.popup_after([HELD, FOCUSED, LEADER, Action(f"kitten {self.probe()}")], "╭─ which-key ")
+
+        at_the_press = self.ran()
+        self.assertIn(palette, cast("list[int]", at_the_press["windows"]), "kitty removed the palette in the press")
+        self.assertEqual(at_the_press["active"], target, "the palette was still kitty's active window")
+        self.assertIs(at_the_press["floating"], False, "the tab still floated the palette")
+        self.assertEqual(at_the_press["stack"], 1, "the chord's mode")
+        self.probe_log.unlink()
+        probe = self.assertFloatsOver(popup, target, "the popup")
+        overlay = probe["overlay"]
+        assert overlay is not None and overlay["box"] is not None, f"no box: {probe}"
+        self.assertPaletteRemoved(palette)
+        self.kitty.dispatch_keys([KeyPress.typing("w")])
+        ran = self.ran()
+        self.assertEqual((ran["target"], ran["active"]), (target, target))
+        self.assertPopupGone(popup)
+        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows)
+        # x is a root chord key (close_tab): w did not reach the program, and x does only with the mode off.
+        self.kitty.dispatch_keys([KeyPress.typing("x")])
+        self.assertEqual(settled(received.read_bytes, QUIET_S), b"x", "the leaf left a mode on kitty's stack")
+        self.assertLogClean(self.kitty)
+
+    def test_the_palettes_chord_with_the_popup_showing_opens_nothing_and_the_next_key_reaches_the_program(
+        self,
+    ) -> None:
+        _target, received, palette = self.palette_over_recorder()
+        windows = self.kitty.window_ids() - {palette}
+        popup = self.open_popup()
+        self.assertPaletteRemoved(palette)
 
         started = self.kitty.dispatch_keys([KeyPress.typing("p")])
 
         self.assertEqual(started, frozenset(), "a second palette started its process")
         self.assertPopupGone(popup)
         self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows)
+        self.assertEqual(
+            settled(received.read_bytes, QUIET_S), b"", "p reached the program underneath: the chord had already ended"
+        )
         self.kitty.dispatch_keys([KeyPress.typing("x")])
         self.assertEqual(settled(received.read_bytes, QUIET_S), b"x", "the leaf left a mode on kitty's stack")
         self.assertLogClean(self.kitty)
@@ -1553,13 +1789,13 @@ ALT_BACKSLASH: Final = KeyPress(ord("\\"), ord("|"), ALT)
 
 
 class ShortcutAfterCloseTest(AfterCloseTestCase):
-    """A kitty shortcut pressed with the Which-key popup showing: the chord ends, kitty removes the popup, then the
-    shortcut runs against the Target window. The private kitty also has the live config's new-split, pane-navigation
-    and Command palette shortcuts, the probe kitten on F9, a kitty shortcut on `z` (a root leaf's key of the test
-    chords), and two shortcuts limited by `--when-focus-on`: F8 to the key recorder (the Target window's program), F7
-    to the popup's binary. The probe test alone tells running once the popup is gone from running at once (it fails on
-    `development`'s launcher); the split, pane-navigation and Picker's-key tests show each shortcut's own effect
-    relative to the Target window."""
+    """A kitty shortcut pressed with the Which-key popup showing: the chord ends, the popup hands the Target window
+    back, and the shortcut runs against it in the key's own call. The private kitty also has the live config's
+    new-split, pane-navigation and Command palette shortcuts, the probe kitten on F9, a kitty shortcut on `z` (a root
+    leaf's key of the test chords), and two shortcuts limited by `--when-focus-on`: F8 to the key recorder (the Target
+    window's program), F7 to the popup's binary. The probe and pane-navigation tests tell running at once from running
+    once kitty removed the popup; the split and Picker's-key tests show each shortcut's own effect relative to the
+    Target window."""
 
     def more_conf(self) -> tuple[str, ...]:
         options = ("map alt+\\", "map alt+l", "map ctrl+shift+;")
@@ -1572,12 +1808,12 @@ class ShortcutAfterCloseTest(AfterCloseTestCase):
             f"map --when-focus-on cmdline:{WHICH_KEY_BUILD.name} f7 kitten {self.leaf} f7",
         )
 
-    def test_a_shortcut_runs_once_the_popup_is_gone_with_the_target_window_kittys_active_window_and_its_screen_clean(
+    def test_a_shortcut_runs_in_its_keys_call_against_the_target_window_kittys_active_window_the_tab_floating_nothing(
         self,
     ) -> None:
-        self.assertRunsOnceThePopupIsGone(F9)
+        self.assertRunsAtOnce(F9)
 
-    def test_a_new_split_with_the_popup_showing_opens_beside_the_target_window_once_the_popup_is_gone(self) -> None:
+    def test_a_new_split_with_the_popup_showing_opens_beside_the_target_window(self) -> None:
         left, right = self.two_panes()
         popup = self.open_popup()
         before = self.kitty.window_ids()
@@ -1658,11 +1894,72 @@ class ShortcutAfterCloseTest(AfterCloseTestCase):
         self.assertLogClean(self.kitty)
 
 
-class PopupFocusLossTest(LiveLeaderChordTestCase):
+class PickerResultTest(AfterCloseTestCase):
+    """A Picker's result (a Command run from the Command palette), the Pickers' binary installed: the palette hands its
+    Target window back and the Command runs against it in the reply's own call. The private kitty maps the probe
+    kitten, typing (PROBE_TYPING), on F10, so the palette lists it as a Command."""
+
+    def setUp(self) -> None:
+        self.skip_without_the_pickers_binary()
+        super().setUp()
+
+    def more_conf(self) -> tuple[str, ...]:
+        return (*super().more_conf(), f"map f10 kitten {self.probe()} {PROBE_TYPING}")
+
+    def palette_on_the_probe(self) -> int:
+        """The Command palette over kitty's active window, the probe's Command (F10's) selected: its window."""
+        palette = open_picker(self, self.kitty, "commands")
+        type_text(self.kitty.address, f"probe.py {PROBE_TYPING}")
+        selected = poll(lambda: shows(self.kitty, palette, f"{MARKER} kitten"))
+        self.assertIsNotNone(selected, self.kitty.screen_text(palette))
+        return palette
+
+    def test_a_command_runs_in_the_replys_call_against_the_target_window_and_the_keys_typed_next_reach_it(
+        self,
+    ) -> None:
+        target, received = self.recorder_pane()
+        palette = self.palette_on_the_probe()
+
+        self.kitty.press("enter", palette)
+
+        ran = self.ran()
+        self.assertEqual(ran["target"], target)
+        self.assertEqual(ran["active"], target, "the palette's overlay was kitty's active window as it ran")
+        self.assertIn(palette, cast("list[int]", ran["windows"]), "it ran only once kitty had removed the palette")
+        self.assertIs(ran["floating"], False, "the tab still floated the palette as it ran")
+        typed = cast("list[list[int]]", ran["typed"])
+        self.assertEqual([palette in windows for windows in typed], [True, True], "typed once the palette was gone")
+        self.assertEqual(settled(received.read_bytes, QUIET_S), b"ab")
+        self.assertPaletteRemoved(palette)
+        self.assertLogClean(self.kitty)
+
+    def test_a_target_window_closed_while_the_palette_was_open_is_named_in_kittys_error_window_and_nothing_runs(
+        self,
+    ) -> None:
+        left, right = self.two_panes()
+        palette = self.palette_on_the_probe()
+
+        # kitty leaves an overlay open when the window under it closes.
+        self.kitty.dispatch_keys([Action("close_window", left)])
+        self.assertTrue(wait_until(lambda: left not in self.kitty.window_ids()), self.kitty.window_ids())
+        self.assertEqual(self.kitty.window_ids(), {right, palette})
+        before = self.kitty.window_ids()
+        self.kitty.press("enter", palette)
+
+        _, shown = error_window(self.kitty, before)
+        self.assertIn(f"The Target window (id {left}) closed before the row could run.", shown)
+        self.assertFalse(self.probe_log.exists(), "the Command ran")
+        self.assertPaletteRemoved(palette)
+        self.assertLogClean(self.kitty)
+
+
+class PopupFocusLossTest(TracedChordTestCase):
     """The Which-key popup showing, its binary this checkout's release build: the popup's overlay losing focus ends
     the chord at once and the popup closes, so a chord key `z` handed in the same turn as the focus change runs no
     leaf, where a chord still pending would run it. No real pointer is moved: a click is the focus call kitty makes for
-    a press in a window that is not its active one (Boss.switch_focus_to_in_active_tab, kitty/mouse.c:949)."""
+    a press in a window that is not its active one (Boss.switch_focus_to_in_active_tab, kitty/mouse.c:949). The Target
+    window closing as the popup opens ends the chord the same way, with no error window; the chord's trace line shows
+    that the popup opened before the close ended the chord."""
 
     which_key = WHICH_KEY_BUILD
 
@@ -1704,15 +2001,43 @@ class PopupFocusLossTest(LiveLeaderChordTestCase):
 
         self.assertEndedAndKeyReached(received, windows, b"x")
 
+    def test_the_target_window_closing_as_the_popup_opens_ends_the_chord_closes_the_popup_and_opens_no_error_window(
+        self,
+    ) -> None:
+        target, recorder, received = self.target_beside_recorder()
+
+        # Held: no other app taking focus ends the chord, only the close can. kitty only marks the Target window for
+        # close in the press's turn and removes it on a later one, so the popup opens on the turn after the press over
+        # the window kitty is closing; kitty removing it ends the chord and the popup closes. z goes in once both are
+        # gone: a chord left pending would take it, an error window would take focus from the recorder.
+        self.kitty.dispatch_keys([HELD, FOCUSED, LEADER, Action("close_window", target)])
+        self.assertTrue(wait_until(lambda: target not in self.kitty.window_ids()), "kitty never removed the window")
+        self.assertTrue(wait_until(lambda: running(WHICH_KEY_BUILD) == [], POPUP_S), "kitty-which-key still runs")
+        (line,) = self.trace(1)
+        stamps = line.get("popup")
+        assert isinstance(stamps, JsonObject), f"the popup was never asked for: {line}"
+        self.assertIn("opened_us", stamps, "the popup never opened over the closing Target window")
+        self.assertEqual(line["end"], "cancelled", line)
+        self.assertLess(
+            number(stamps, "opened_us"), number(line, "end_us"), "the close ended the chord before the popup opened"
+        )
+        self.kitty.dispatch_keys([KeyPress.typing("z")])
+
+        self.assertEqual(
+            settled(self.kitty.window_ids, QUIET_S), {recorder}, "a window stayed or an error window opened"
+        )
+        self.assertEndedAndKeyReached(received, {recorder})
+
 
 class MissingBinaryTest(TracedChordTestCase):
-    """The Which-key popup's binary not installed in the private kitty's home: every pause ends the chord, failed,
-    with kitty's error window naming the binary's path and the command that installs it; a chord typed without a
-    pause runs."""
+    """The Which-key popup's binary not installed in the private kitty's home: the first chord still pending on the
+    turn after the press ends, failed, with kitty's error window naming the binary's path and the command that
+    installs it; later chords still pending then open nothing and run; a chord whose keys all come in the press's own
+    turn runs; installing the binary brings the popup back."""
 
-    def error_window_after_pause(self, *presses: Step) -> tuple[int, str]:
-        """`presses`, then a pause past the wait: kitty's error window (assertErrorWindowNames), its program the only
-        process started; and what it shows."""
+    def error_window_at_the_waits_end(self, *presses: Step) -> tuple[int, str]:
+        """`presses`, then PAST_THE_WAIT: kitty's error window (assertErrorWindowNames), its program the only process
+        started; and what it shows."""
         windows = self.kitty.window_ids()
 
         handled = self.kitty.handle_keys([*presses, PAST_THE_WAIT])
@@ -1723,44 +2048,28 @@ class MissingBinaryTest(TracedChordTestCase):
         self.assertEqual(handled.started, frozenset({window["pid"]}), "a process started beside the error window's")
         return error, text
 
-    def test_a_pause_ends_the_chord_and_kittys_error_window_names_the_binary_and_the_install_command(self) -> None:
-        target, received = self.recorder_pane()
-        before = window_hooks(self.kitty, target)
+    def test_the_waits_end_ends_the_chord_and_kittys_error_window_names_the_binary_and_the_install_command(
+        self,
+    ) -> None:
+        self.assertFirstErrorEndsTheChord(self.error_window_at_the_waits_end)
 
-        error, _ = self.error_window_after_pause(HELD, FOCUSED, LEADER)
+    def test_after_the_first_error_a_chord_pending_at_any_level_runs_its_leaf_with_no_error_window(self) -> None:
+        self.assertLaterPendingChordsRunWithNothingOpened(self.error_window_at_the_waits_end)
 
-        self.assertEqual(window_hooks(self.kitty, target), before, "a hook left on the Target window")
-        self.assertEqual([line["end"] for line in self.trace(1)], ["failed"])
+    def test_installing_the_binary_mid_session_opens_the_next_chords_popup(self) -> None:
+        skip_unless_built(self, WHICH_KEY_BUILD)
+        error, _ = self.error_window_at_the_waits_end(HELD, FOCUSED, LEADER)
         self.close_error_window(error)
-        # x is a root chord key (close_tab): it reaches the program only with the mode off kitty's stack.
-        self.kitty.dispatch_keys([KeyPress.typing("x")])
-        self.assertEqual(settled(received.read_bytes, QUIET_S), b"x")
-        self.assertEqual(self.leaves(), [])
+
+        self.popup_binary_in_home.symlink_to(WHICH_KEY_BUILD)
+        popup = self.open_popup()
+        self.close(popup)
+
+        self.assertEqual([line["end"] for line in self.trace(2)], ["failed", "cancelled"])
         self.assertLogClean(self.kitty)
 
-    def test_every_pause_shows_the_error_again(self) -> None:
-        shown: list[str] = []
-
-        for presses in ((HELD, FOCUSED, LEADER), (FOCUSED, LEADER, PREFIX)):  # at the root, then below a prefix
-            error, text = self.error_window_after_pause(*presses)
-            shown.append(text)
-            self.close_error_window(error)
-
-        self.assertEqual(shown[1], shown[0])
-        self.assertEqual([line["end"] for line in self.trace(2)], ["failed", "failed"])
-        self.assertLogClean(self.kitty)
-
-    def test_a_chord_typed_without_a_pause_runs_with_no_error_window(self) -> None:
-        target, _ = self.recorder_pane()
-        windows = self.kitty.window_ids()
-
-        handled = self.kitty.handle_keys([FOCUSED, LEADER, KeyPress.typing("z"), PAST_THE_WAIT])
-
-        self.assertEqual(self.leaves(), [("z", target)])
-        self.assertEqual(handled.started, frozenset())
-        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows)
-        self.assertEqual([line["end"] for line in self.trace(1)], ["ran"])
-        self.assertLogClean(self.kitty)
+    def test_a_chord_typed_in_the_presss_own_turn_runs_with_no_error_window(self) -> None:
+        self.assertChordTypedInThePresssOwnTurnRuns()
 
 
 DOCTORED: Final = VERSION + 1
@@ -1775,112 +2084,46 @@ class VersionMismatchTest(TracedChordTestCase):
 
     def copy(self, root: Path) -> Path:
         spec = launcher_copy(root)
-        level = root / "scripts" / "leader_chord" / "level.py"
-        line = f"\nVERSION: Final = {VERSION}\n"
-        text = level.read_text()
-        self.assertIn(line, text)
-        level.write_text(text.replace(line, f"\nVERSION: Final = {DOCTORED}\n"))
+        doctor_launcher_copy(root, "level.py", "VERSION", VERSION, DOCTORED)
         return spec
 
-    def error_window_after_pause(self, *presses: Step) -> tuple[int, str]:
-        """`presses`, then a pause past the wait: kitty's error window, once it names both versions
-        (assertErrorWindowNames); and what it shows."""
+    def error_window_at_the_waits_end(self, *presses: Step) -> tuple[int, str]:
+        """`presses`, then PAST_THE_WAIT: kitty's error window, once it names both versions (assertErrorWindowNames);
+        and what it shows."""
         windows = self.kitty.window_ids()
 
         _ = self.kitty.handle_keys([*presses, PAST_THE_WAIT])
 
         return self.assertErrorWindowNames(windows, f"level v{DOCTORED}", f"kitty-which-key v{VERSION}")
 
-    def test_a_pause_draws_nothing_ends_the_chord_and_kittys_error_window_names_both_versions_and_the_install_command(
+    def test_the_waits_end_draws_nothing_ends_the_chord_and_kittys_error_window_names_both_versions_and_the_install_command(
         self,
     ) -> None:
-        target, received = self.recorder_pane()
-        hooks = window_hooks(self.kitty, target)
+        self.assertFirstErrorEndsTheChord(self.error_window_at_the_waits_end)
 
-        error, _ = self.error_window_after_pause(HELD, FOCUSED, LEADER)
+    def test_after_the_first_error_a_chord_pending_at_any_level_starts_no_binary_and_runs_its_leaf(self) -> None:
+        self.assertLaterPendingChordsRunWithNothingOpened(self.error_window_at_the_waits_end)
 
-        self.assertEqual(window_hooks(self.kitty, target), hooks, "a hook left on the Target window")
-        self.assertEqual([line["end"] for line in self.trace(1)], ["failed"])
-        self.close_error_window(error)
-        # x is a root chord key (close_tab): it reaches the program only with the mode off kitty's stack.
-        self.kitty.dispatch_keys([KeyPress.typing("x")])
-        self.assertEqual(settled(received.read_bytes, QUIET_S), b"x")
-        self.assertEqual(self.leaves(), [])
-        self.assertLogClean(self.kitty)
-
-    def test_every_pause_shows_the_error_again(self) -> None:
-        shown: list[str] = []
-
-        for presses in ((HELD, FOCUSED, LEADER), (FOCUSED, LEADER, PREFIX)):  # at the root, then below a prefix
-            error, text = self.error_window_after_pause(*presses)
-            shown.append(text)
-            self.close_error_window(error)
-
-        self.assertEqual(shown[1], shown[0])
-        self.assertEqual([line["end"] for line in self.trace(2)], ["failed", "failed"])
-        self.assertLogClean(self.kitty)
-
-    def test_a_chord_typed_without_a_pause_runs_while_the_versions_differ(self) -> None:
-        target, _ = self.recorder_pane()
-        windows = self.kitty.window_ids()
-
-        handled = self.kitty.handle_keys([FOCUSED, LEADER, KeyPress.typing("z"), PAST_THE_WAIT])
-
-        self.assertEqual(self.leaves(), [("z", target)])
-        self.assertEqual(handled.started, frozenset())
-        self.assertEqual(settled(self.kitty.window_ids, QUIET_S), windows)
-        self.assertEqual([line["end"] for line in self.trace(1)], ["ran"])
-        self.assertLogClean(self.kitty)
+    def test_a_chord_typed_in_the_presss_own_turn_runs_while_the_versions_differ(self) -> None:
+        self.assertChordTypedInThePresssOwnTurnRuns()
 
 
-SCREEN_KITTEN: Final = """\
-import json
-
-
-def main(args):
-    pass
-
-
-def handle_result(args, answer, target_window_id, boss):
-    window = boss.window_id_map.get(int(args[2]))
-    lines = None if window is None else window.as_text().splitlines()
-    with open(args[1], "w") as out:
-        json.dump({"lines": lines}, out)
-
-
-handle_result.no_ui = True
-"""
-"""A no-UI kitten writing the screen of window `args[2]` as kitty holds it to `args[1]`: run among the keys (Action),
-it reads the screen in kitty's process at a known moment."""
 PENDING_MODE: Final = "Pending mode change"
 """What kitty logs for a synchronized update ended with none open (kitty/screen.c): a box request's resize ended it."""
 
 
 class LevelChangeTest(PopupTestCase):
     """With the Which-key popup showing, each key that changes the chord's level redraws the popup at once to the new
-    level, in its box, with the keys pressed so far in its title; its binary this checkout's release build. The popup's
-    screen is read in kitty's process half the wait after the key, so a redraw that waited would not show (that the
-    level is sent in the key's own call is pinned by the unit test
+    level, in its box, with the keys pressed so far in its title; its binary this checkout's release build. Each key
+    goes in on a later turn of kitty's main loop than the popup's open, and the test waits for the popup's redraw
+    (that the level is sent in the key's own call is pinned by the unit test
     LevelChangeTest.test_a_prefix_sends_its_level_once_at_once_with_no_wait)."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.screen_kitten = self.scratch / "screen_now.py"
-        self.screen_kitten.write_text(SCREEN_KITTEN)
-        self.screen_file = self.scratch / "screen.json"
         split = {"key": "x", "action": f"kitten {self.leaf} upper_split", "desc": "upper split"}
         upper = {"key": "bar", "group": "+split", "children": [split]}
         with_chord_entries(self.spec, [{"key": "shift+u", "group": "+upper", "children": [upper]}])
-
-    def redrawn(self, popup: int, *keys: KeyPress) -> list[str]:
-        """`keys` typed with the popup showing: the popup's screen as kitty holds it half the wait later."""
-        read_screen = Action(f"kitten {self.screen_kitten} {self.screen_file} {popup}")
-        handled = self.kitty.handle_keys([*keys, Pause(WAIT_S / 2), read_screen])
-        self.assertEqual(handled.started, frozenset(), "no second popup")
-        read = cast("JsonObject", json.loads(self.screen_file.read_text()))
-        lines = read["lines"]
-        assert isinstance(lines, list), read
-        return [str(line) for line in cast("list[object]", lines)]
 
     def assertNoUpdateEndedEarly(self) -> None:
         log = self.kitty.log.read_text()
@@ -1893,9 +2136,8 @@ class LevelChangeTest(PopupTestCase):
         window = self.kitty.window(popup)
         assert window is not None
 
-        lines = self.redrawn(popup, PREFIX)
+        lines = self.redrawn(popup, "╭─ which-key u ", PREFIX)
 
-        self.assertTrue(lines[0].startswith("╭─ which-key u "), lines)
         self.assertTrue(any("slash below" in line for line in lines), lines)
         prefix = self.boxed(popup)  # every line of the window is the box: nothing of the root's box is left
         self.assertEqual(prefix[0], lines[0])
@@ -1903,9 +2145,8 @@ class LevelChangeTest(PopupTestCase):
         self.assertAtTheBottomRightOfTheTabArea(popup, pane)
         self.assertEqual(running(WHICH_KEY_BUILD), [window["pid"]], "the same popup")
 
-        lines = self.redrawn(popup, BACKSPACE)
+        _ = self.redrawn(popup, "╭─ which-key ─", BACKSPACE)
 
-        self.assertTrue(lines[0].startswith("╭─ which-key ─"), lines)
         self.assertEqual(self.boxed(popup), root, "the root level as it showed")
         self.assertAtTheBottomRightOfTheTabArea(popup, pane)
         self.close(popup)
@@ -1915,9 +2156,8 @@ class LevelChangeTest(PopupTestCase):
     def test_the_title_shows_the_keys_pressed_so_far_as_they_show(self) -> None:
         popup = self.open_popup()
 
-        lines = self.redrawn(popup, KeyPress.typing("U"), KeyPress.typing("|"))
+        lines = self.redrawn(popup, "╭─ which-key U | ", KeyPress.typing("U"), KeyPress.typing("|"))
 
-        self.assertTrue(lines[0].startswith("╭─ which-key U | "), lines)
         self.assertTrue(any("upper split" in line for line in lines), lines)
         self.close(popup)
         self.assertNoUpdateEndedEarly()
@@ -2031,7 +2271,7 @@ class PopupFailureTest(PopupFailureTestCase):
 
 class EarlyExitTestCase(PopupFailureTestCase):
     """A stand-in for the popup's binary in the private home, `stand_in` its script, that exits before drawing
-    anything: a pause ends the chord as a crash does."""
+    anything: the wait's end ends the chord as a crash does."""
 
     stand_in: ClassVar[str] = ""
 
@@ -2045,8 +2285,8 @@ class EarlyExitTestCase(PopupFailureTestCase):
         binary.chmod(0o755)
         cls.which_key = binary
 
-    def assertPauseFailsThePopup(self) -> None:
-        """A pause ends the chord and kitty's error window says the binary exited; nothing is left behind."""
+    def assertTheWaitsEndFailsThePopup(self) -> None:
+        """The wait's end ends the chord and kitty's error window says the binary exited; nothing is left behind."""
         target, received = self.recorder_pane()
         hooks = window_hooks(self.kitty, target)
         windows = self.kitty.window_ids()
@@ -2064,14 +2304,14 @@ class ExitAsItStartsTest(EarlyExitTestCase):
     stand_in = "#!/bin/sh\nexit 0\n"
 
     def test_a_binary_exiting_as_it_starts_fails_the_popup_as_a_crash_does(self) -> None:
-        self.assertPauseFailsThePopup()
+        self.assertTheWaitsEndFailsThePopup()
 
 
 class ExitOnceLaidOutTest(EarlyExitTestCase):
     stand_in = f"#!/bin/sh\ncat <&{READY_FD} >/dev/null\necho 'a stand-in exiting before it draws' >&2\nexit 1\n"
 
     def test_a_binary_exiting_with_an_error_before_it_draws_fails_the_popup_as_a_crash_does(self) -> None:
-        self.assertPauseFailsThePopup()
+        self.assertTheWaitsEndFailsThePopup()
 
 
 class LauncherSourceChangeWithPopupTest(LiveLeaderChordTestCase):

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import unittest
 
-from float_fakes import ActionRunningBoss
 from kitty_float.host import KittyInternalsMissing
 from kitty_workspaces.fakes import FakeWorkspaces
 from picker_fakes import (
     SWITCH_TO_BETA,
+    BareBoss,
     FakeKittyWindow,
     FakeTabManager,
     RemoteTabsBoss,
@@ -150,7 +150,7 @@ class RunTest(unittest.TestCase):
 class SourceTest(unittest.TestCase):
     def test_a_boss_that_cannot_list_its_tabs_is_named(self) -> None:
         with self.assertRaisesRegex(KittyInternalsMissing, r"^kitty has no `Boss\.all_tab_managers`"):
-            source(Opening(ActionRunningBoss({}), TARGET, {}))
+            source(Opening(BareBoss(), TARGET, {}))
 
     def test_a_boss_that_cannot_find_a_tab_is_named(self) -> None:
         with self.assertRaisesRegex(KittyInternalsMissing, r"^kitty has no `Boss\.tab_for_id`"):

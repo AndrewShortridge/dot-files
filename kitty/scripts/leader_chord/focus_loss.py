@@ -51,8 +51,8 @@ class _CloseWatchers(Protocol):
 
 class FocusLossHook:
     """A hook on one kitty window the chord has focus in that calls `lost` with itself the first time the window loses
-    focus or closes once hooked. A focus gain calls nothing: kitty removing a Picker that gave way to the chord gives
-    the Target window focus."""
+    focus or closes once hooked. A focus gain calls nothing: a hand back gives the window focus (the Which-key popup's
+    overlay handing the Target window back as the chord ends)."""
 
     __slots__ = ("_close_watcher", "_exited", "_focus_action", "_lost", "_watchers", "_window")
 
