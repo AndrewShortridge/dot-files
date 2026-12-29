@@ -25,6 +25,9 @@ from bench_which_key_latency import (
     MAX_FAILED_ROUNDS,
     PRESS_KEY_METRIC,
     RELOAD,
+    SWITCH_ASKED_METRIC,
+    SWITCH_KEY_METRIC,
+    SWITCH_TO_FRAME_METRIC,
     TREE_NEEDS,
     WAIT_SOURCE,
     WAIT_TO_FRAME_METRIC,
@@ -46,6 +49,8 @@ from bench_which_key_latency import (
     rounds_lines,
     start_lines,
     summary,
+    switch_lines,
+    switch_run,
 )
 from pickers.json_object import JsonObject, parse_json
 from which_key_live import WHICH_KEY_BUILD_COMMAND
@@ -233,6 +238,61 @@ class LeafLinesTest(unittest.TestCase):
         self.assertTrue(leaf.endswith("its action ran inside the key's own dispatch in 2 of 4 rounds"), leaf)
 
 
+SWITCH_PRESSED_S = 5021.25
+SWITCH_LINE = (
+    '{"title":"Window picker","rows":2,"start_ns":5021250400000,"build_us":900,"launcher_us":1600,"spawn_us":2300,'
+    '"wait_us":null,"exec_to_frame_us":2610,"first_frame_us":6800,"keys_us":[],"end":"close"}'
+)
+"""A Window picker's line in the shape crates/picker/src/trace.rs writes, its kitten's handler started 0.4 ms after
+the key was pressed at SWITCH_PRESSED_S."""
+UNDRAWN_SWITCH_LINE = (
+    '{"title":"Window picker","rows":2,"start_ns":5021250400000,"build_us":900,"launcher_us":1600,"spawn_us":2300,'
+    '"wait_us":null,"exec_to_frame_us":null,"first_frame_us":null,"keys_us":[],"end":"failed"}'
+)
+"""The same open, its binary failed before drawing."""
+
+
+class SwitchRunTest(unittest.TestCase):
+    def test_a_line_gives_the_key_to_the_first_frame_and_to_the_overlay_asked_and_kittys_main_thread_on_it(
+        self,
+    ) -> None:
+        run = switch_run(SWITCH_PRESSED_S, 0.0031, line(SWITCH_LINE))
+
+        self.assertEqual(list(run), [SWITCH_TO_FRAME_METRIC, SWITCH_ASKED_METRIC, SWITCH_KEY_METRIC])
+        self.assertAlmostEqual(run[SWITCH_TO_FRAME_METRIC], 7.2, places=3)  # 0.4 ms to the handler, then 6.8
+        self.assertAlmostEqual(run[SWITCH_ASKED_METRIC], 2.0, places=3)
+        self.assertAlmostEqual(run[SWITCH_KEY_METRIC], 3.1, places=6)
+
+    def test_a_line_without_the_first_frame_is_a_failed_run(self) -> None:
+        with self.assertRaisesRegex(BenchError, "the new Picker never drew its first frame"):
+            switch_run(SWITCH_PRESSED_S, 0.0031, line(UNDRAWN_SWITCH_LINE))
+
+
+class SwitchLinesTest(unittest.TestCase):
+    def test_a_round_counts_inside_the_keys_dispatch_while_the_overlay_was_asked_for_at_most_its_length_after_it(
+        self,
+    ) -> None:
+        runs: list[Run] = [
+            {SWITCH_TO_FRAME_METRIC: 7.0, SWITCH_ASKED_METRIC: 2.0, SWITCH_KEY_METRIC: 3.0},
+            {SWITCH_TO_FRAME_METRIC: 8.0, SWITCH_ASKED_METRIC: 3.0, SWITCH_KEY_METRIC: 3.0},
+            {SWITCH_TO_FRAME_METRIC: 40.0, SWITCH_ASKED_METRIC: 35.0, SWITCH_KEY_METRIC: 0.5},
+        ]
+        (switch,) = switch_lines({"c59dbcb switch": runs, "c59dbcb fast": launcher_runs(5.0, 0.5, 0.5)})
+
+        self.assertTrue(
+            switch.startswith(
+                "a Picker's key pressed in another Picker (its key to the new Picker's first frame written), "
+                "c59dbcb switch: median 8.00 ms"
+            ),
+            switch,
+        )
+        self.assertIn("kitty's main thread on its key median 3.00 ms", switch)
+        self.assertTrue(
+            switch.endswith("the new Picker's overlay was asked for inside the key's own dispatch in 2 of 3 rounds"),
+            switch,
+        )
+
+
 def fast_runs(*ran: float) -> list[Run]:
     return [{FAST_CHORD_METRIC: value} for value in ran]
 
@@ -257,12 +317,16 @@ class AgainstLinesTest(unittest.TestCase):
             "617a19e slow": popup_runs(105.0, 106.0, 107.0),
             "launcher leaf": [{LEAF_RAN_METRIC: 1.0, LEAF_KEY_METRIC: 2.0}],
             "launcher fast": fast_runs(2.0),
+            "launcher switch": [{SWITCH_TO_FRAME_METRIC: 7.0}],
+            "617a19e switch": [{SWITCH_TO_FRAME_METRIC: 40.0}],
         }
-        (slow,) = against_lines(results, "launcher", "617a19e")
+        (slow, switch) = against_lines(results, "launcher", "617a19e")
 
         self.assertTrue(slow.startswith("the press to the popup's first frame written, launcher against 617a19e"))
         self.assertIn("launcher median 106.00 ms", slow)
         self.assertIn("617a19e median 206.00 ms", slow)
+        self.assertTrue(switch.startswith("a Picker's key pressed in another Picker"), switch)
+        self.assertTrue(switch.endswith(": within the 617a19e spread"), switch)
 
 
 class AgainstTreeTest(unittest.TestCase):

@@ -33,15 +33,10 @@ def handle_result(args: list[str], answer: None, target_window_id: int, boss: Fl
         sys.path.remove(scripts)
     argv = args[1:]
     internals = host.load_internals()
-
-    def open_over(window_id: int) -> None:
-        kind = host.Kind(" ".join(argv), open_over, gives_way_to_leader_chord=True)
-        claimed = host.claim(boss, window_id, kind, TITLE)
+    try:
+        claimed = host.claim(boss, target_window_id, host.Kind(" ".join(argv), gives_way_to_leader_chord=True), TITLE)
         if claimed is not None:
             _ = host.open_float(boss, claimed, argv, internals, TITLE)
-
-    try:
-        open_over(target_window_id)
     except Exception:  # a key map has no output: kitty's error window is where a failure shows
         boss.show_error(TITLE, traceback.format_exc())
 

@@ -14,7 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Final, Generic, TypeVar
 
-from float_fakes import OVERLAY_ID, ActionRunningBoss, FakeBordersModule, FakeTab, FakeWindow, Kitty
+from float_fakes import ActionRunningBoss, FakeBordersModule, FakeTab, FakeWindow, Kitty
 from kitty_float.host import KittyWindow, Later, LeaderChordTarget, leader_chord_target
 from kitty_float.runner import combine_against
 from pickers.launcher import ROW_FILE_PREFIX
@@ -361,7 +361,9 @@ class FloatHost(Generic[BossT]):
         self.binary.chmod(stat.S_IRWXU)
 
     def overlay(self) -> FakeWindow:
-        return self.boss.window_id_map[OVERLAY_ID]
+        """The newest overlay kitty has not removed: the last in the Target window's group but that window, since kitty
+        launches each one on top and a hand back moves only the Target window (after a switch, the one it opened)."""
+        return next(window for window in reversed(self.kitty.tab.group) if window is not self.kitty.pane)
 
     def row_files(self) -> list[Path]:
         return sorted(self.runtime_dir.glob(f"{ROW_FILE_PREFIX}*"))

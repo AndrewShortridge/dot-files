@@ -37,7 +37,9 @@ from which_key_live import (
     LEADER,
     POPUP_S,
     WHICH_KEY_BUILD,
+    assert_a_and_b_typed,
     checkout_leader_map,
+    keys_then_a_and_b,
     skip_unless_built,
     window_showing,
 )
@@ -93,7 +95,8 @@ class LiveWorkspacePickerTest(OpenWorkspacesCase):
 class LivePickerSwitchTest(OpenWorkspacesCase):
     """The Workspace picker and the Leader chord giving way to each other: this checkout's ctrl+space map (the
     launcher), its Leader key handed to kitty's key dispatch in a turn of its own, then `g o` once kitty has removed
-    the Picker and the Which-key popup shows over the Target window (PickerGivesWayToThePopupTest)."""
+    the Picker and the Which-key popup shows over the Target window (PickerGivesWayToThePopupTest), or the whole chord
+    typed in one turn, before kitty removed the Picker."""
 
     def setUp(self) -> None:
         skip_unless_built(self, WHICH_KEY_BUILD)
@@ -127,6 +130,29 @@ class LivePickerSwitchTest(OpenWorkspacesCase):
         self.assertIsNotNone(
             poll(lambda: shows(self.kitty, picker, "Workspace picker")), self.kitty.screen_text(picker)
         )
+        self.kitty.press("escape", picker)
+        self.assertTrue(wait_until(lambda: picker not in self.kitty.window_ids()), "the picker stayed open")
+        self.assertEqual(self.kitty.active_window(), target, "focus is back on the Target window")
+        self.assertLogClean(self.kitty)
+
+    def test_ctrl_space_g_o_at_once_in_the_palette_opens_the_workspace_picker_in_the_o_keys_call_and_keys_reach_it(
+        self,
+    ) -> None:
+        """The palette hands its Target window back at the Leader press (zero-wait issue 03), so `o` opens the
+        Workspace picker in its own call, before kitty removed the palette; `a` in that turn and `b` on the next
+        (keys_then_a_and_b) reach the Workspace picker."""
+        target = self.kitty.active_window()
+        palette = open_picker(self, self.kitty, "commands")
+        before = self.kitty.window_ids()
+        g, o = (KeyPress.typing(key) for key in "go")
+
+        handled = keys_then_a_and_b(self, self.kitty, [HELD, FOCUSED, LEADER, g, o], palette)
+
+        self.assertEqual(len(handled.started), 1, "the Workspace picker did not start in o's call")
+        picker = window_showing(self, self.kitty, before, "Workspace picker")
+        self.assertTrue(wait_until(lambda: palette not in self.kitty.window_ids()), "the palette stayed open")
+        self.assertEqual(self.kitty.active_window(), picker)
+        assert_a_and_b_typed(self, self.kitty, picker)
         self.kitty.press("escape", picker)
         self.assertTrue(wait_until(lambda: picker not in self.kitty.window_ids()), "the picker stayed open")
         self.assertEqual(self.kitty.active_window(), target, "focus is back on the Target window")

@@ -15,6 +15,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import count
 from typing import NamedTuple
 
@@ -400,13 +401,8 @@ class Kitty:
         gives_way_to_leader_chord: bool = True,
     ) -> KittyWindow | None:
         """claim then open_float over window `over`, its kind named by `argv`, giving way to the Leader chord as a
-        Picker's kind does unless told otherwise; None when nothing may open. Reopened in another float's place, it
-        opens the same way."""
-
-        def reopen(window_id: int) -> None:
-            self.open(argv, window_id, on_user_var, gives_way_to_leader_chord=gives_way_to_leader_chord)
-
-        kind = Kind(" ".join(argv), reopen, gives_way_to_leader_chord=gives_way_to_leader_chord)
+        Picker's kind does unless told otherwise; None when nothing may open."""
+        kind = Kind(" ".join(argv), gives_way_to_leader_chord=gives_way_to_leader_chord)
         claimed = claim(self.boss, over, kind, ERROR_TITLE)
         if claimed is None:
             return None
@@ -414,8 +410,8 @@ class Kitty:
 
     def open_overlay(self) -> FakeWindow:
         overlay = self.open()
-        assert overlay is not None
-        return self.boss.window_id_map[OVERLAY_ID]
+        assert isinstance(overlay, FakeWindow)
+        return overlay
 
     def close(self, overlay: FakeWindow) -> None:
         """Close the overlay as kitty does (Boss.on_child_death): out of kitty's window map, its close actions, out of
@@ -430,6 +426,18 @@ class Kitty:
 
     def last_borders(self) -> list[BorderRect]:
         return self.borders_module.sent[-1]
+
+
+def hear_focus(*windows: FakeWindow) -> list[tuple[int, bool]]:
+    """Every focus change reaching `windows` from now on, in order: (window id, focused)."""
+    heard: list[tuple[int, bool]] = []
+
+    def hear(window_id: int, _window: object, focused: bool) -> None:
+        heard.append((window_id, focused))
+
+    for window in windows:
+        window.actions_on_focus_change.append(partial(hear, window.id))
+    return heard
 
 
 class AsItRan(NamedTuple):

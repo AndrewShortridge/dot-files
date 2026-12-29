@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import picker_kitten
 from float_fakes import ActionRunningBoss, FakeBoss
+from kitty_float.host import KittyInternalsMissing
 
 
 class PickerKittenTest(unittest.TestCase):
@@ -34,6 +36,21 @@ class PickerKittenTest(unittest.TestCase):
         ((_, message),) = boss.errors
         self.assertRegex(message, r"^kitty has no `kitty\.launch`")
         self.assertNotIn("Traceback", message)
+
+    def test_anything_else_raised_while_opening_shows_its_traceback(self) -> None:
+        """An open in another float's place raises here too: in the key's own call, once that float handed back."""
+        boss = ActionRunningBoss({})
+
+        def fail(*_args: object) -> None:
+            raise RuntimeError("the launcher failed")
+
+        launcher = SimpleNamespace(KittyInternalsMissing=KittyInternalsMissing, open_in_kitty=fail)
+        with mock.patch.object(picker_kitten, "current_app", return_value=launcher):
+            picker_kitten.handle_result(["picker_kitten.py", "commands"], None, 1, boss)
+        ((title, message),) = boss.errors
+        self.assertEqual(title, "Picker failed")
+        self.assertIn("Traceback", message)
+        self.assertIn("the launcher failed", message)
 
     def test_a_warm_up_without_a_kitty_internal_shows_its_message_under_its_own_title(self) -> None:
         boss = ActionRunningBoss({})

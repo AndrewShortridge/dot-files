@@ -94,13 +94,9 @@ BINARY: Final = INSTALL_DIR / "kitty-which-key"
 _RELIED_ON_BY: Final = "the Which-key popup (scripts/leader_chord/popup.py)"
 
 
-def _never_reopened(_window_id: int) -> None:
-    raise RuntimeError("the Which-key popup opens only as the launcher's wait ends, never in another float's place")
-
-
-KIND: Final = Kind("which-key popup", _never_reopened, gives_way_to_leader_chord=True)
-"""The popup's float kind. It never opens in another float's place (claim_unfloated), so it is never reopened; a
-Leader chord pressed in it, kitty's active window, takes its Target window, as in a Picker."""
+KIND: Final = Kind("which-key popup", gives_way_to_leader_chord=True)
+"""The popup's float kind. It never opens in another float's place (claim_unfloated); a Leader chord pressed in it,
+kitty's active window, takes its Target window, as in a Picker."""
 
 
 class LevelPipe:

@@ -18,17 +18,13 @@ from __future__ import annotations
 import json
 import os
 import unittest
-from collections.abc import Sequence
-from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
-from typing import Final, TypedDict, cast
+from typing import Final, cast
 
 from float_stub import SIZES
-from kitty_float.host import FLOAT_MARK
 from kitty_remote.live_testing import (
     QUIET_S,
-    REPO,
     Action,
     KeyPress,
     KeysHandled,
@@ -46,186 +42,24 @@ from picker_live import KITTEN as PICKER_KITTEN
 from picker_live import private_session_home
 from pickers.commands import TITLE as COMMAND_PALETTE
 from pickers.launcher import BINARY
-from which_key_live import FOCUSED, HELD, NEXT_TURN, LivePanesTestCase, open_stub_float, run_probe
+from which_key_live import (
+    DEMOTE_KITTEN,
+    DEMOTE_KITTEN_NAME,
+    FOCUSED,
+    HELD,
+    NEXT_TURN,
+    DemoteKittenRequest,
+    Demotion,
+    LivePanesTestCase,
+    kitten_lines,
+    open_stub_float,
+    run_probe,
+)
 
 OVERLAY_COLOUR: Final = "--color=background=#ff00ff"
 """The overlay's launch option: the magenta DEMOTE_KITTEN counts in a frame."""
 BOX_KEY: Final = "1"
 """float_stub's key asking for its 30x8 box."""
-DEMOTE_KITTEN_NAME: Final = "demote_float.py"
-DEMOTE_KITTEN: Final = '''\
-"""No-UI kitten for test_live_demoted_float.py: demotes the float over a Target window in one call, as a closing float
-does (ADR-0008, kitty_float.host.hand_back), logging what kitty does as JSON lines `[kind, payload]`.
-
-  kitten demote_float.py REQUEST
-
-REQUEST is a JSON file: `out` (the lines' file), `scripts` (the checkout's scripts/, where kitty_float is), `overlay`
-and `target` (window ids), `float_mark` (the tab attribute naming the float, kitty_float.host.FLOAT_MARK), `demote`
-(false: only log the first frame), `frame` (log how many of the overlay's magenta pixels the first frame kitty draws
-next shows) and `action` (a kitty action run against the Target window after the demotion, or null)."""
-import json
-import sys
-
-
-def main(args):
-    pass
-
-
-def log(out, kind, payload):
-    with open(out, "a") as lines:
-        lines.write(json.dumps([kind, payload]) + "\\n")
-
-
-def overlay_pixels(pixels):
-    """How many RGBA `pixels` are the overlay's magenta (#ff00ff)."""
-    return sum(1 for r, g, b in zip(pixels[0::4], pixels[1::4], pixels[2::4]) if r > 200 and g < 60 and b > 200)
-
-
-def snapshot(boss, mark, tab, overlay, target):
-    group = tab.windows.group_for_window(target)
-    return {
-        "active": boss.active_window.id,
-        "group": [window.id for window in group.windows],
-        "drawn": [
-            window.id for window, visible in tab.windows.iter_windows_with_visibility()
-            if visible and window in group.windows
-        ],
-        "target_visible": target.is_visible_in_layout,
-        "overlay_visible": overlay.is_visible_in_layout,
-        "float_mark": mark in vars(tab),
-        "pane_patched": "set_visible_in_layout" in vars(target),
-        "target_size": [target.screen.columns, target.screen.lines],
-    }
-
-
-def hear_focus(boss, out, overlay_id, heard):
-    """Log every focus change that reaches a window not yet heard (Window.actions_on_focus_change), and whether the
-    overlay was still in kitty's window map then."""
-    def changed(window, focused):
-        log(out, "focus", {"window": window.id, "focused": focused, "overlay_open": overlay_id in boss.window_id_map})
-
-    for window in boss.window_id_map.values():
-        if window.id not in heard:
-            heard.add(window.id)
-            window.actions_on_focus_change.append(changed)
-
-
-def handle_result(args, answer, target_window_id, boss):
-    with open(args[1]) as request_file:
-        request = json.load(request_file)
-    out, mark = request["out"], request["float_mark"]
-    overlay, target = boss.window_id_map[request["overlay"]], boss.window_id_map[request["target"]]
-    tab = target.tabref()
-
-    def first_frame(os_window_id, window_id, pixels, width, height):
-        log(out, "first_frame", overlay_pixels(pixels))
-
-    if not request["demote"]:
-        boss.request_thumbnail(target.os_window_id, first_frame, no_scaling=True)
-        return
-    sys.path.insert(0, request["scripts"])
-    try:
-        from kitty_float.host import hand_back  # the copy stub_float_kitten.py loaded, which made the float
-    finally:
-        sys.path.remove(request["scripts"])
-    heard = set()
-    hear_focus(boss, out, overlay.id, heard)
-    log(out, "before", snapshot(boss, mark, tab, overlay, target))
-    hand_back(boss, overlay)
-    log(out, "demoted", snapshot(boss, mark, tab, overlay, target))
-    if request["frame"]:
-        boss.request_thumbnail(target.os_window_id, first_frame, no_scaling=True)
-    if request["action"]:
-        boss.combine(request["action"], window_for_dispatch=target)
-        hear_focus(boss, out, overlay.id, heard)
-        log(out, "acted", snapshot(boss, mark, tab, overlay, target))
-
-    def removed(window):
-        log(out, "removed", {"active": boss.active_window.id, "float_mark": mark in vars(tab)})
-
-    overlay.actions_on_removal.append(removed)
-
-
-handle_result.no_ui = True
-'''
-
-
-class Snapshot(TypedDict):
-    """kitty's state as DEMOTE_KITTEN reads it in its call."""
-
-    active: int
-    """kitty's active window (Boss.active_window): where a key goes."""
-    group: list[int]
-    """The Target window's window group, bottom to top."""
-    drawn: list[int]
-    """The windows of that group kitty's layout draws (WindowList.iter_windows_with_visibility)."""
-    target_visible: bool
-    """The Target window's layout flag (Window.is_visible_in_layout)."""
-    overlay_visible: bool
-    float_mark: bool
-    """Whether the tab carries the float mark (kitty_float.host.FLOAT_MARK)."""
-    pane_patched: bool
-    """Whether the Float host's patch is on the Target window's set_visible_in_layout."""
-    target_size: list[int]
-    """The Target window's [columns, lines]."""
-
-
-class FocusHeard(TypedDict):
-    """A focus change that reached a window (Window.actions_on_focus_change)."""
-
-    window: int
-    focused: bool
-    overlay_open: bool
-    """Whether the overlay was still in kitty's window map: False once kitty removes it."""
-
-
-class Removal(TypedDict):
-    """kitty's state as it removes the overlay (Window.actions_on_removal), the window removed from its tab."""
-
-    active: int
-    float_mark: bool
-
-
-@dataclass(frozen=True, slots=True)
-class Demotion:
-    """What DEMOTE_KITTEN logged, in order."""
-
-    kinds: list[str]
-    """Each line's kind, in the order logged."""
-    before: Snapshot
-    demoted: Snapshot
-    """Just after the demotion, in the same call."""
-    acted: Snapshot | None
-    """Just after the action run in the demoting call; None without one."""
-    focus: list[FocusHeard]
-    first_frame: int | None
-    """The overlay's magenta pixels in the first frame kitty drew after the demotion; None unless asked for."""
-    removal: Removal
-
-    @classmethod
-    def read(cls, lines: Sequence[str]) -> Demotion:
-        logged = [cast("tuple[str, object]", tuple(json.loads(line))) for line in lines]
-        found = dict(logged)  # every kind but `focus` is logged at most once
-        return cls(
-            [kind for kind, _ in logged],
-            cast("Snapshot", found["before"]),
-            cast("Snapshot", found["demoted"]),
-            cast("Snapshot | None", found.get("acted")),
-            [cast("FocusHeard", payload) for kind, payload in logged if kind == "focus"],
-            cast("int | None", found.get("first_frame")),
-            cast("Removal", found["removed"]),
-        )
-
-    def focus_in_the_demoting_call(self) -> list[tuple[int, bool]]:
-        """The focus changes heard between the snapshots before and just after the demotion: (window, focused)."""
-        start, end = self.kinds.index("before"), self.kinds.index("demoted")
-        first = self.kinds[:start].count("focus")
-        heard = self.focus[first : first + self.kinds[start:end].count("focus")]
-        return [(event["window"], event["focused"]) for event in heard]
-
-    def focus_at_removal(self) -> list[FocusHeard]:
-        """The focus changes that reached a window once kitty had taken the overlay out of its window map."""
-        return [event for event in self.focus if not event["overlay_open"]]
 
 
 @skip_unless_live("WHICH_KEY_LIVE")
@@ -263,11 +97,12 @@ class DemotedFloatTestCase(LivePanesTestCase):
         """The float over the Target window demoted (DEMOTE_KITTEN), `action` run in the demoting call, then `after`
         handed to kitty in the same turn: what handing them to kitty did, and what the kitten logged once kitty
         removed the overlay."""
-        out, request = self.request(overlay, demote=True, action=action, frame=frame)
+        asked = DemoteKittenRequest(overlay, self.target, demote=True, action=action, frame=frame)
+        out, request = asked.write(self.scratch, next(self.runs))
         handled = self.kitty.handle_keys([HELD, FOCUSED, Action(f"kitten {self.kitten} {request}"), *after])
         self.assertTrue(wait_until(lambda: overlay not in self.kitty.window_ids()), "kitty never removed the overlay")
         kinds = ("removed", "first_frame") if frame else ("removed",)
-        demotion = Demotion.read(self.logged(out, kinds))
+        demotion = Demotion.read(kitten_lines(self, self.kitty, out, kinds))
         self.assertEqual(
             demotion.before["group"],
             [self.target, overlay],
@@ -277,34 +112,10 @@ class DemotedFloatTestCase(LivePanesTestCase):
 
     def first_frame_of(self, overlay: int) -> int:
         """The overlay's magenta pixels in the next frame kitty draws, the float left as it is."""
-        out, request = self.request(overlay, demote=False, action=None, frame=True)
+        out, request = DemoteKittenRequest(overlay, self.target, frame=True).write(self.scratch, next(self.runs))
         self.kitty.action("kitten", str(self.kitten), str(request))
-        (line,) = self.logged(out, ("first_frame",))
+        (line,) = kitten_lines(self, self.kitty, out, ("first_frame",))
         return cast("int", json.loads(line)[1])
-
-    def request(self, overlay: int, *, demote: bool, action: str | None, frame: bool) -> tuple[Path, Path]:
-        """DEMOTE_KITTEN's request file for `overlay` over the Target window, and the file it logs to."""
-        run = next(self.runs)
-        out, request = self.scratch / f"demotion-{run}.jsonl", self.scratch / f"demotion-{run}.json"
-        fields = {
-            "out": str(out),
-            "scripts": str(REPO / "scripts"),
-            "overlay": overlay,
-            "target": self.target,
-            "float_mark": FLOAT_MARK,
-        }
-        request.write_text(json.dumps({**fields, "demote": demote, "action": action, "frame": frame}))
-        return out, request
-
-    def logged(self, out: Path, kinds: Sequence[str]) -> list[str]:
-        """DEMOTE_KITTEN's lines in `out` once it has logged each of `kinds` and nothing more for QUIET_S."""
-
-        def complete() -> bool:
-            text = out.read_text() if out.exists() else ""
-            return all(f'["{kind}"' in text for kind in kinds)
-
-        self.assertTrue(wait_until(complete), f"the kitten never logged all of {kinds}: {self.kitty.log.read_text()}")
-        return settled(out.read_text, QUIET_S).splitlines()
 
 
 class DemotionTest(DemotedFloatTestCase):

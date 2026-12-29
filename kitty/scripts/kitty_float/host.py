@@ -29,11 +29,12 @@ kitty) are the only modules that touch them:
   would cross it. While the box shows, outlines it overlaps are sent to
   `set_borders_rects` square, drawn before the windows.
 - The tab is marked as floating the overlay (FLOAT_MARK): one float per tab.
-  Opening another in that tab closes the open one instead, so the patches on
-  the tab always come off in the order they went on. Each float has a Kind:
-  opening one of the same kind only closes it (its key toggles it); one of
-  another kind opens over the closed one's window once kitty has removed it
-  (one Picker's key over another switches Pickers over the same Target window).
+  Opening another in that tab closes the open one first, handing its window
+  back at once (hand_back, below), so the patches on the tab always come off
+  in the order they went on. Each float has a Kind: opening one of the same
+  kind only closes it (its key toggles it); one of another kind then opens over
+  the handed-back window in the same call (one Picker's key over another
+  switches Pickers over the same Target window).
 - A float's Kind also says whether it gives way to the Leader chord (a Picker
   does). Pressed in it, kitty's active window, the launcher's key closes it
   with nothing in its place, handing its window back at once (hand_back,
@@ -65,7 +66,6 @@ import traceback
 from collections.abc import Callable, Generator, Mapping, MutableSequence, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import partial
 from types import ModuleType
 from typing import Final, Protocol, cast, runtime_checkable
 
@@ -160,13 +160,10 @@ its decoded value or None)."""
 
 @dataclass(frozen=True, slots=True)
 class Kind:
-    """What a float is to the next one opened in its tab, and how to open it again."""
+    """What a float is to the next one opened in its tab."""
 
     name: str
     """Floats of one name are one key's: opening one while one floats closes that one instead (the key toggles it)."""
-    reopen: Callable[[int], None]
-    """Open this float over the window with this id, in the place of a float that has closed for it (Float.give_way).
-    Raises as opening it raises."""
     gives_way_to_leader_chord: bool
     """Whether the launcher's key pressed in it, kitty's active window, closes it, handing its Target window back,
     and the Leader chord takes that window (a Picker), or the chord targets the float's own window (a float that
@@ -401,11 +398,12 @@ class Claim:
 
 
 @runtime_checkable
-class _Floating(Protocol):
+class _HandingOver(Protocol):
     """The Float a tab floats (FLOAT_MARK), maybe made by another copy of this module: kitten_loading imports one per
-    kitten, so an isinstance check against this copy's Float would miss it."""
+    kitten, so an isinstance check against this copy's Float would miss it. A Float made by a copy from before the
+    switch at once lacks this (claim then asks its give_way_to_leader_chord)."""
 
-    def give_way(self, kind: Kind, error_title: str) -> None: ...
+    def hand_over(self) -> tuple[int, str]: ...
 
 
 @runtime_checkable
@@ -446,8 +444,8 @@ def hand_back(boss: FloatBoss, overlay: KittyWindow) -> None:
 
 @runtime_checkable
 class _GivingWayToLeaderChord(Protocol):
-    """The Float a tab floats, when its copy of this module knows the Leader chord. Kept apart from _Floating: a
-    Float made by an older copy lacks this, and claim must still find it, so a tab keeps one float."""
+    """The Float a tab floats, when its copy of this module knows the Leader chord. Kept apart from _HandingOver: a
+    Float made by an older copy lacks this, and a tab must keep one float all the same."""
 
     def give_way_to_leader_chord(self) -> tuple[int, str] | None: ...
 
@@ -489,28 +487,63 @@ def leader_chord_target(boss: FloatBoss, window_id: int, relied_on_by: str) -> L
 def claim(boss: FloatBoss, window_id: int, kind: Kind, error_title: str) -> Claim | None:
     """Window `window_id` and its tab, for a float of `kind` to open over now; None when nothing may open.
 
-    When the tab floats an overlay, that one closes and gives way to a float of `kind` when it is of another kind
-    (`error_title` names that one's failures). When the window names `kind` as the one that gave way to the float
-    whose picked action runs now (pressed_again), that key was pressed again: nothing opens.
-    Decides before anything is built for the float, so a toggle or a switch costs no open.
+    When the tab floats an overlay, that one closes first, handing its Target window back at once (Float.hand_over).
+    Of another kind (a switch), the claim is that Target window and its tab, for the float of `kind` to open over in
+    this call; that window closed meanwhile shows in kitty's error window under `error_title`, and nothing opens. Of
+    `kind` (its key pressed again, a toggle), nothing opens. When the window names `kind` as the one that gave way to
+    the float whose picked action runs now (pressed_again), that key was pressed again: nothing opens.
+    Decides before anything is built for the float, so a toggle costs no open.
     Raises KittyInternalsMissing when kitty's objects lack what the float patches.
     """
     pane, tab = _pane_and_tab(boss, window_id)
     floating = vars(tab).get(FLOAT_MARK)
-    if isinstance(floating, _Floating):
-        floating.give_way(kind, error_title)
-        return None
+    if floating is not None:
+        return _switch(boss, _hand_over(floating, tab, kind.name), kind, error_title)
     if vars(pane).get(GAVE_WAY_MARK) == kind.name:
         return None
     return Claim(pane, tab, kind)
 
 
+def _hand_over(floating: object, tab: KittyTab, kind_name: str) -> int | None:
+    """Close `floating`, the Float `tab` floats, for a float of the kind named `kind_name`, its Target window handed back
+    at once: that window's id for a float of another kind to open over in this call; None when nothing opens (the
+    same kind: its key toggles it).
+
+    A Float made by a copy of this module from before the switch at once (no hand_over) is asked through its
+    give_way_to_leader_chord: a switch only when that handed its window back, the tab floating nothing in this call
+    (a copy from before zero-wait issue 03 only marks its overlay for close, and the new float's patches must not go
+    on under its own). Otherwise it stays as its copy left it and nothing opens: transient, while a float opened
+    before an update of this module still floats in a running kitty."""
+    if isinstance(floating, _HandingOver):
+        handed = floating.hand_over()
+    elif isinstance(floating, _GivingWayToLeaderChord):
+        handed = floating.give_way_to_leader_chord()
+        if vars(tab).get(FLOAT_MARK) is floating:
+            return None
+    else:
+        return None
+    return None if handed is None or handed[1] == kind_name else handed[0]
+
+
+def _switch(boss: FloatBoss, target_id: int | None, kind: Kind, error_title: str) -> Claim | None:
+    """The claim for a float of `kind` over window `target_id`, which a float closing for it handed back; None when
+    nothing opens (no window, or one kitty closed: shown under `error_title`)."""
+    if target_id is None:
+        return None
+    if target_id not in boss.window_id_map:
+        boss.show_error(error_title, f"The window (id {target_id}) closed before the float could open over it.")
+        return None
+    pane, tab = _pane_and_tab(boss, target_id)
+    return Claim(pane, tab, kind)
+
+
 def claim_unfloated(boss: FloatBoss, window_id: int, kind: Kind) -> Claim | None:
     """Window `window_id` and its tab, for a float of `kind` to open over now; None while the tab floats anything,
-    which stays open: a float that opens only when nothing floats (the Which-key popup), never in another's place.
+    whichever copy of this module made it, which stays open: a float that opens only when nothing floats (the
+    Which-key popup), never in another's place.
     Raises KittyInternalsMissing when kitty's objects lack what the float patches."""
     pane, tab = _pane_and_tab(boss, window_id)
-    if isinstance(vars(tab).get(FLOAT_MARK), _Floating):
+    if vars(tab).get(FLOAT_MARK) is not None:
         return None
     return Claim(pane, tab, kind)
 
@@ -589,8 +622,6 @@ class Float:
         self._box: Box | None = None
         self._rendered = False
         self._closing = False
-        self._successor: Callable[[], None] | None = None
-        """What opens in this float's place once it has closed (give_way); None when nothing does."""
         self._patches = _Patches()
         # Bound before patching, so these stay kitty's own.
         self._set_overlay_geometry = overlay.set_geometry
@@ -614,15 +645,12 @@ class Float:
         self._overlay.actions_on_close.append(self._on_close)
         self._tab.relayout()
 
-    def give_way(self, kind: Kind, error_title: str) -> None:
-        """Close for a float of `kind` opening in the tab. Of this float's kind, only close: its key toggles it. Of
-        another, open that one over this float's window once this one has closed, its failures shown under
-        `error_title`. Asked again before kitty closed it, the last one asked for wins."""
-        if kind.name == self._kitty.kind.name:
-            self._successor = None
-        else:
-            self._successor = partial(_take_place, self._kitty.boss, self._pane.id, kind.reopen, error_title)
-        self._close()
+    def hand_over(self) -> tuple[int, str]:
+        """Close for a float opening in the tab or for the Leader chord, handing the window under it back at once
+        (hand_back): that window's id and this float's kind's name, plain values whichever copy of this module made
+        it."""
+        _ = self.hand_back(self._overlay)
+        return self._pane.id, self._kitty.kind.name
 
     def hand_back(self, overlay: object) -> bool:
         """Close to run something after this float, the window under it handed back at once (hand_back), when
@@ -651,18 +679,14 @@ class Float:
 
     def give_way_to_leader_chord(self) -> tuple[int, str] | None:
         """Close for a Leader chord pressed in this float, with nothing in its place, handing its Target window back
-        at once (hand_back): its Target window's id and its kind's name, plain values whichever copy of this module
-        made it. A float asked for before kitty closed it is dropped.
+        at once (hand_over): its Target window's id and its kind's name.
 
         None, left open, when its kind does not give way, or when its overlay is not kitty's active window: the
         Leader key was then pressed in another window of the tab, which the chord targets, so the popup of an ended
         chord, still closing, never draws a new chord back to its old Target window."""
-        kind = self._kitty.kind
-        if not (kind.gives_way_to_leader_chord and self._demoting_boss() is not None):
+        if not (self._kitty.kind.gives_way_to_leader_chord and self._demoting_boss() is not None):
             return None
-        self._successor = None
-        _ = self.hand_back(self._overlay)
-        return self._pane.id, kind.name
+        return self.hand_over()
 
     # -- kitty's callbacks: each failure closes the float -------------------------------------------------------
 
@@ -698,8 +722,6 @@ class Float:
 
     def _on_close(self, _overlay: KittyWindow) -> None:
         self._release()
-        if self._successor is not None:  # once kitty is done removing the overlay
-            self._kitty.internals.later(self._successor)
 
     # -- the float ---------------------------------------------------------------------------------------------
 
@@ -810,18 +832,6 @@ class _Patches:
     def undo(self) -> None:
         while self._undo:
             self._undo.pop()()
-
-
-def _take_place(boss: FloatBoss, window_id: int, reopen: Callable[[int], None], error_title: str) -> None:
-    """Open a float over window `window_id` with `reopen`, in the place of a float that closed for it; a failure shows
-    in kitty's error window under `error_title`."""
-    if window_id not in boss.window_id_map:
-        boss.show_error(error_title, f"The window (id {window_id}) closed before the float could open over it.")
-        return
-    try:
-        reopen(window_id)
-    except Exception as error:  # kitty's timer would only log it
-        boss.show_error(error_title, failure_report(error))
 
 
 def _ignore_layout_visibility(_visible: bool) -> None:
