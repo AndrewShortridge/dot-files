@@ -1,0 +1,26 @@
+---
+status: accepted
+---
+
+# The which-key popup opens on the turn after the press
+
+ADR-0007 started the popup only after 100 ms passed with the chord's mode still active and no key pressed (`WAIT_S` in `scripts/leader_chord/popup_wait.py`), so a chord typed quickly never paid for it. The popup is meant to appear as soon as the Leader key is pressed. So `WAIT_S` is 0: kitty's one-shot timer fires on the main loop's next turn after the press, and every chord typed by hand shows the popup. Keys that kitty dispatches in the same turn as the press (a macro, injected keys) finish the chord first and open nothing. `PopupWait` stays as it is (a key restarts it, it asks at most once per chord, the chord's end cancels it), so its timer remains the one place the popup opens.
+
+Each chord typed by hand now pays for the popup's open on kitty's main thread, on the tick after the press. Measured from the end of the wait to the first frame, that is a median of 5.37-5.63 ms (p90 6.9 ms or less; PRD issue 30, measured with a 100 ms wait). With the wait of 0 the bench measured 4.04 ms (p10 2.96, p90 5.02) from the end of the wait and 6.01 ms (p10 4.10, p90 7.46) from the press, against 106.57 ms from the press with the 100 ms wait (which-key zero wait, issue 07). A key typed during the open waits for it. With the popup on every chord, every leaf runs with the popup showing, and it runs at once only because of ADR-0008.
+
+The binary is looked up on every chord (one `stat`). The first chord that finds it missing, or from another build, ends with kitty's error window. Later chords run without the popup, and the error shows again only if the failure changes. Installing the binary brings the popup back with no reload. This replaces issue 23's rule that every pause shows the error again: with no pause left, that rule would end every chord. The launcher warms up as kitty starts (`scripts/picker_warmup_watcher.py`), so the first press after a start does not also pay 59-206 ms of imports and mode build.
+
+Accepted 2026-12-29 (which-key zero wait, issue 07), on the bench's table in the PRD's Further Notes (`.scratch/archive/which-key-zero-wait/PRD.md`), 617a19e (the 100 ms wait) against this design in one session, with three repeats. The popup's first frame is written a median 6.01 ms after the press (617a19e: 106.57 ms), 4.04 ms after the end of the wait (p90 5.02, in line with issue 30), and within 16 ms of it in 30 of 30 rounds. A leaf pressed with the popup showing runs a median 2.55 ms after its key, inside the key's dispatch in 30 of 30 rounds (ADR-0008). A chord typed in the press's own turn opens nothing, and the zero wait itself costs it nothing measurable: against the same code with a 100 ms wait it ran 4.54 against 4.47 ms over 30 rounds, and with kitty's CPU hot −0.009, +0.039 and +0.029 ms per chord; a null control gave 4.42 against 4.42 ms (issue 07's first validation). What did cost it was issue 05's larger Leader chord kitten, which kitty compiles on every key: 0.15-0.30 ms per chord, hot. Issue 07 moved the warm-up's entry out of the kitten into the launcher, and the chord now runs, hot, level with 617a19e: 1.85, 1.77 and 1.93 against 1.91, 2.04 and 2.01 ms in the three recorded runs (the press and `z` together), and −0.24 to +0.15 ms from it (median −0.02) in 17 further runs of issue 07's revalidation, where two identical trees differed by up to 0.33 ms in a run; the tree before the fix ran 0.19-0.35 ms above this design in 5 of 5. Over 30 rounds its median fell within 617a19e's spread in 2 of 4 like-for-like sessions before that fix and in 4 of 4 after (recorded: 3.99 ms against 4.38 ms, p90 5.73); the figure is bimodal and a 30-round median lands in either mode, so the hot runs are the paired figure. The first press after kitty starts runs a median 2.10 ms after the press with the warm-up, within the warm press's spread (p90 5.43; 617a19e: 59.62 ms).
+
+## Considered Options
+
+- **A 100 ms wait** (as built). A pause shows the popup and a fast chord never pays for it, but the popup never appears as soon as the key is pressed.
+- **A 30-50 ms wait.** It looks immediate and fast chords skip the popup, but a pause still has to be long enough to count, and a Picker that gives way at the press still races it on the first press after a start.
+- **Open the popup inside the press.** It shows even for keys sent together, but it adds about 5.5 ms to the press before kitty reads the next key, and opens a popup for every macro.
+- **Keep a popup process warm as a hidden overlay** and show it by moving it to the top of its group. An overlay belongs to one window group while the Target window changes from chord to chord, kitty has no supported way to move a window between groups, the float host allows one float per tab, and it would save about 4 ms, less than a 16 ms frame.
+
+## Consequences
+
+- ADR-0007's "the rest is paid only when the popup shows" now applies to every chord typed by hand.
+- A fast chord shows the popup for at least one frame.
+- The tests that pin a pause (`RestartedWaitTest`, the `GAP` and `UNDER_THE_WAIT` pauses, `LevelChangeTest`'s pause of half the wait, `WAIT_S == 0.1` in `test_launcher_popup.py`, `MissingBinaryTest`) instead pin the turn after the press and the error shown once.

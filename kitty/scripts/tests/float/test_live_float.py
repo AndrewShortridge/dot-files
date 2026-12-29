@@ -37,11 +37,9 @@ from kitty_remote.live_testing import (
     skip_unless_live,
     wait_until,
 )
-from which_key_live import bottom_right_box, largest_box_of, run_probe
+from which_key_live import STUB, STUB_FLOAT_KITTEN, bottom_right_box, largest_box_of, open_stub_float, run_probe
 
 HERE: Final = Path(__file__).resolve().parent
-STUB_FLOAT_KITTEN: Final = HERE / "stub_float_kitten.py"
-STUB: Final = HERE / "float_stub.py"
 COUNTER: Final = HERE / "winch_counter.py"
 REAL_OPTIONS: Final = (
     "enabled_layouts",
@@ -131,12 +129,7 @@ class LiveFloatTestCase(LiveKittyTestCase):
     def open_float(self) -> int:
         """Float the stub over the focused pane (STUB_FLOAT_KITTEN); the overlay's id once the stub runs."""
         self.stub_log = self.scratch / f"stub-{next(self.stub_runs)}.log"
-        before = self.kitty.window_ids()
-        self.kitty.action("kitten", str(STUB_FLOAT_KITTEN), sys.executable, str(STUB), str(self.stub_log))
-        overlay = self.kitty.opened_since(before)
-        assert overlay is not None, "the float host opened no overlay"
-        self.assertTrue(wait_until(lambda: self.stub_log.exists() and "size" in self.stub_log.read_text()))
-        return overlay
+        return open_stub_float(self.kitty, self.stub_log)
 
     def stub_sizes(self) -> list[tuple[int, int]]:
         lines = self.stub_log.read_text().splitlines()

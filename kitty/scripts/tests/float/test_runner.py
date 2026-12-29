@@ -1,14 +1,14 @@
-"""The float's run path over the float host's fake kitty: what RunAfterClose runs against the Target window once the
-float has closed, combine_against and require_combine, as the Pickers' launcher and the Leader chord's launcher use
-them."""
+"""The float's run path over the float host's fake kitty: what RunAfterClose runs against the Target window as the
+float closes, handing the Target window back at once, combine_against and require_combine, as the Pickers' launcher
+and the Leader chord's launcher use them."""
 
 from __future__ import annotations
 
 import unittest
 from functools import partial
 
-from float_fakes import PANE_ID, ActionRunningBoss, Kitty
-from kitty_float.host import GAVE_WAY_MARK, KittyInternalsMissing, KittyWindow
+from float_fakes import PANE_ID, ActionRunningBoss, AsItRan, Kitty, as_it_runs
+from kitty_float.host import FLOAT_MARK, GAVE_WAY_MARK, KittyInternalsMissing, KittyWindow
 from kitty_float.runner import RunAfterClose, combine_against, require_combine
 
 TITLE = "float failed"
@@ -23,7 +23,7 @@ class Runner:
 
     def __init__(self) -> None:
         self.kitty = Kitty()
-        self.boss = ActionRunningBoss(self.kitty.boss.window_id_map)
+        self.boss = ActionRunningBoss(self.kitty.boss.window_id_map, active_window_id=PANE_ID)
         self.kitty.boss = self.boss
         self.overlay = self.kitty.open_overlay()
         self.after = RunAfterClose(self.boss, PANE_ID, TITLE, self.kitty.ticks.later)
@@ -42,15 +42,33 @@ class RunTest(unittest.TestCase):
     def setUp(self) -> None:
         self.runner = Runner()
 
-    def test_a_run_closes_the_overlay_then_runs_the_action_against_the_target_window(self) -> None:
+    def test_a_run_hands_the_target_window_back_then_runs_the_action_against_it_in_the_same_call(self) -> None:
+        seen = as_it_runs(self.runner.kitty, self.runner.boss, "neighboring_window left")
         show = self.runner.after.show
         act = partial(combine_against, self.runner.boss, "neighboring_window left", show=show, replaced=None)
+
         self.runner.after.run(self.runner.overlay, "`neighboring_window left`", act)
+
+        self.assertEqual(self.runner.boss.ran, [("neighboring_window left", self.runner.kitty.pane)])
+        self.assertEqual(seen, [AsItRan(PANE_ID, True, False, True, True)], "the float was not handed back as it ran")
+        # Released before the reorder: the Target window drawn at once (issue 01's probe).
+        self.assertEqual(self.runner.boss.reorders, [(PANE_ID, False, False)])
         self.assertEqual(self.runner.boss.closing, [self.runner.overlay])
         self.runner.kitty.close(self.runner.overlay)
-        self.assertEqual(self.runner.boss.ran, [])  # not while kitty closes the overlay
         self.runner.kitty.tick()
         self.assertEqual(self.runner.boss.ran, [("neighboring_window left", self.runner.kitty.pane)])
+        self.assertEqual((self.runner.boss.active_window_id, self.runner.boss.errors), (PANE_ID, []))
+
+    def test_a_close_hands_back_once_with_nothing_run_and_a_request_after_it_still_runs_at_once(self) -> None:
+        acted: list[KittyWindow] = []
+        self.runner.after.close(self.runner.overlay)
+        self.assertEqual(self.runner.boss.active_window_id, PANE_ID)
+
+        self.runner.after.run(self.runner.overlay, "`close_window`", acted.append)
+
+        self.assertEqual(acted, [self.runner.kitty.pane])
+        self.assertEqual(self.runner.boss.reorders, [(PANE_ID, False, False)])
+        self.assertEqual(self.runner.boss.closing, [self.runner.overlay])
         self.assertEqual(self.runner.boss.errors, [])
 
     def test_only_the_first_request_counts(self) -> None:
@@ -69,17 +87,27 @@ class FailureTest(unittest.TestCase):
     def setUp(self) -> None:
         self.runner = Runner()
 
-    def test_a_vanished_target_window_shows_an_error_and_runs_nothing(self) -> None:
-        act = partial(combine_against, self.runner.boss, "close_window", show=self.runner.after.show, replaced=None)
-        self.runner.after.run(self.runner.overlay, "`close_window`", act)
-        self.runner.kitty.close(self.runner.overlay)
+    def test_a_vanished_target_window_shows_an_error_at_once_and_runs_nothing(self) -> None:
         del self.runner.boss.window_id_map[PANE_ID]
-        self.runner.kitty.tick()
+        act = partial(combine_against, self.runner.boss, "close_window", show=self.runner.after.show, replaced=None)
+
+        self.runner.after.run(self.runner.overlay, "`close_window`", act)
+
         self.assertEqual(
             self.runner.boss.errors,
             [(TITLE, f"The Target window (id {PANE_ID}) closed before `close_window` could run.")],
         )
         self.assertEqual(self.runner.boss.ran, [])
+        self.assertEqual(self.runner.boss.reorders, [], "nothing to hand back to")
+        self.assertEqual(self.runner.boss.closing, [self.runner.overlay])
+        self.assertNotIn(FLOAT_MARK, vars(self.runner.kitty.tab))
+
+    def test_a_failure_shows_at_once_with_the_target_window_handed_back(self) -> None:
+        self.runner.after.fail(self.runner.overlay, "the binary refused the level")
+
+        self.assertEqual(self.runner.boss.errors, [(TITLE, "the binary refused the level")])
+        self.assertEqual(self.runner.boss.active_window_id, PANE_ID, "the error would open over the dying overlay")
+        self.assertEqual(self.runner.boss.closing, [self.runner.overlay])
 
     def test_an_action_kitty_runs_nothing_for_shows_an_error(self) -> None:
         self.runner.boss.consumed = False
@@ -121,6 +149,7 @@ class FailureTest(unittest.TestCase):
         self.runner.kitty.tick()
         self.assertEqual(self.runner.boss.errors, [(TITLE, "the binary exited")])
         self.assertEqual((self.runner.boss.closing, self.runner.kitty.ticks.pending), ([], []))
+        self.assertEqual(self.runner.boss.reorders, [])
 
     def test_a_boss_that_cannot_run_actions_is_named(self) -> None:
         with self.assertRaisesRegex(KittyInternalsMissing, r"^kitty has no `Boss\.combine`, which the launcher"):
@@ -164,53 +193,6 @@ class PressedAgainTest(unittest.TestCase):
         self.runner.run(GO_TO_WORKSPACE, replaced=" ".join(WORKSPACES))
         self.assertNotIn(GAVE_WAY_MARK, vars(self.runner.kitty.pane))
         ((title, report),) = self.runner.boss.errors
-        self.assertEqual(title, TITLE)
-        self.assertIn("broken on purpose", report)
-
-
-class GoneTest(unittest.TestCase):
-    """RunAfterClose.run's `gone`: what its caller does in place of the act when the Target window closed first."""
-
-    def setUp(self) -> None:
-        self.runner = Runner()
-        self.after = self.runner.after
-        self.overlay = self.runner.overlay
-        self.acted: list[KittyWindow] = []
-        self.gone: list[None] = []
-
-    def run_then_close(self) -> None:
-        self.after.run(self.overlay, "`close_window`", self.acted.append, gone=lambda: self.gone.append(None))
-        self.runner.kitty.close(self.overlay)
-
-    def test_with_the_target_window_closed_first_the_error_shows_then_gone_is_called_once_and_nothing_acts(
-        self,
-    ) -> None:
-        self.run_then_close()
-        del self.runner.boss.window_id_map[PANE_ID]
-        self.runner.kitty.tick()
-
-        self.assertEqual(
-            self.runner.boss.errors,
-            [(TITLE, f"The Target window (id {PANE_ID}) closed before `close_window` could run.")],
-        )
-        self.assertEqual((self.acted, self.gone), ([], [None]))
-
-    def test_with_the_target_window_there_it_acts_and_gone_is_never_called(self) -> None:
-        self.run_then_close()
-        self.runner.kitty.tick()
-
-        self.assertEqual((self.acted, self.gone, self.runner.boss.errors), ([self.runner.kitty.pane], [], []))
-
-    def test_a_gone_that_raises_shows_its_traceback(self) -> None:
-        def broken() -> None:
-            raise RuntimeError("broken on purpose")
-
-        self.after.run(self.overlay, "`close_window`", self.acted.append, gone=broken)
-        self.runner.kitty.close(self.overlay)
-        del self.runner.boss.window_id_map[PANE_ID]
-        self.runner.kitty.tick()
-
-        (_closed, (title, report)) = self.runner.boss.errors
         self.assertEqual(title, TITLE)
         self.assertIn("broken on purpose", report)
 

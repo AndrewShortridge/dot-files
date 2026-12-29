@@ -115,7 +115,7 @@ The `ctrl+space` key sequence, one key per level of the **Chord spec**.
 _Avoid_: leader key, prefix chord
 
 **Which-key popup**:
-The box that lists the next keys of a **Leader chord** with their descriptions, shown when a chord pauses.
+The box that lists the next keys of a **Leader chord** with their descriptions, shown as soon as the Leader key is pressed and kept until the chord ends; a chord whose keys all arrive at once ends before it shows.
 _Avoid_: which-key kitten, which-key overlay, drawer (a Drawer is a summoned terminal), menu
 
 ## Example dialogue

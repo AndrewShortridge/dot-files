@@ -42,6 +42,8 @@ _ACTION: Final = attrgetter("action")
 _NODE: Final = attrgetter("node")
 _CHORD_TRIE: Final = "chord_trie.py"
 _NAVIGATION: Final = "which_key_nav.py"
+CHORD_SPEC_MODULE: Final = "_leader_chord_spec"
+"""The module name a build loads the Chord spec under."""
 
 Stamp = tuple[str, str, str, str, frozenset[tuple[str, int, int]]]
 """The mode's name, its key action for an empty key name, its shortcut action for an empty action, its Leader key,
@@ -91,7 +93,7 @@ class ChordSpecFile:
         search = (spec.parent, _SCRIPTS_DIR)
         chord_trie = _load("_leader_chord_trie", spec.with_name(_CHORD_TRIE), search)
         build = cast("Callable[[object], ChordNode]", chord_trie.build)
-        chord_spec: object = getattr(_load("_leader_chord_spec", spec, search), "SPEC", None)
+        chord_spec: object = getattr(_load(CHORD_SPEC_MODULE, spec, search), "SPEC", None)
         navigation = _load("_leader_chord_navigation", spec.with_name(_NAVIGATION), search)
         tokens = _ending_tokens(navigation, self.leader_key)
         # The level shows keys as the reducer reads them: through the chord_keys copy it imported.

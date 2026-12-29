@@ -41,8 +41,8 @@ The binary reports once its first frame is written; nothing waits for that repor
 heard (Esc, a kitty shortcut or a focus loss handled while kitty is still opening the popup or within a few
 milliseconds of its first frame, a binary that died before drawing, a refused level) writes its line with the
 launcher's stamps alone, and a report heard after the line was written is dropped. A chord whose popup never opened
-(typed without a pause, its tab floating something, the binary not installed, an open that failed) has no `popup`
-part: its line is the line it had before the popup was traced.
+(its keys all in the press's own turn, its tab floating something, the binary not installed, an open that failed) has
+no `popup` part: its line is the line it had before the popup was traced.
 
 The line goes to the log in one write to a file opened to append: lines of overlapping writers stay whole. The append
 runs inside kitty's process, so it never waits and never raises: the log is opened non-blocking (a FIFO nobody reads
@@ -81,7 +81,7 @@ class Ending(Enum):
     that gave way to the chord."""
     CANCELLED = "cancelled"
     """The chord ended with nothing of its own run: Esc, a Leader key, Backspace at the root, a kitty shortcut, the
-    Target window losing focus or closing, or closed before its leaf ran."""
+    Target window losing focus or closing."""
     FAILED = "failed"
     """kitty ran nothing for the leaf, or the launcher failed: a call that raised, a kitty internal missing, a press
     over no window, a mode taken off kitty's stack by something else, or the launcher's source changing mid-chord."""

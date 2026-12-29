@@ -6,15 +6,18 @@ from __future__ import annotations
 
 import itertools
 import os
+import runpy
 import shlex
 import sys
 import tempfile
 import time
+import tokenize
 import unittest
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal, NamedTuple
+from types import ModuleType
+from typing import Final, Literal, NamedTuple, cast
 from unittest import mock
 
 import leader_chord_kitten
@@ -30,15 +33,30 @@ from leader_chord_fakes import (
     ChordBoss,
     FakeKeyMapOptions,
     FakeMode,
+    FakeTimers,
+    chord_spec_file,
+    edit_chord_spec,
+    fast_data_types,
     kitty_options_utils,
+    scratch_kitten,
 )
 
 KITTEN: Final = str(REPO / "scripts" / "leader_chord_kitten.py")
 """The kitten's path as the map writes it."""
 TITLE: Final = "Leader chord failed"
-MODE_NAME: Final = "leader_chord"
+WARM_UP_TITLE: Final = "Leader chord warm-up failed"
+PALETTE_WARM_UP_TITLE: Final = "Command palette warm-up failed"
 MISSING: Final = "which the Leader chord's launcher (scripts/leader_chord) relies on"
 USAGE: Final = "usage: leader_chord_kitten.py [key KEY_NAME | shortcut ENCODED_ACTION]"
+KITTEN_TOKEN_BUDGET: Final = 260
+"""The kitten's tokens at 617a19e, before issue 05 (comments, line breaks and indents left out; a docstring is one).
+kitty compiles the kitten afresh on every key (kittens/runner.py:59-63), twice per fast chord, at a cost that follows
+its tokens, not its bytes: on kitty 0.51.1's Python 3.14.10, 0.26 ms at 260 tokens; issue 05's 347 tokens cost
+0.37 ms, +0.22 ms per chord (which-key zero wait, issue 07). Raise it only with a bench showing the cost."""
+UNCOUNTED_TOKENS: Final = frozenset(
+    {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
+)
+"""The tokens KITTEN_TOKEN_BUDGET leaves out, which cost nothing to compile."""
 
 
 @dataclass(frozen=True)
@@ -174,14 +192,14 @@ class LeaderChordKittenTest(KittenTestCase):
         encoded = kitten_arguments.shortcut_action(KITTEN, "new_tab").split()[-1]
         for args in (["key", "c"], ["shortcut", encoded]):
             with self.subTest(args=args):
-                self.boss.mappings.keyboard_mode_stack.append(FakeMode(MODE_NAME))
+                self.boss.mappings.keyboard_mode_stack.append(FakeMode(leader_chord_kitten.MODE_NAME))
                 with mock.patch.object(leader_chord_kitten, "current_app", return_value=None):
                     leader_chord_kitten.handle_result([KITTEN, *args], None, TARGET_ID, self.boss)
 
                 self.assertEqual((self.boss.ran, self.boss.mappings.keyboard_mode_stack), ([], []))
 
     def test_a_failure_past_the_launchers_own_guard_still_ends_the_mode_and_is_raised_to_kitty(self) -> None:
-        self.boss.mappings.keyboard_mode_stack.append(FakeMode(MODE_NAME))
+        self.boss.mappings.keyboard_mode_stack.append(FakeMode(leader_chord_kitten.MODE_NAME))
         with (
             mock.patch.object(launcher.LeaderChordKitten, "call", side_effect=RuntimeError("broken on purpose")),
             mock.patch.object(leader_chord_kitten, "current_app", return_value=launcher),
@@ -194,7 +212,7 @@ class LeaderChordKittenTest(KittenTestCase):
     def test_a_key_whose_launcher_raises_still_ends_the_mode(self) -> None:
         for error in (RuntimeError("broken on purpose"), KittyInternalsMissing("Boss.broken_on_purpose")):
             boss = ChordBoss({})
-            boss.mappings.keyboard_mode_stack.append(FakeMode(MODE_NAME))
+            boss.mappings.keyboard_mode_stack.append(FakeMode(leader_chord_kitten.MODE_NAME))
             with (
                 self.subTest(error=type(error).__name__),
                 mock.patch.object(launcher, "key_in_kitty", side_effect=error),
@@ -205,6 +223,127 @@ class LeaderChordKittenTest(KittenTestCase):
                 self.assertEqual(boss.mappings.keyboard_mode_stack, [])
                 self.assertEqual([title for title, _ in boss.errors], [TITLE])
                 self.assertIn(str(error), boss.errors[0][1])
+
+
+class KittenBudgetTest(unittest.TestCase):
+    def test_the_kitten_kitty_compiles_on_every_key_holds_no_more_code_than_before_the_warm_up(self) -> None:
+        with Path(KITTEN).open(encoding="utf-8") as kitten:
+            tokens = sum(token.type not in UNCOUNTED_TOKENS for token in tokenize.generate_tokens(kitten.readline))
+
+        self.assertLessEqual(tokens, KITTEN_TOKEN_BUDGET)
+
+
+class LeaderChordKittenWarmUpTest(KittenTestCase):
+    """LeaderChordKitten.warm_up, as the warm-up watcher calls it, then kitty's presses of the kitten and the keys the
+    mode hands back, all reaching one launcher."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.warming = launcher.LeaderChordKitten(
+            leader_chord_kitten.MODE_NAME, leader_chord_kitten.LEADER_KEY, WARM_UP_TITLE
+        )
+        self.pressing = launcher.LeaderChordKitten(leader_chord_kitten.MODE_NAME, leader_chord_kitten.LEADER_KEY, TITLE)
+        self.enterContext(mock.patch.dict(sys.modules, kitty_options_utils()))
+        self.enterContext(mock.patch.object(launcher, "LAUNCHER", launcher.Launcher()))  # one, from the warm-up on
+
+    def run_kitten(self, definition: str) -> None:
+        """kitty running the mode's `kitten <path> key <name>`, its launcher this test's."""
+        _, *args = shlex.split(definition)
+        self.assertTrue(self.pressing.call(self.boss, TARGET_ID, args, None))
+
+    def test_a_warm_up_that_fails_shows_kittys_error_window_and_the_first_press_still_works(self) -> None:
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="leader-chord-test-")))
+        spec = chord_spec_file(scratch, [{"key": "c", "action": "close_window", "desc": "close"}]).spec
+        kitten = scratch_kitten(scratch)
+        working = spec.read_text()
+        edit_chord_spec(spec, "raise RuntimeError('broken on purpose')")
+
+        self.warming.warm_up(self.boss, kitten)
+        stack_after_warm_up = list(self.boss.mappings.keyboard_mode_stack)
+        spec.write_text(f"{working}\n# fixed\n")
+        pushed = self.pressing.call(self.boss, TARGET_ID, [kitten], None)
+        stack_after_press = len(self.boss.mappings.keyboard_mode_stack)
+        consumed = self.boss.mappings.dispatch_possible_special_key("c")
+
+        ((title, report),) = self.boss.errors
+        self.assertEqual(title, WARM_UP_TITLE)
+        self.assertIn("RuntimeError: broken on purpose", report)
+        self.assertEqual(stack_after_warm_up, [])
+        self.assertEqual((pushed, stack_after_press, consumed), (True, 1, True))
+        self.assertEqual(self.boss.ran, [("close_window", self.target)])
+        self.assertEqual(self.boss.mappings.keyboard_mode_stack, [])
+
+    def test_a_warm_up_of_the_kitten_named_through_dot_dot_is_the_build_the_maps_path_presses(self) -> None:
+        self.warming.warm_up(self.boss, f"{REPO}/scripts/../scripts/leader_chord_kitten.py")
+        with mock.patch.object(launcher, "build_mode", side_effect=AssertionError("the press built the mode")):
+            pushed = self.pressing.call(self.boss, TARGET_ID, [KITTEN], None)
+        consumed = self.boss.mappings.dispatch_possible_special_key("c")
+
+        self.assertEqual((pushed, consumed), (True, True))
+        self.assertEqual(self.boss.ran, [("close_window", self.target)])
+        self.assertEqual((self.boss.errors, self.boss.mappings.keyboard_mode_stack), ([], []))
+
+
+def run_warm_up_watcher(boss: object) -> None:
+    """kitty loading the warm-up watcher (runpy.run_path, kitty launch.py:609) and then running its timer, as kitty's
+    next main-loop turn would. Run it inside mock.patch.dict(sys.modules): it puts a kitty.fast_data_types there (and a
+    kitty, unless one is there), and what the warm-ups load stays there for the presses after it."""
+    timers = FakeTimers()
+    sys.modules.setdefault("kitty", ModuleType("kitty"))
+    sys.modules["kitty.fast_data_types"] = fast_data_types(timers)
+    watcher = runpy.run_path(str(REPO / "scripts" / "picker_warmup_watcher.py"), run_name="__kitty_watcher__")
+    cast("Callable[[object, object], None]", watcher["on_load"])(boss, {})
+    timers.expire()
+
+
+class WarmUpWatcherTest(KittenTestCase):
+    """The warm-up watcher as kitty loads it, then kitty's presses. The Command palette's warm-up runs first and fails
+    in this fake kitty, which has no kitty.launch, under its own title."""
+
+    def leader_chord_errors(self) -> list[tuple[str, str]]:
+        """What kitty's error window showed under any title but the Command palette warm-up's."""
+        return [error for error in self.boss.errors if error[0] != PALETTE_WARM_UP_TITLE]
+
+    def test_outside_kitty_the_missing_module_shows_under_the_warm_ups_own_title_and_nothing_is_pushed(self) -> None:
+        with mock.patch.dict(sys.modules):  # outside kitty: no kitty.options.utils
+            run_warm_up_watcher(self.boss)
+
+        self.assertEqual(
+            self.leader_chord_errors(), [(WARM_UP_TITLE, f"kitty has no `kitty.options.utils`, {MISSING}")]
+        )
+        self.assertEqual(self.boss.mappings.keyboard_mode_stack, [])
+
+    def test_the_first_press_after_the_warm_up_builds_no_mode_and_a_root_leaf_runs(self) -> None:
+        with mock.patch.dict(sys.modules, kitty_options_utils()):
+            run_warm_up_watcher(self.boss)
+            stack_after_warm_up = list(self.boss.mappings.keyboard_mode_stack)
+            loaded = sys.modules["leader_chord.launcher"]  # the copy the warm-up loaded, which the press reuses
+            with mock.patch.object(loaded, "build_mode", side_effect=AssertionError("the press built the mode")):
+                self.press()
+            pressed = sys.modules["leader_chord.launcher"]  # the copy the press ran
+            consumed = self.boss.mappings.dispatch_possible_special_key("c")
+
+        self.assertIs(pressed, loaded)
+        self.assertEqual(stack_after_warm_up, [])
+        self.assertTrue(consumed)
+        self.assertEqual(self.boss.ran, [("close_window", self.target)])
+        self.assertEqual((self.leader_chord_errors(), self.boss.mappings.keyboard_mode_stack), ([], []))
+
+    def test_a_leader_chord_kitten_that_fails_to_import_shows_under_the_warm_ups_title_and_the_palettes_still_runs(
+        self,
+    ) -> None:
+        broken = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="leader-chord-test-")))
+        (broken / "leader_chord_kitten.py").write_text("raise RuntimeError('broken on purpose')\n")
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", [str(broken), *sys.path]):
+            del sys.modules["leader_chord_kitten"]  # this module imported the working one
+            run_warm_up_watcher(self.boss)
+
+        (palette_title, palette_report), (leader_title, leader_report) = self.boss.errors
+        # The Command palette's warm-up ran first: it reached its kitty internals, which this fake kitty lacks.
+        self.assertEqual(palette_title, PALETTE_WARM_UP_TITLE)
+        self.assertRegex(palette_report, r"^kitty has no `kitty\.launch`")
+        self.assertEqual(leader_title, WARM_UP_TITLE)
+        self.assertIn("RuntimeError: broken on purpose", leader_report)
 
 
 class KittyShortcutKittenTest(KittenTestCase):
@@ -239,7 +378,7 @@ class KittyShortcutKittenTest(KittenTestCase):
         for encoded in ("abc", "_w==", "YW!Jj"):
             with self.subTest(encoded=encoded):
                 self.boss.errors.clear()
-                self.boss.mappings.keyboard_mode_stack.append(FakeMode(MODE_NAME))
+                self.boss.mappings.keyboard_mode_stack.append(FakeMode(leader_chord_kitten.MODE_NAME))
 
                 leader_chord_kitten.handle_result([KITTEN, "shortcut", encoded], None, TARGET_ID, self.boss)
 
@@ -289,7 +428,7 @@ class KittenTraceTest(KittenTestCase):
             )
         self.press()
         self.press()  # by remote control, the chord's mode still on kitty's stack: the press takes it off
-        self.boss.mappings.pop_keyboard_mode_if_is(MODE_NAME)  # something else takes the mode off
+        self.boss.mappings.pop_keyboard_mode_if_is(leader_chord_kitten.MODE_NAME)  # something else takes the mode off
         self.press()  # the held chord's mode already gone
         self.assertTrue(self.boss.mappings.dispatch_possible_special_key("escape"))
         leader_chord_kitten.handle_result([KITTEN], None, 0, self.boss)  # a press over no window: pushes nothing

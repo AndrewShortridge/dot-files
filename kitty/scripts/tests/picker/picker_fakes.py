@@ -129,6 +129,24 @@ def kitty_tab(
     return FakeKittyTab(window_list, title, name, active_window, tab_id)
 
 
+@dataclass
+class BareBoss:
+    """kitty's Boss with only what any Picker's launch relies on (PickerBoss: the float's part and Boss.combine): it
+    neither lists, finds, focuses nor names windows, nor runs remote-control commands, so a source names each part it
+    lacks. Unlike the float host's fakes (float_fakes.FakeBoss), which focus and name windows as kitty does."""
+
+    window_id_map: dict[int, FakeWindow] = field(default_factory=dict[int, FakeWindow])
+
+    def show_error(self, title: str, msg: str) -> None:
+        raise AssertionError(f"kitty's error window showed {title}: {msg}")
+
+    def mark_window_for_close(self, q: KittyWindow) -> None:
+        raise AssertionError(f"window {q.id} was marked for close")
+
+    def combine(self, action_definition: str, window_for_dispatch: KittyWindow | None = None) -> bool:
+        raise AssertionError(f"`{action_definition}` ran")
+
+
 def float_windows(*window_ids: int) -> dict[int, FakeWindow]:
     """kitty's window_id_map holding windows `window_ids`, as the float host's fakes."""
     tab = FakeTab(FakeBordersModule())
@@ -150,7 +168,11 @@ class WindowsBoss(ActionRunningBoss):
         return iter(self.tab_managers)
 
     def set_active_window(
-        self, window: KittyWindow, switch_os_window_if_needed: bool = False, *, activation_token: str = ""
+        self,
+        window: KittyWindow,
+        switch_os_window_if_needed: bool = False,
+        for_keep_focus: bool = False,
+        activation_token: str = "",
     ) -> None:
         self.log.append(("focus", window.id, switch_os_window_if_needed))
         self.activation_tokens.append(activation_token)
@@ -167,14 +189,6 @@ class RemoteWindowsBoss(WindowsBoss):
 
 SWITCH_TO_BETA: Final = ("remote", "action", "goto_session workspaces/beta.kitty-session")
 """The Workspaces port's switch to beta, as a RemoteWindowsBoss logs it."""
-
-
-@dataclass
-class ActivatingBoss(RemoteWindowsBoss):
-    """A RemoteWindowsBoss that also names the window it counts active (`Boss.active_window`), as a click on a waiting
-    notification reads it."""
-
-    active_window: KittyWindow | None = None
 
 
 @dataclass
@@ -353,7 +367,8 @@ class FloatHost(Generic[BossT]):
         return sorted(self.runtime_dir.glob(f"{ROW_FILE_PREFIX}*"))
 
     def reply(self, value: str) -> None:
-        """The binary replies, then exits: kitty closes the overlay, then runs what was left for later."""
+        """The binary replies (a run runs at once against the Target window handed back), then exits: kitty removes
+        the overlay, then runs what was left for later."""
         overlay = self.overlay()
         overlay.set_user_var(REPLY_VAR, value)
         self.kitty.close(overlay)

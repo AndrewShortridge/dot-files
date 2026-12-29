@@ -10,6 +10,7 @@ from float_fakes import PANE_ID, ActionRunningBoss, Kitty
 from kitty_float.host import KittyInternalsMissing
 from kitty_workspaces.adapter import RECIPE_SUFFIX
 from kitty_workspaces.fakes import FakeWorkspaces, snapshot
+from picker_fakes import BareBoss
 from pickers.files import visible_stems
 from pickers.protocol import Field
 from pickers.source import Opening
@@ -96,7 +97,7 @@ class RecipeNamesTest(unittest.TestCase):
 
 class SourceTest(unittest.TestCase):
     def test_a_boss_that_cannot_run_remote_control_commands_is_named(self) -> None:
-        opening = Opening(ActionRunningBoss({}), PANE_ID, {})
+        opening = Opening(BareBoss(), PANE_ID, {})
         with self.assertRaisesRegex(KittyInternalsMissing, r"^kitty has no `Boss\.call_remote_control`"):
             source(opening)
 

@@ -16,8 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
-from float_fakes import ActionRunningBoss
-from kitty_float.host import KittyInternalsMissing
+from kitty_float.host import KittyInternalsMissing, KittyWindow
 from kitty_workspaces.agent_state import window_entry
 from kitty_workspaces.fakes import FakeClock, FakeWorkspaces
 from kitty_workspaces.resumable_programs import NO_RESUMABLE_PROGRAMS, AgentRule, ResumableRules, load_rules
@@ -25,7 +24,7 @@ from kitty_workspaces_agents import AgentRecord, AgentState
 from picker_fakes import (
     HOME,
     SWITCH_TO_BETA,
-    ActivatingBoss,
+    BareBoss,
     FakeChild,
     FakeKittyWindow,
     FakeTabManager,
@@ -511,12 +510,12 @@ class NotificationGoToTest(unittest.TestCase):
     """The go-to port a click on a waiting notification goes through: from the window kitty counts active at the click,
     carrying the desktop's activation token."""
 
-    def boss(self) -> ActivatingBoss:
-        return ActivatingBoss(float_windows(1, 2, 3, 4, PANEL), tab_managers=kitty())
+    def boss(self) -> RemoteWindowsBoss:
+        return RemoteWindowsBoss(float_windows(1, 2, 3, 4, PANEL), tab_managers=kitty())
 
     def test_from_an_active_window_of_another_workspace_the_agents_workspace_is_switched_to(self) -> None:
         boss = self.boss()
-        boss.active_window = boss.window_id_map[TARGET]  # alpha
+        boss.active_window_id = TARGET  # alpha
         going = notification_go_to(boss)
         self.assertTrue(going("desktop-token").go_to(window_entry(4, record(AgentState.DONE), 20, "beta")))
         self.assertEqual(boss.log, [("focus", 4, True), SWITCH_TO_BETA, ("focus", 4, True)])
@@ -524,7 +523,7 @@ class NotificationGoToTest(unittest.TestCase):
 
     def test_from_an_active_window_of_the_workspace_its_os_window_shows_the_agent_is_focused_alone(self) -> None:
         boss = self.boss()
-        boss.active_window = boss.window_id_map[4]  # beta's logs, shown in the second OS window
+        boss.active_window_id = 4  # beta's logs, shown in the second OS window
         self.assertTrue(notification_go_to(boss)("").go_to(window_entry(PANEL, record(AgentState.BLOCKED), 20, "beta")))
         self.assertEqual(boss.log, [("focus", PANEL, True)])
         self.assertEqual(boss.activation_tokens, [""])
@@ -532,7 +531,7 @@ class NotificationGoToTest(unittest.TestCase):
     def test_the_active_window_is_read_at_the_click_not_when_the_port_is_made(self) -> None:
         boss = self.boss()
         going = notification_go_to(boss)
-        boss.active_window = boss.window_id_map[4]
+        boss.active_window_id = 4
         self.assertTrue(going("").go_to(window_entry(PANEL, record(AgentState.BLOCKED), 20, "beta")))
         self.assertEqual(boss.log, [("focus", PANEL, True)])
 
@@ -543,15 +542,15 @@ class NotificationGoToTest(unittest.TestCase):
 
     def test_a_closed_window_is_answered_false_with_nothing_focused_or_switched(self) -> None:
         boss = self.boss()
-        boss.active_window = boss.window_id_map[TARGET]
+        boss.active_window_id = TARGET
         self.assertFalse(notification_go_to(boss)("").go_to(window_entry(CLOSED, record(AgentState.DONE), 11, "beta")))
         self.assertEqual(boss.log, [])
 
     def test_a_boss_that_cannot_name_its_active_window_or_run_remote_control_commands_is_named(self) -> None:
         relied_on = "which the waiting notification's go-to"
         cases = (
-            (RemoteWindowsBoss(float_windows(1)), r"^kitty has no `Boss\.active_window`, " + relied_on),
-            (WindowsBoss(float_windows(1)), r"^kitty has no `Boss\.call_remote_control, Boss\.active_window`, "),
+            (_RemoteFocusingBoss(float_windows(1)), r"^kitty has no `Boss\.active_window`, " + relied_on),
+            (_FocusingBoss(float_windows(1)), r"^kitty has no `Boss\.call_remote_control, Boss\.active_window`, "),
         )
         for boss, message in cases:
             with self.subTest(type(boss).__name__), self.assertRaisesRegex(KittyInternalsMissing, message):
@@ -559,7 +558,7 @@ class NotificationGoToTest(unittest.TestCase):
 
 
 @dataclass
-class ListingBoss(ActionRunningBoss):
+class ListingBoss(BareBoss):
     """kitty's Boss listing its tab managers, but neither finding nor focusing a window."""
 
     tab_managers: list[FakeTabManager] = field(default_factory=list[FakeTabManager])
@@ -569,10 +568,29 @@ class ListingBoss(ActionRunningBoss):
         return iter(self.tab_managers)
 
 
+@dataclass
+class _FocusingBoss(ListingBoss):
+    """kitty's Boss listing its tab managers and finding and focusing a window, but naming no active window and
+    running no remote-control command."""
+
+    def set_active_window(
+        self, window: KittyWindow, switch_os_window_if_needed: bool = False, *, activation_token: str = ""
+    ) -> None:
+        raise AssertionError(f"window {window.id} was focused")
+
+
+@dataclass
+class _RemoteFocusingBoss(_FocusingBoss):
+    """A _FocusingBoss that also runs remote-control commands, but names no active window."""
+
+    def call_remote_control(self, self_window: None, args: tuple[str, ...]) -> object:
+        raise AssertionError(f"remote control ran {args}")
+
+
 class SourceTest(unittest.TestCase):
     def test_a_boss_that_cannot_list_its_tabs_is_named(self) -> None:
         with self.assertRaisesRegex(KittyInternalsMissing, r"^kitty has no `Boss\.all_tab_managers`"):
-            picker(Opening(ActionRunningBoss({}), TARGET, {}), table(), times(), FakeClock(NOW), at_rest())
+            picker(Opening(BareBoss(), TARGET, {}), table(), times(), FakeClock(NOW), at_rest())
 
     def test_a_boss_that_cannot_focus_a_window_is_named(self) -> None:
         with self.assertRaisesRegex(KittyInternalsMissing, r"^kitty has no `Boss\.window_id_map/set_active_window`"):

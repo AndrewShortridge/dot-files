@@ -22,7 +22,7 @@ from typing import Final
 from unittest import mock
 
 import float_fakes
-from float_fakes import OVERLAY_ID
+from float_fakes import OVERLAY_ID, AsItRan, as_it_runs
 from kitty_float.host import FLOAT_MARK, GAVE_WAY_MARK, KittyInternalsMissing, KittyWindow
 from kitty_float.spawn import INSTALL
 from kitty_workspaces.snapshot_fakes import kitty_tab
@@ -57,6 +57,7 @@ from leader_chord_fakes import (
     level_fixture,
     lines_of,
     picker_kitten,
+    scratch_kitten,
 )
 from leader_chord_kitten import LEADER_KEY
 from pickers.json_object import JsonObject
@@ -119,8 +120,7 @@ class PopupTestCase(unittest.TestCase):
     def setUp(self) -> None:
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="leader-chord-popup-test-")))
         self.binary = scratch / "kitty-which-key"
-        self.binary.write_text("#!/bin/sh\n")
-        self.binary.chmod(0o755)
+        self.install()
         self.kitty = self.installed(Kitty(MemoryChords(self.chords)))
         self.root_level = encode(self.chords.level(TARGET_ID, (), self.chords.trie))
 
@@ -130,27 +130,36 @@ class PopupTestCase(unittest.TestCase):
         kitty.traced = (itertools.count(MS_NS, MS_NS).__next__, log)
         return log
 
+    def install(self) -> None:
+        """A new file installed at the binary's path, over whatever stood there."""
+        fresh = self.binary.with_name("fresh-kitty-which-key")
+        fresh.write_text("#!/bin/sh\n")
+        fresh.chmod(0o755)
+        os.replace(fresh, self.binary)
+
     def installed(self, kitty: Kitty) -> Kitty:
         """`kitty`, the popup's binary installed."""
         kitty.popups = dataclasses.replace(kitty.popups, binary=self.binary)
         self.addCleanup(kitty.no_fork.close_binary_ends)
         return kitty
 
-    def shown(self) -> Kitty:
-        """The fake kitty with a chord pending and its popup showing: pressed, then the wait expired."""
+    def ask(self) -> None:
+        """A chord pressed on the fake kitty, its wait ending."""
         self.kitty.press()
         self.kitty.timers.expire()
+
+    def shown(self) -> Kitty:
+        """The fake kitty with a chord pending and its popup showing: pressed, then the wait expired."""
+        self.ask()
         self.assertEqual(len(self.kitty.no_fork.binary_ends), 1, self.kitty.boss.errors)
         return self.kitty
 
     def shown_in_a_picker(self) -> Kitty:
-        """The fake kitty with the Command palette open and kitty's active window, the Leader key pressed in it, kitty
-        having removed it, and the popup showing."""
+        """The fake kitty with the Command palette open and kitty's active window, the Leader key pressed in it, and
+        the popup showing, kitty having not yet removed the palette (a wait shorter than kitty's removal)."""
         kitty = self.kitty
         _ = kitty.floats.open(PALETTE_KIND)
-        kitty.boss.active_window_id = OVERLAY_ID  # the Picker is kitty's active window
         kitty.press_in(OVERLAY_ID)
-        kitty.close_marked()  # kitty removes the Picker that gave way
         kitty.timers.expire()
         self.assertEqual(len(kitty.no_fork.binary_ends), 1, "the popup shows")
         return kitty
@@ -164,15 +173,16 @@ class PopupTestCase(unittest.TestCase):
         kitty.boss.kittens[action] = lambda window: opened.append(open_palette(window))
         return opened
 
-    def floating(self, *, installed: bool = True) -> Kitty:
-        """A fake kitty, the binary installed unless `installed` is False, with a chord pressed in a tab that floats
-        something."""
+    def floating(self, *, installed: bool = True, pressed_in: int = TARGET_ID) -> Kitty:
+        """A fake kitty, the binary installed unless `installed` is False, with a chord pressed in window `pressed_in`
+        of a tab that floats a float that does not give way to the Leader chord (a Drawer's kind), over the Target
+        window, at OVERLAY_ID."""
         kitty = Kitty(MemoryChords(self.chords))
         if installed:
             kitty = self.installed(kitty)
         float_overlay = kitty.floats.open(gives_way_to_leader_chord=False)
         assert float_overlay is not None
-        kitty.press_in(TARGET_ID)
+        kitty.press_in(pressed_in)
         return kitty
 
     def binary_reads(self, kitty: Kitty) -> bytes | None:
@@ -223,6 +233,14 @@ class PopupTestCase(unittest.TestCase):
 
     def assertNoPopup(self, kitty: Kitty) -> None:
         self.assertEqual((kitty.floats.launched, kitty.no_fork.binary_ends), ([], []))
+
+    def assertLastErrorSays(self, kitty: Kitty, *says: str) -> None:
+        """kitty's last error window, under the launcher's title, says each of `says`, the popup's binary's path and
+        the command that installs it."""
+        title, message = kitty.boss.errors[-1]
+        self.assertEqual(title, ERROR_TITLE)
+        for said in (*says, str(kitty.popups.binary), INSTALL):
+            self.assertIn(said, message)
 
     def open_fds(self) -> set[int]:
         """The fds open in this process, less the one the listing itself used."""
@@ -278,11 +296,10 @@ def _ready_for_the_next_press(kitty: Kitty) -> None:
 
 
 class WaitTest(PopupTestCase):
-    def test_the_press_starts_one_wait_of_100_ms_and_opens_nothing(self) -> None:
+    def test_the_press_starts_one_wait_for_kittys_next_turn_and_opens_nothing(self) -> None:
         self.kitty.press()
 
-        self.assertEqual(self.kitty.timers.started, [WAIT_S])
-        self.assertEqual(WAIT_S, 0.1)
+        self.assertEqual(self.kitty.timers.started, [0])
         self.assertNoPopup(self.kitty)
 
     def test_the_wait_expiring_with_the_chord_pending_opens_the_popup_once_showing_the_root_level(self) -> None:
@@ -504,9 +521,10 @@ class TypoBellTest(PopupTestCase):
 
 class NoPopupTest(PopupTestCase):
     def test_with_the_tab_floating_something_the_wait_opens_nothing_and_the_float_stays(self) -> None:
-        for installed in (True, False):  # the tab floating something wins over a missing binary
-            with self.subTest(installed=installed):
-                kitty = self.floating(installed=installed)
+        # The tab floating something wins over a missing binary; pressed in the float, it hands nothing back.
+        for installed, pressed_in in itertools.product((True, False), (TARGET_ID, OVERLAY_ID)):
+            with self.subTest(installed=installed, pressed_in=pressed_in):
+                kitty = self.floating(installed=installed, pressed_in=pressed_in)
                 launched = list(kitty.floats.launched)
 
                 kitty.timers.expire()
@@ -515,7 +533,47 @@ class NoPopupTest(PopupTestCase):
                     (kitty.floats.launched, kitty.no_fork.binary_ends, kitty.boss.closing, kitty.boss.errors),
                     (launched, [], [], []),
                 )
+                self.assertEqual((kitty.boss.reorders, kitty.active), ([], OVERLAY_ID))
+                self.assertIn(FLOAT_MARK, vars(kitty.floats.tab))
                 self.assertEqual(len(kitty.stack), 1, "the chord is still pending")
+
+    def test_the_closing_popup_of_an_ended_chord_refuses_a_chord_pressed_in_another_pane_which_it_targets(
+        self,
+    ) -> None:
+        """The popup of another chord: a focus loss ended that chord with no hand back, and kitty removes its overlay
+        only once its binary exits. A chord pressed meanwhile in the pane that took focus gets no popup over the old
+        chord's Target window, and focus stays where it is."""
+        kitty = self.shown()
+        kitty.move_focus(OTHER_ID)  # ends the chord: its binary reads end-of-file, but has not exited yet
+        kitty.press_in(OTHER_ID)
+
+        kitty.timers.expire()
+
+        self.assertEqual(len(kitty.floats.launched), 1, "no second popup")
+        self.assertEqual((kitty.boss.reorders, kitty.boss.closing, kitty.boss.errors), ([], [], []))
+        self.assertEqual(kitty.active, OTHER_ID)
+        self.assertEqual(len(kitty.stack), 1, "the chord is still pending")
+        kitty.popup_binary_exits()
+        kitty.type("z")
+        self.assertEqual(kitty.boss.ran, [("close_window", kitty.window(OTHER_ID))])
+        self.assertEqual(kitty.stack, [])
+
+
+class ShownInAPickerTest(PopupTestCase):
+    """The popup of a chord pressed in the Command palette, which handed the Target window back at the press."""
+
+    def test_the_popup_opens_over_the_target_window_before_kitty_removed_the_palette(self) -> None:
+        kitty = self.shown_in_a_picker()
+
+        (args,) = kitty.floats.launched[1:]
+        self.assertIn(f"--next-to=id:{TARGET_ID}", args)
+        self.assertEqual(args[-1], str(self.binary))
+        palette, popup = kitty.window(OVERLAY_ID), kitty.window(kitty.active)
+        self.assertEqual(kitty.boss.closing, [palette], "kitty has not removed the palette yet")
+        self.assertEqual(
+            kitty.floats.tab.group, [palette, kitty.target, popup], "over the Target window, not the palette"
+        )
+        self.assertEqual((len(kitty.stack), kitty.boss.errors), (1, []))
 
 
 class FailedOpenTest(PopupTestCase):
@@ -619,7 +677,7 @@ def level_of(chords: Chords, *keys: str) -> bytes:
 class RestartedWaitTest(PopupTestCase):
     """Each key the chord stays pending on starts the wait again; the popup shows the level the chord is at."""
 
-    def test_a_key_the_chord_stays_pending_on_starts_the_wait_again_and_a_pause_after_it_shows_its_level(
+    def test_a_key_the_chord_stays_pending_on_starts_the_wait_again_and_the_waits_end_after_it_shows_its_level(
         self,
     ) -> None:
         levels: dict[tuple[str, ...], tuple[str, ...]] = {
@@ -793,7 +851,8 @@ class NumberedRowsPopupTest(PopupTestCase):
             float_fakes.Kitty().boss.window_id_map,
             os_window_map={1: TabBarTabManager(list(tabs), tabs[0], hidden=frozenset({3, 4}))},
         )
-        spec = chord_spec_file(Path(self.enterContext(tempfile.TemporaryDirectory())), NUMBERED_SPEC).spec
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        chord_spec_file(scratch, NUMBERED_SPEC)
         handed: list[ChordSource] = []
 
         def press(_boss: object, _window_id: int, source: ChordSource, _title: str, _trace: Tracing | None) -> None:
@@ -804,8 +863,8 @@ class NumberedRowsPopupTest(PopupTestCase):
             mock.patch.object(launcher, "press_in_kitty", press),
             mock.patch("socket.socket", side_effect=no_socket),
         ):
-            ran = launcher.LeaderChordKitten(spec, MODE_NAME, LEADER_KEY, ERROR_TITLE).call(
-                boss, TARGET_ID, ["leader_chord_kitten.py"], None
+            ran = launcher.LeaderChordKitten(MODE_NAME, LEADER_KEY, ERROR_TITLE).call(
+                boss, TARGET_ID, [scratch_kitten(scratch)], None
             )
             (source,) = handed
             kitty = self.installed(Kitty(source))
@@ -816,14 +875,14 @@ class NumberedRowsPopupTest(PopupTestCase):
         self.assertEqual(self.binary_reads(kitty), encode(TWO_TABS_ROOT))
 
 
-RUNS_AFTER_CLOSE: Final = (("a leaf", "z", "close_window"), ("a kitty shortcut", "ctrl+t", "new_tab"))
+RUNS_AT_ONCE: Final = (("a leaf", "z", "close_window"), ("a kitty shortcut", "ctrl+t", "new_tab"))
 """Each run with the popup showing: its label, its key, the action it runs."""
 
 
-class RunAfterCloseTest(PopupTestCase):
-    """A leaf or a kitty shortcut pressed with the popup showing: the chord ends at once, and the action runs against
-    the Target window once kitty has removed the popup's overlay, on a later tick of kitty's main loop (close_marked),
-    through the one run-after-close path (launcher._run_against_target)."""
+class RunsAtOnceTest(PopupTestCase):
+    """A leaf or a kitty shortcut pressed with the popup showing: the chord ends, the popup's overlay hands the Target
+    window back (kitty_float.host.hand_back), and the action runs against it in the key's own call, through the one
+    run-after-close path (launcher._run_against_target); kitty removes the overlay later (close_marked)."""
 
     def fresh_kitty(self) -> Kitty:
         """A fresh fake kitty as self.kitty, the popup's binary installed and kitty.conf's `ctrl+t new_tab` mapped."""
@@ -832,30 +891,12 @@ class RunAfterCloseTest(PopupTestCase):
         return self.kitty
 
     @staticmethod
-    def seen_as_it_runs(kitty: Kitty, action: str) -> list[tuple[bool, bool, int, bool, bool]]:
-        """What `action` sees as it runs, each time: the popup's overlay in kitty's window map, the tab floating it,
-        kitty's active window, and whether the Target window is rendered and visible."""
-        seen: list[tuple[bool, bool, int, bool, bool]] = []
-        kitty.boss.kittens[action] = lambda _target: seen.append(
-            (
-                OVERLAY_ID in kitty.boss.window_id_map,
-                FLOAT_MARK in vars(kitty.floats.tab),
-                kitty.active,
-                kitty.target.rendered,
-                kitty.target.visible,
-            )
-        )
-        return seen
-
-    @staticmethod
     def moves_focus_as_it_runs(kitty: Kitty, action: str) -> None:
         """`action` moves focus to the other pane as it runs, as a new split takes focus."""
         kitty.boss.kittens[action] = lambda _target: kitty.move_focus(OTHER_ID)
 
-    def test_it_ends_the_chord_in_its_keys_call_and_runs_against_the_target_window_once_kitty_removed_the_popup(
-        self,
-    ) -> None:
-        for label, key, action in RUNS_AFTER_CLOSE:
+    def test_it_ends_the_chord_and_runs_against_the_target_window_in_its_keys_call(self) -> None:
+        for label, key, action in RUNS_AT_ONCE:
             with self.subTest(run=label):
                 before = hooks(self.fresh_kitty().target)
                 kitty = self.shown()
@@ -864,65 +905,68 @@ class RunAfterCloseTest(PopupTestCase):
 
                 kitty.type(key)
 
-                self.assertEqual(kitty.boss.ran, [], "nothing runs while the popup's overlay is kitty's active window")
-                self.assertEqual(kitty.stack, [])
-                self.assertEqual(self.binary_reads(kitty), b"", "the popup's pipe stayed open")
-                self.assertEqual(
-                    (hooks(overlay), hooks(kitty.target)), (([], []), before), "a hook left as kitty closes it"
-                )
-                self.assertEqual(kitty.boss.closing, [overlay])
-                kitty.close_marked()
                 self.assertEqual(kitty.boss.ran, [(action, kitty.target)])
                 self.assertEqual(kitty.boss.stack_depths, [0])
+                self.assertEqual(kitty.stack, [])
+                self.assertEqual(self.binary_reads(kitty), b"", "the popup's pipe stayed open")
+                self.assertEqual((hooks(overlay), hooks(kitty.target)), (([], []), before), "a hook left")
+                self.assertEqual(kitty.boss.closing, [overlay])
                 self.assertEqual(kitty.boss.errors, [])
+                kitty.close_marked()  # kitty removes the overlay later: nothing more runs, focus stays
+                self.assertEqual((kitty.boss.ran, kitty.active), ([(action, kitty.target)], TARGET_ID))
 
-    def test_when_it_runs_the_popup_is_gone_and_the_target_window_shows_as_kittys_active_window(self) -> None:
-        for label, key, action in RUNS_AFTER_CLOSE:
+    def test_as_it_runs_the_tab_floats_nothing_and_the_target_window_is_kittys_active_window_drawn(self) -> None:
+        for label, key, action in RUNS_AT_ONCE:
             with self.subTest(run=label):
                 _ = self.fresh_kitty()
                 kitty = self.shown()
-                seen = self.seen_as_it_runs(kitty, action)
+                seen = as_it_runs(kitty.floats, kitty.boss, action)
 
                 kitty.type(key)
-                kitty.close_marked()
 
-                self.assertEqual(seen, [(False, False, TARGET_ID, True, True)])
+                # The overlay is still in kitty's window map: it runs before kitty removes it, the float released.
+                self.assertEqual(seen, [AsItRan(TARGET_ID, True, False, True, True)])
                 self.assertEqual(kitty.boss.errors, [])
 
-    def test_a_target_window_closed_before_it_ran_is_named_in_kittys_error_window_and_nothing_runs(self) -> None:
-        for label, key, action in RUNS_AFTER_CLOSE:
-            with self.subTest(run=label):
-                _ = self.fresh_kitty()
-                kitty = self.shown()
+    def test_a_key_typed_after_it_reaches_the_window_it_left_active_before_kitty_removed_the_popup(self) -> None:
+        for label, key, action in RUNS_AT_ONCE:
+            for moves in (False, True):
+                with self.subTest(run=label, moves_focus=moves):
+                    _ = self.fresh_kitty()
+                    kitty = self.shown()
+                    if moves:
+                        self.moves_focus_as_it_runs(kitty, action)
 
-                kitty.type(key)
-                kitty.close_window(TARGET_ID)
-                kitty.close_marked()
+                    kitty.type(key, "x")
 
-                self.assertEqual(
-                    kitty.boss.errors,
-                    [(ERROR_TITLE, f"The Target window (id {TARGET_ID}) closed before `{action}` could run.")],
-                )
-                self.assertEqual(kitty.boss.ran, [])
+                    self.assertEqual(kitty.received[OTHER_ID if moves else TARGET_ID], ["x"])
+                    self.assertEqual(kitty.received[OVERLAY_ID], [], "a key reached the dying popup")
+                    self.assertIn(OVERLAY_ID, kitty.boss.window_id_map)
 
     def test_opening_a_picker_opens_it_over_the_target_window_on_a_clean_stack_not_in_the_popups_place(self) -> None:
-        for label, key, action in RUNS_AFTER_CLOSE:
+        for label, key, action in RUNS_AT_ONCE:
             with self.subTest(run=label):
                 _ = self.fresh_kitty()
                 kitty = self.shown()
+                popup = kitty.window(OVERLAY_ID)
                 opened = self.opens_a_picker(kitty, action)
 
                 kitty.type(key)
-                kitty.close_marked()
 
                 self.assertEqual(kitty.boss.stack_depths, [0])
                 (picker,) = opened
                 self.assertIsNotNone(picker, "the Picker claimed the Target window itself: the tab floated nothing")
+                self.assertIsNot(picker, popup)
+                self.assertIn(popup.id, kitty.boss.window_id_map, "opened before kitty removed the popup")
                 self.assertIn(f"--next-to=id:{TARGET_ID}", kitty.floats.launched[-1])
+                floating = vars(kitty.floats.tab)[FLOAT_MARK]
+                kitty.close_marked()
+                self.assertIs(vars(kitty.floats.tab)[FLOAT_MARK], floating, "the popup's removal touched the Picker")
+                self.assertNotIn(GAVE_WAY_MARK, vars(kitty.target))
                 self.assertEqual(kitty.boss.errors, [])
 
     def test_once_it_ran_moving_focus_ends_nothing_and_the_target_window_holds_no_hook_of_the_chord(self) -> None:
-        for label, key, action in RUNS_AFTER_CLOSE:
+        for label, key, action in RUNS_AT_ONCE:
             with self.subTest(run=label):
                 target = self.fresh_kitty().target
                 before = hooks(target)
@@ -939,10 +983,10 @@ class RunAfterCloseTest(PopupTestCase):
 
 
 class LeafAfterCloseTest(PopupTestCase):
-    """A leaf pressed with the popup showing: the chord ends at once, and the leaf's action runs against the Target
-    window once kitty has removed the popup's overlay, on a later tick of kitty's main loop (close_marked)."""
+    """A leaf pressed with the popup showing: the chord ends, and the leaf's action runs against the Target window
+    handed back, in the key's own call."""
 
-    def test_a_failing_leaf_shows_in_kittys_error_window_once_it_ran(self) -> None:
+    def test_a_failing_leaf_shows_in_kittys_error_window_in_its_keys_call(self) -> None:
         failures: dict[str, Callable[[ChordBoss], None]] = {
             "kitty ran nothing for `close_window`": lambda boss: setattr(boss, "consumed", False),
             "raised on purpose": lambda boss: setattr(boss, "failure", RuntimeError("raised on purpose")),
@@ -954,13 +998,11 @@ class LeafAfterCloseTest(PopupTestCase):
                 fail(kitty.boss)
 
                 kitty.type("z")
-                self.assertEqual(kitty.boss.errors, [], "nothing ran yet")
-                kitty.close_marked()
 
                 ((title, shown),) = kitty.boss.errors
                 self.assertEqual(title, ERROR_TITLE)
                 self.assertIn(message, shown)
-                self.assertEqual(kitty.stack, [])
+                self.assertEqual((kitty.stack, kitty.active), ([], TARGET_ID), "opened over the dying popup")
 
     def test_the_leaf_opening_the_picker_that_gave_way_at_the_press_opens_nothing(self) -> None:
         kitty = self.shown_in_a_picker()
@@ -975,21 +1017,21 @@ class LeafAfterCloseTest(PopupTestCase):
         self.assertNotIn(GAVE_WAY_MARK, vars(kitty.target))
         self.assertEqual(kitty.boss.errors, [])
 
-    def traced_leaf(self, log: Path, before_the_run: Callable[[Kitty], None]) -> JsonObject:
+    def traced_leaf(self, log: Path, before_the_key: Callable[[Kitty], None]) -> JsonObject:
         """The one trace line, parsed, of a chord traced to `log` on a clock 1 ms later at every read: the popup shown,
-        `z` typed, `before_the_run` done, then kitty removes the popup and the leaf runs, reading the clock itself."""
+        `before_the_key` done, then `z` typed, the leaf running in its call, reading the clock itself."""
         reads = itertools.count(MS_NS, MS_NS)
         self.kitty = self.installed(Kitty(MemoryChords(self.chords)))
         self.kitty.traced = (reads.__next__, log)
         kitty = self.shown()
         kitty.boss.kittens["close_window"] = lambda _target: next(reads)  # the leaf's own work, later
+        before_the_key(kitty)
 
         kitty.type("z")
-        self.assertFalse(log.exists(), "no line before the leaf ran")
-        before_the_run(kitty)
-        kitty.close_marked()
 
         (line,) = lines_of(log)
+        kitty.close_marked()
+        self.assertEqual(lines_of(log), [line], "kitty removing the popup wrote a line")
         return line
 
     def test_the_trace_line_is_written_as_the_leaf_has_run_its_end_stamped_as_the_mode_came_off(self) -> None:
@@ -997,12 +1039,11 @@ class LeafAfterCloseTest(PopupTestCase):
         endings: dict[str, Callable[[Kitty], None]] = {
             "ran": lambda _kitty: None,
             "failed": lambda kitty: setattr(kitty.boss, "consumed", False),
-            "cancelled": lambda kitty: kitty.close_window(TARGET_ID),
         }
-        for word, before_the_run in endings.items():
+        for word, before_the_key in endings.items():
             with self.subTest(end=word):
                 self.assertEqual(
-                    self.traced_leaf(scratch / f"{word}.trace", before_the_run),
+                    self.traced_leaf(scratch / f"{word}.trace", before_the_key),
                     {
                         "start_ns": MS_NS,
                         "press": True,
@@ -1013,22 +1054,19 @@ class LeafAfterCloseTest(PopupTestCase):
                     },
                 )
 
-    def test_after_a_chord_the_missing_binary_failed_a_leaf_with_the_popup_showing_runs_once_it_closed(self) -> None:
+    def test_after_a_chord_the_missing_binary_failed_a_leaf_with_the_popup_showing_runs_in_its_keys_call(self) -> None:
         kitty = self.kitty
         log = self.traced(kitty)
         before = hooks(kitty.target)
-        self.binary.unlink()  # not installed at the first pause
+        self.binary.unlink()  # not installed at the first wait's end
         kitty.press()
         kitty.timers.expire()
         ((_title, install_error),) = kitty.boss.errors
         self.assertEqual((kitty.stack, hooks(kitty.target)), ([], before), "the failed chord left its mode or a hook")
-        self.binary.write_text("#!/bin/sh\n")  # installed before the next chord, the kept mode's popups unchanged
-        self.binary.chmod(0o755)
+        self.install()  # installed before the next chord, the kept mode's popups unchanged
         _ = self.shown()
 
         kitty.type("z")
-        self.assertEqual(kitty.boss.ran, [], "nothing runs in the key's call")
-        kitty.close_marked()
 
         self.assertEqual(kitty.boss.ran, [("close_window", kitty.target)])
         self.assertEqual(kitty.boss.errors, [(ERROR_TITLE, install_error)], "no error beyond the first chord's")
@@ -1038,9 +1076,8 @@ class LeafAfterCloseTest(PopupTestCase):
 
 class ShortcutAfterCloseTest(PopupTestCase):
     """A kitty shortcut pressed with the popup showing (kitty.conf's `ctrl+t new_tab`, the Command palette's key on
-    `ctrl+shift+;`, and `new_window` on `z`, a root leaf's key): the chord ends at once, and the shortcut runs against
-    the Target window once kitty has removed the popup's overlay, on a later tick of kitty's main loop (close_marked),
-    as kitty runs a root shortcut pressed there."""
+    `ctrl+shift+;`, and `new_window` on `z`, a root leaf's key): the chord ends, and the shortcut runs against the
+    Target window handed back, in the key's own call, as kitty runs a root shortcut pressed there."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -1054,7 +1091,6 @@ class ShortcutAfterCloseTest(PopupTestCase):
         opened = self.opens_a_picker(kitty, PALETTE)
 
         kitty.type("ctrl+shift+;")
-        kitty.close_marked()
 
         # A kitty shortcut runs as if the chord had not started, where the Picker's chord leaf opens nothing.
         (picker,) = opened
@@ -1067,7 +1103,6 @@ class ShortcutAfterCloseTest(PopupTestCase):
         kitty = self.shown()
 
         kitty.type("z")
-        kitty.close_marked()
 
         self.assertEqual(kitty.boss.ran, [("close_window", kitty.target)])
         self.assertEqual(kitty.boss.errors, [])
@@ -1078,6 +1113,7 @@ class ShortcutAfterCloseTest(PopupTestCase):
 
         kitty.type("ctrl+t")
         line = lines_of(log)
+        self.assertEqual(kitty.boss.ran, [("new_tab", kitty.target)])
         kitty.close_marked()
 
         self.assertEqual(
@@ -1098,19 +1134,18 @@ class ShortcutAfterCloseTest(PopupTestCase):
 
 
 class MissingBinaryTest(PopupTestCase):
-    """The popup's binary not installed: every pause ends the chord, failed, with kitty's error window naming the
-    binary's path and the command that installs it; a chord typed without a pause runs."""
+    """The popup's binary not installed: the first chord that asks for the popup ends, failed, with kitty's error
+    window naming the binary's path and the command that installs it; later chords asking for it open nothing, show
+    nothing and run; a chord whose keys all come in the press's own turn runs."""
 
-    def assertNotInstalledShown(self, kitty: Kitty, times: int = 1) -> None:
-        """kitty's error window shown `times` times, each under the launcher's title, naming the missing binary's path
-        and the command that installs it."""
-        self.assertEqual(len(kitty.boss.errors), times, kitty.boss.errors)
-        for title, message in kitty.boss.errors:
-            self.assertEqual(title, ERROR_TITLE)
-            self.assertIn(str(MISSING_BINARY), message)
-            self.assertIn(INSTALL, message)
+    def assertNotInstalledShown(self, kitty: Kitty) -> None:
+        """kitty's error window shown once (assertLastErrorSays)."""
+        self.assertEqual(len(kitty.boss.errors), 1, kitty.boss.errors)
+        self.assertLastErrorSays(kitty)
 
-    def test_a_pause_ends_the_chord_and_kittys_error_window_names_the_binary_and_the_install_command(self) -> None:
+    def test_the_waits_end_ends_the_chord_and_kittys_error_window_names_the_binary_and_the_install_command(
+        self,
+    ) -> None:
         kitty = Kitty(MemoryChords(self.chords))
         world = kitty.popups.world
         loaded: list[PopupWorld] = []
@@ -1152,20 +1187,29 @@ class MissingBinaryTest(PopupTestCase):
         self.assertEqual(kitty.stack, [])
         self.assertEqual([line["end"] for line in lines_of(log)], ["failed"])
 
-    def test_every_pause_shows_the_error_again_at_any_level(self) -> None:
+    def test_after_the_first_error_a_chord_asking_at_any_level_stays_pending_shows_nothing_and_runs_its_leaf(
+        self,
+    ) -> None:
         kitty = Kitty(MemoryChords(self.chords))
-        for chord, keys in enumerate(((), ("g",), ())):
-            with self.subTest(chord=chord, keys=keys):
+        kitty.press()
+        kitty.timers.expire()
+        self.assertNotInstalledShown(kitty)
+
+        for keys, leaf, action in (((), "z", "close_window"), (("g",), "o", "goto_tab 1")):
+            with self.subTest(keys=keys):
                 kitty.press()
                 kitty.type(*keys)
 
                 kitty.timers.expire()
 
-                self.assertNotInstalledShown(kitty, times=chord + 1)
+                self.assertNotInstalledShown(kitty)
+                self.assertEqual(len(kitty.stack), 1, "the chord no longer pending")
+                kitty.type(leaf)
+                self.assertEqual(kitty.boss.ran[-1], (action, kitty.target))
                 self.assertEqual(kitty.stack, [])
         self.assertNoPopup(kitty)
 
-    def test_a_chord_typed_without_a_pause_runs_and_never_looks_for_the_binary(self) -> None:
+    def test_a_chord_typed_in_the_presss_own_turn_runs_and_never_looks_for_the_binary(self) -> None:
         kitty = Kitty(MemoryChords(self.chords))
         with (
             mock.patch("os.access", wraps=os.access) as access,
@@ -1183,13 +1227,32 @@ class MissingBinaryTest(PopupTestCase):
         self.assertEqual((kitty.boss.errors, kitty.stack), ([], []))
 
 
+_Heard = tuple[int, bool, tuple[list[object], list[object]]]
+"""A focus change reaching a window: its id, whether it gained focus, and what else was hung on it then (hooks)."""
+
+
+@dataclasses.dataclass(frozen=True)
+class _FocusHeard:
+    """Hung on `window`'s focus actions: each focus change reaching it goes to `heard`, with what else was hung on the
+    window then, this listener left out."""
+
+    window: float_fakes.FakeWindow
+    heard: list[_Heard]
+
+    def __call__(self, _window: object, focused: bool) -> None:
+        focus_actions, close_watchers = hooks(self.window)
+        others = [action for action in focus_actions if action is not self]
+        self.heard.append((self.window.id, focused, (others, close_watchers)))
+
+
 class PopupFocusLossTest(PopupTestCase):
     """With the Which-key popup showing, its overlay is the window the chord has focus in: the overlay losing focus or
-    closing unasked ends the chord with nothing run, and the launcher's own focus changes end nothing."""
+    closing unasked ends the chord with nothing run and nothing handed back, and the launcher's own focus changes,
+    the hand back's demotion among them, end nothing."""
 
     def assertEndedWithNothingRun(self, kitty: Kitty) -> None:
         """The chord ended: its mode off kitty's stack, the popup's pipe at end-of-file (the popup closes), nothing run
-        or shown."""
+        or shown, nothing handed back (no overlay marked for close)."""
         self.assertEqual(kitty.stack, [])
         self.assertEqual(self.binary_reads(kitty), b"", "the popup stayed open")
         self.assertEqual((kitty.boss.ran, kitty.boss.closing, kitty.boss.errors), ([], [], []))
@@ -1219,21 +1282,55 @@ class PopupFocusLossTest(PopupTestCase):
         self.assertEqual(self.binary_reads(kitty), self.root_level)
         self.assertIsNone(self.binary_reads(kitty), "the popup's pipe was closed")
         kitty.type("z")
-        kitty.close_marked()
         self.assertEqual(kitty.boss.ran, [("close_window", kitty.target)])
 
-    def test_closing_the_popup_to_run_a_leaf_finds_the_overlay_unhooked_and_the_leaf_runs(self) -> None:
-        log = self.traced(self.kitty)
-        kitty = self.shown()
-        overlay = kitty.window(OVERLAY_ID)
-        self.assertEqual([len(hung) for hung in hooks(overlay)], [1, 1], "the popup's overlay carries no hook")
+    @staticmethod
+    def heard_with_the_hooks_hung(kitty: Kitty) -> list[_Heard]:
+        """Each focus change reaching the popup's overlay or the Target window from now on (_FocusHeard)."""
+        heard: list[_Heard] = []
+        for window in (kitty.window(OVERLAY_ID), kitty.target):
+            window.actions_on_focus_change.append(_FocusHeard(window, heard))
+        return heard
 
-        kitty.type("z")
+    def test_the_hand_backs_focus_change_ends_no_chord_and_reaches_no_focus_loss_hook(self) -> None:
+        endings: dict[str, tuple[str, list[str]]] = {"a leaf": ("z", ["ran"]), "Esc": ("escape", ["cancelled"])}
+        for label, (key, ended) in endings.items():
+            with self.subTest(ending=label):
+                self.kitty = self.installed(Kitty(MemoryChords(self.chords)))
+                log = self.traced(self.kitty)
+                before = hooks(self.kitty.target)
+                kitty = self.shown()
+                heard = self.heard_with_the_hooks_hung(kitty)
 
-        self.assertEqual(hooks(overlay), ([], []), "a hook left on the overlay as kitty closes it for the leaf")
-        kitty.close_marked()
-        self.assertEqual(kitty.boss.ran, [("close_window", kitty.target)])
-        self.assertEqual([line["end"] for line in lines_of(log)], ["ran"])
+                kitty.type(key)
+
+                # The demotion fired both focus changes in the key's call, the launcher's hooks already off.
+                self.assertEqual(heard, [(OVERLAY_ID, False, ([], [])), (TARGET_ID, True, before)])
+                self.assertEqual([line["end"] for line in lines_of(log)], ended, "a second ending, or none")
+                self.assertEqual(kitty.boss.ran, [("close_window", kitty.target)] if key == "z" else [])
+                self.assertEqual((kitty.stack, kitty.boss.errors), ([], []))
+                kitty.close_marked()
+                self.assertEqual(len(heard), 2, "kitty's removal of the overlay moved focus")
+                self.assertEqual([line["end"] for line in lines_of(log)], ended)
+
+    def test_each_ending_of_the_launchers_own_hands_the_target_window_back_so_the_next_key_reaches_it(self) -> None:
+        endings: dict[str, Callable[[Kitty], object]] = {
+            **{key: _typed(key) for key in ENDING_KEYS},
+            "end_chord": lambda kitty: kitty.launcher.end_chord(kitty.boss),
+        }
+        for label, end in endings.items():
+            with self.subTest(ending=label):
+                self.kitty = self.installed(Kitty(MemoryChords(self.chords)))
+                kitty = self.shown()
+                overlay = kitty.window(OVERLAY_ID)
+
+                _ = end(kitty)
+                kitty.type("x")
+
+                self.assertEqual(kitty.received[TARGET_ID], ["x"])
+                self.assertEqual(kitty.received[OVERLAY_ID], [], "a key reached the dying popup")
+                self.assertEqual((kitty.boss.closing, kitty.stack, kitty.boss.ran), ([overlay], [], []))
+                self.assertNotIn(FLOAT_MARK, vars(kitty.floats.tab))
 
     def test_a_focus_loss_reaching_a_launcher_copy_replaced_mid_chord_ends_its_chord_and_closes_its_popup(self) -> None:
         kitty = self.shown()
@@ -1285,6 +1382,8 @@ class PopupHookTest(PopupTestCase):
 # The binary's reports, as it sets them in REPORT_VAR.
 REFUSAL_V1: Final = level_fixture("refusal-v1.json").strip()
 """What the binary, of version 1, reports for a level of version 0 (the Rust crate's contract test writes it)."""
+ANOTHER_BUILD: Final = "level message version mismatch: level v0, kitty-which-key v1"
+"""What REFUSAL_V1 says, refusing a level of version 0."""
 MALFORMED: Final = "malformed level: missing field `title` at line 1 column 13"
 REFUSED_MALFORMED: Final = json.dumps({"version": VERSION, "error": MALFORMED})
 """What the binary, of the launcher's version, reports for a level missing its title."""
@@ -1299,18 +1398,19 @@ BINARY_STAMPS: Final = {"started_us": 2500, "ready_us": 3500, "first_frame_us": 
 
 class RefusedLevelTest(PopupTestCase):
     """The popup's binary refusing a level, its report set in REPORT_VAR on the popup's overlay: the chord ends,
-    failed, and kitty's error window says why once kitty has removed the overlay."""
+    failed, the overlay hands the Target window back, and kitty's error window says why at once, over the Target
+    window."""
 
     def setUp(self) -> None:
         super().setUp()
         self.log = self.traced(self.kitty)
 
     def refused(self, report: str) -> str:
-        """The popup shown, then `report` set in REPORT_VAR on its overlay, and kitty's next pass of its main loop:
-        what kitty's error window shows. Asserts that the chord ended, failed, before kitty removed the overlay, with
-        its mode off kitty's stack and its hooks off the Target window, its pipe at end-of-file, the overlay marked
-        for close and nothing shown yet; and that, once shown, it shows with no traceback prompt and no fd of the
-        popup's is left open."""
+        """The popup shown, then `report` set in REPORT_VAR on its overlay: what kitty's error window shows. Asserts
+        that, before kitty removed the overlay, the chord ended, failed, with its mode off kitty's stack and its hooks
+        off the Target window, its pipe at end-of-file, the overlay marked for close, the Target window kitty's active
+        window, and the error shown once, with no traceback prompt; and that kitty's removal of the overlay shows
+        nothing more and leaves no fd of the popup's open."""
         kitty = self.kitty
         before = hooks(kitty.target)
         fds = self.open_fds()
@@ -1320,15 +1420,16 @@ class RefusedLevelTest(PopupTestCase):
 
         overlay.set_user_var(REPORT_VAR, report)
 
-        self.assertEqual(kitty.boss.errors, [], "the error opened over the dying popup")
+        self.assertEqual(kitty.active, TARGET_ID, "the error opened over the dying popup")
         self.assertEqual((kitty.stack, hooks(kitty.target)), ([], before))
         self.assertEqual((level_sent is not None, self.binary_reads(kitty)), (True, b""), "the pipe left open")
         self.assertEqual(kitty.boss.closing, [overlay])
         self.assertEqual([line["end"] for line in lines_of(self.log)], ["failed"])
-        kitty.close_marked()
-        self.assertNotIn(OVERLAY_ID, kitty.boss.window_id_map)
         ((title, shown),) = kitty.boss.errors
         self.assertEqual((title, kitty.boss.handling), (ERROR_TITLE, [None]), "a traceback prompt")
+        kitty.close_marked()
+        self.assertNotIn(OVERLAY_ID, kitty.boss.window_id_map)
+        self.assertEqual(len(kitty.boss.errors), 1)
         self.assertEqual(self.open_fds(), fds | set(kitty.no_fork.binary_ends))
         return shown
 
@@ -1338,7 +1439,7 @@ class RefusedLevelTest(PopupTestCase):
         with mock.patch("leader_chord.level.VERSION", 0):  # the level sent says version 0; the binary is version 1
             shown = self.refused(REFUSAL_V1)
 
-        self.assertIn("level message version mismatch: level v0, kitty-which-key v1", shown)
+        self.assertIn(ANOTHER_BUILD, shown)
         self.assertIn(str(self.binary), shown)
         self.assertIn(INSTALL, shown)
 
@@ -1354,6 +1455,24 @@ class RefusedLevelTest(PopupTestCase):
 
         self.assertIn("cannot read", shown)
         self.assertIn("'not json'", shown)
+
+    def test_a_refusal_as_kittys_mode_stack_lost_a_part_shows_with_no_traceback_prompt_and_then_names_the_part(
+        self,
+    ) -> None:
+        kitty = self.shown()
+        overlay = kitty.window(OVERLAY_ID)
+        self.enterContext(mock.patch.object(kitty.boss.mappings, "ring_bell", None))  # ending the chord raises
+
+        overlay.set_user_var(REPORT_VAR, REFUSED_MALFORMED)
+
+        ((title, shown),) = kitty.boss.errors
+        self.assertIn(MALFORMED, shown)
+        self.assertEqual((title, kitty.boss.handling), (ERROR_TITLE, [None]), "a traceback prompt")
+        self.assertEqual(kitty.active, TARGET_ID, "the error opened over the dying popup")
+        self.assertIn(overlay, kitty.boss.closing)
+        kitty.close_marked()  # the Float host shows what ending the chord raised on a later tick
+        self.assertEqual(len(kitty.boss.errors), 2)
+        self.assertIn("Boss.mappings.ring_bell()", kitty.boss.errors[1][1])
 
     def test_a_second_report_before_kitty_removed_the_popup_shows_nothing_more(self) -> None:
         kitty = self.shown()
@@ -1379,7 +1498,7 @@ class RefusedLevelTest(PopupTestCase):
         self.assertEqual((kitty.stack, hooks(overlay)), ([], ([], [])))
         self.assertEqual([line["end"] for line in lines_of(self.log)], ["failed"], "the close ended a second chord")
 
-    def test_a_focus_loss_of_the_overlay_after_a_refusal_ends_nothing_more_and_the_error_shows_once(self) -> None:
+    def test_a_focus_loss_after_a_refusal_ends_nothing_more_and_the_error_shows_once(self) -> None:
         for label, (lose_focus, focused) in _FOCUS_LOSSES.items():
             with self.subTest(focus_loss=label):
                 self.kitty = self.installed(Kitty(MemoryChords(self.chords)))
@@ -1390,9 +1509,10 @@ class RefusedLevelTest(PopupTestCase):
 
                 lose_focus(kitty)  # kitty has not yet removed the overlay
 
-                self.assertEqual((kitty.stack, hooks(overlay), kitty.boss.errors), ([], ([], []), []))
+                self.assertEqual((kitty.stack, hooks(overlay), len(kitty.boss.errors)), ([], ([], []), 1))
                 kitty.type("z")
-                self.assertEqual(kitty.received[focused], ["z"])
+                # The refusal handed the Target window back: a key kitty hands its active window reaches it.
+                self.assertEqual(kitty.received[TARGET_ID if focused == OVERLAY_ID else focused], ["z"])
                 kitty.close_marked()
                 ((_title, shown),) = kitty.boss.errors
                 self.assertIn(MALFORMED, shown)
@@ -1402,10 +1522,10 @@ class RefusedLevelTest(PopupTestCase):
     def test_a_report_heard_after_the_chord_ended_shows_nothing(self) -> None:
         kitty = self.shown()
         overlay = kitty.window(OVERLAY_ID)
-        kitty.type("escape")
+        kitty.type("escape")  # hands the Target window back, the overlay marked for close
 
         overlay.set_user_var(REPORT_VAR, REFUSED_MALFORMED)
-        self.assertEqual(kitty.boss.closing, [], "the report asked kitty to close the popup")
+        self.assertEqual(kitty.boss.closing, [overlay], "the report asked kitty to close the popup again")
         kitty.popup_binary_exits()  # the binary read end-of-file and exited
 
         self.assertEqual(kitty.boss.errors, [])
@@ -1439,7 +1559,7 @@ class RefusedLevelTest(PopupTestCase):
         self.assertEqual((kitty.boss.errors, kitty.boss.closing), ([], []))
         self.assertEqual(len(kitty.stack), 1, "the chord pending now ended")
 
-    def test_with_another_version_a_chord_typed_without_a_pause_runs_and_opens_nothing(self) -> None:
+    def test_with_another_version_a_chord_typed_in_the_presss_own_turn_runs_and_opens_nothing(self) -> None:
         kitty = self.kitty
         with mock.patch("leader_chord.level.VERSION", VERSION + 1):
             kitty.press()
@@ -1451,6 +1571,102 @@ class RefusedLevelTest(PopupTestCase):
         self.assertNoPopup(kitty)
         self.assertEqual((kitty.boss.errors, kitty.stack), ([], []))
         self.assertEqual([line["end"] for line in lines_of(self.log)], ["ran", "ran"])
+
+
+class BinaryFailureShownOnceTest(PopupTestCase):
+    """A failure of the popup's binary, not installed or from another build, shows in kitty's error window once, on
+    one fake kitty (one launcher): later chords finding the same failure open nothing and show nothing; the error shows
+    again as the failure changes, or once the binary was found and then fails again. The binary is looked up with one
+    file status check per chord that asks for the popup."""
+
+    def refused_as_another_build(self) -> None:
+        """A chord whose popup opens and refuses its level as another build (REFUSAL_V1); kitty removes the popup."""
+        kitty = self.kitty
+        _ = self.shown()
+        kitty.window(OVERLAY_ID).set_user_var(REPORT_VAR, REFUSAL_V1)
+        kitty.close_marked()
+        _ready_for_the_next_press(kitty)
+
+    def test_the_error_shows_again_as_the_failure_changes_from_missing_to_another_build_and_back(self) -> None:
+        kitty = self.kitty
+        self.binary.unlink()
+        self.ask()
+        self.assertEqual(len(kitty.boss.errors), 1)
+        self.assertLastErrorSays(kitty, "is not installed")
+
+        self.install()  # from another build
+        with mock.patch("leader_chord.level.VERSION", 0):
+            self.refused_as_another_build()
+        self.assertEqual(len(kitty.boss.errors), 2)
+        self.assertLastErrorSays(kitty, ANOTHER_BUILD, "from another build")
+
+        self.binary.unlink()
+        self.ask()
+        self.assertEqual(len(kitty.boss.errors), 3)
+        self.assertLastErrorSays(kitty, "is not installed")
+        self.assertEqual(kitty.stack, [])
+
+    def test_another_build_shows_once_for_its_file_and_again_for_another_file_in_its_place(self) -> None:
+        kitty = self.kitty
+        with mock.patch("leader_chord.level.VERSION", 0):
+            self.refused_as_another_build()
+            self.ask()
+
+            self.assertEqual(len(kitty.floats.launched), 1, "a popup opened for the same file")
+            self.assertEqual((len(kitty.boss.errors), len(kitty.stack)), (1, 1))
+            kitty.type("z")
+            self.assertEqual(kitty.boss.ran, [("close_window", kitty.target)])
+
+            self.install()  # another file, still from another build
+            self.refused_as_another_build()
+
+        self.assertEqual(len(kitty.floats.launched), 2)
+        self.assertEqual(len(kitty.boss.errors), 2)
+        self.assertLastErrorSays(kitty, ANOTHER_BUILD)
+
+    def test_a_binary_found_then_removed_shows_its_error_again_on_the_next_chord_that_asks(self) -> None:
+        kitty = self.kitty
+        for found in (1, 2):  # the second time, the binary found clears the error the first removal showed
+            with self.subTest(found=found):
+                _ = self.shown()
+                kitty.type("escape")
+                _ready_for_the_next_press(kitty)
+                self.binary.unlink()
+
+                self.ask()
+
+                self.assertEqual(len(kitty.boss.errors), found)
+                self.assertLastErrorSays(kitty, f"{self.binary} is not installed")
+                self.assertEqual(kitty.stack, [])
+                self.install()
+
+    def test_the_lookup_is_one_file_status_check_per_chord_that_asks_for_the_popup(self) -> None:
+        kitty = self.kitty
+        self.binary.unlink()
+        with (
+            mock.patch("os.access", wraps=os.access) as access,
+            mock.patch("os.stat", wraps=os.stat) as stat,
+            mock.patch("os.lstat", wraps=os.lstat) as lstat,
+        ):
+            self.ask()  # not installed: the error
+            self.ask()  # not installed again: nothing
+            kitty.type("escape")
+            self.install()
+            _ = self.shown()
+            kitty.type("escape")
+            _ready_for_the_next_press(kitty)
+            kitty.press()  # typed in the press's own turn: never asks
+            kitty.type("z")
+
+        checks = [
+            name
+            for name, mocked in (("access", access), ("stat", stat), ("lstat", lstat))
+            for call in mocked.call_args_list
+            if call.args and str(call.args[0]) == str(self.binary)
+        ]
+        self.assertEqual(checks, ["stat"] * 3)
+        self.assertEqual(len(kitty.boss.errors), 1)
+        self.assertEqual(kitty.boss.ran, [("close_window", kitty.target)])
 
 
 DEVELOPMENT_LINES: Final = {
@@ -1632,9 +1848,9 @@ class PopupTraceTest(PopupTestCase):
     def test_with_the_trace_off_no_path_of_a_shown_chord_reads_a_clock_and_the_binary_gets_no_stamp(self) -> None:
         self.untraced_clocks_raise()
         paths: dict[str, tuple[Callable[[Kitty], None], bool, list[str]]] = {
-            # path: (what ends the chord, once the popup shows unless typed without a pause; whether the popup shows;
-            # what kitty's error windows say)
-            "typed without a pause": (_typed("z"), False, []),
+            # path: (what ends the chord, once the popup shows unless typed in the press's own turn; whether the popup
+            # shows; what kitty's error windows say)
+            "typed in the press's own turn": (_typed("z"), False, []),
             "Esc": (_typed("escape"), True, []),
             "a leaf": (_typed("z"), True, []),
             "a level change, Backspace, a leaf": (lambda kitty: kitty.type("g", "backspace", "z"), True, []),
@@ -1749,7 +1965,7 @@ class LevelChangeTest(PopupTestCase):
         self.assertEqual(self.binary_reads(kitty), b"", "end-of-file, with no level before it")
         self.assertEqual(kitty.stack, [])
 
-    def test_a_level_change_before_the_popup_shows_sends_nothing_and_the_popup_opens_on_the_level_at_the_pause(
+    def test_a_level_change_before_the_popup_shows_sends_nothing_and_the_popup_opens_on_the_level_at_the_waits_end(
         self,
     ) -> None:
         kitty = self.kitty
@@ -1767,11 +1983,12 @@ class LevelChangeTest(PopupTestCase):
 
         kitty.type("g")
 
-        self.assertEqual((kitty.stack, kitty.boss.closing, kitty.boss.errors), ([], [overlay], []))
-        kitty.close_marked()
+        self.assertEqual((kitty.stack, kitty.boss.closing, kitty.active), ([], [overlay], TARGET_ID))
         ((title, shown),) = kitty.boss.errors
         self.assertEqual((title, kitty.boss.handling), (ERROR_TITLE, [None]), "a traceback prompt")
         self.assertIn(f"{self.binary} exited before the Leader chord ended", shown)
+        kitty.close_marked()
+        self.assertEqual(len(kitty.boss.errors), 1)
         kitty.type("z")
         self.assertEqual(kitty.boss.ran, [], "no chord is pending")
 
@@ -1780,7 +1997,12 @@ class LevelChangeTest(PopupTestCase):
     ) -> None:
         overlay, fds = self.level_change_into_a_full_pipe()
 
-        self.assertEqual((self.kitty.stack, self.kitty.boss.closing, self.kitty.boss.errors), ([], [overlay], []))
+        self.assertEqual((self.kitty.stack, self.kitty.boss.closing, self.kitty.active), ([], [overlay], TARGET_ID))
+        ((title, shown),) = self.kitty.boss.errors
+        self.assertEqual((title, self.kitty.boss.handling), (ERROR_TITLE, [None]), "a traceback prompt")
+        self.assertIn(PIPE_FULL, shown)
+        self.assertIn(str(self.binary), shown)
+        self.assertIn(INSTALL, shown)
         left_open = self.open_fds() - set(self.kitty.no_fork.binary_ends)
         self.assertEqual(left_open, fds, "the launcher closed both its ends")
         drained, chunk = b"", None
@@ -1792,11 +2014,7 @@ class LevelChangeTest(PopupTestCase):
         self.assertEqual(chunk, b"", "the binary's end reads end-of-file")
         self.assertNotIn(b"which-key g", drained, "the level that did not fit was not half sent")
         self.kitty.close_marked()
-        ((title, shown),) = self.kitty.boss.errors
-        self.assertEqual((title, self.kitty.boss.handling), (ERROR_TITLE, [None]), "a traceback prompt")
-        self.assertIn(PIPE_FULL, shown)
-        self.assertIn(str(self.binary), shown)
-        self.assertIn(INSTALL, shown)
+        self.assertEqual(len(self.kitty.boss.errors), 1)
 
 
 EXITED: Final = "exited before the Leader chord ended"
@@ -1807,9 +2025,10 @@ PIPE_FULL: Final = "level pipe is full"
 
 class PopupFailureTest(PopupTestCase):
     """The popup failing after it started (its binary exiting: crashed, killed or ended early; its pipe full or gone):
-    the chord ends, failed, and kitty's error window says so once kitty has removed the overlay, with no traceback
-    prompt; nothing of the chord is left behind, and the next press starts a normal chord. Every other close of the
-    overlay ends the chord with no error."""
+    the chord ends, failed, and kitty's error window says so, with no traceback prompt: at once over the Target window
+    handed back while kitty still holds the overlay, once kitty is done when it heard of the failure removing it;
+    nothing of the chord is left behind, and the next press starts a normal chord. Every other close of the overlay
+    ends the chord with no error."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -1895,12 +2114,12 @@ class PopupFailureTest(PopupTestCase):
                     kitty.no_fork.close_binary_ends()
                     self.assertEqual(self.open_fds(), fds, "an fd left open")
 
-                    kitty.press()  # the next press starts a normal chord, its popup showing on a pause
+                    kitty.press()  # the next press starts a normal chord, its popup showing at the wait's end
                     kitty.timers.expire()
                     self.assertEqual(len(kitty.no_fork.binary_ends), 1, "no popup opened")
                     kitty.type("z")
-                    kitty.close_marked()
                     self.assertEqual(kitty.boss.ran[-1], ("close_window", kitty.target))
+                    kitty.close_marked()
                     self.assertEqual(lines_of(self.log)[-1]["end"], "ran")
                     self.assertEqual(len(kitty.boss.errors), errors + 1)
                     kitty.no_fork.close_binary_ends()

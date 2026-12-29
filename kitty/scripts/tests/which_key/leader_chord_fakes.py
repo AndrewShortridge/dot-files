@@ -97,8 +97,8 @@ CLOCKS: Final = (
 )
 """The clocks of Python's time module."""
 MISSING_BINARY: Final = REPO / "target" / "no-such-kitty-which-key"
-"""The popup's binary unless a test hands one: not installed, so a pause ends the chord with kitty's error window
-naming it."""
+"""The popup's binary unless a test hands one: not installed, so the wait's end ends the chord with kitty's error
+window naming it."""
 
 
 @dataclass
@@ -336,7 +336,6 @@ class ChordBoss(ActionRunningBoss):
     stack_depths: list[int] = field(default_factory=list[int])
     """How many modes were on kitty's stack each time an action ran, in order."""
     active_window_id: int | None = TARGET_ID
-    """kitty's active window: the one it sends the keys no mode takes to, and runs an action given no window against."""
 
     def combine(self, action_definition: str, window_for_dispatch: KittyWindow | None = None) -> bool:
         self.stack_depths.append(len(self.mappings.keyboard_mode_stack))
@@ -350,29 +349,19 @@ class Kitty:
     def __init__(self, source: ChordSource) -> None:
         self.floats = float_fakes.Kitty()
         self.target = self.floats.pane
-        self.target.is_focused = True
         self.boss = ChordBoss(self.floats.boss.window_id_map)
         self.floats.boss = self.boss
         self.boss.mappings.run = self._run
         self.source = source
         self.timers = FakeTimers()
         self.no_fork = FakeNoFork()
-        # kitty makes a launched overlay its tab's active window inside the launch (window_list.py:738-746).
-        launch = self.floats.internals.launch
-
-        def launch_focused(boss: object, args: Sequence[str], tab: object) -> KittyWindow | None:
-            overlay = launch(boss, args, tab)  # pyright: ignore[reportArgumentType] -- the fake's own boss and tab
-            self.move_focus(OVERLAY_ID)
-            return overlay
-
-        self.floats.internals = dataclasses.replace(self.floats.internals, launch=launch_focused)
         self.popups = Popups(
             self.timers, MISSING_BINARY, lambda: PopupWorld(self.floats.internals, self.no_fork.launching)
         )
         """The popups the next build loads: the binary missing until a test hands one."""
         self.launcher = Launcher()
         self.received: dict[int, list[str]] = {TARGET_ID: [], OTHER_ID: [], OVERLAY_ID: []}
-        """The keys that reached each window's program, in order."""
+        """The keys that reached each window's program, in order; a window opened later is added as a key reaches it."""
         self.program = self.received[TARGET_ID]
         """The keys that reached the Target window's program, in order."""
         self.traced: tuple[Callable[[], int], Path] | None = None
@@ -400,6 +389,10 @@ class Kitty:
             self.boss, window_id, self.source, mode_internals, self.popups_now, ERROR_TITLE, tracing=self.call_tracing()
         )
 
+    def warm_up(self) -> None:
+        """The launcher's warm-up as kitty starts: the mode built from `source` and kept, nothing pushed."""
+        self.launcher.warm_up(self.boss, self.source, mode_internals, self.popups_now)
+
     def popups_now(self) -> Popups:
         """The popups as a build loads them: `popups` as it is then."""
         return self.popups
@@ -416,7 +409,7 @@ class Kitty:
         """Type the keys named `keys` one after another, through kitty's key dispatch."""
         for key in keys:
             if not self.boss.mappings.dispatch_possible_special_key(key):
-                self.received[self.active].append(key)
+                self.received.setdefault(self.active, []).append(key)
 
     def window(self, window_id: int) -> float_fakes.FakeWindow:
         return self.boss.window_id_map[window_id]
@@ -424,10 +417,9 @@ class Kitty:
     def move_focus(self, window_id: int) -> None:
         """kitty giving window `window_id` keyboard focus, as it does for a click into another pane
         (Boss.switch_focus_to_in_active_tab, then WindowList.notify_on_active_window_change) and for a tab switch (the
-        tab manager's active_tab_idx setter): the window active till now loses focus, then that one gains it."""
-        previous, self.boss.active_window_id = self.active, window_id
-        self.window(previous).focus_changed(False)
-        self.window(window_id).focus_changed(True)
+        tab manager's active_tab_idx setter): the window active till now loses focus, then that one gains it
+        (ChordBoss.activate)."""
+        self.boss.activate(self.window(window_id))
 
     def os_window_focus(self, focused: bool) -> None:
         """The compositor's focus callback for kitty's OS window (Boss.on_focus): the active window's focus changes;
@@ -558,6 +550,12 @@ def chord_spec_file(scratch: Path, spec: Sequence[object], counts: CountSource =
     )
 
 
+def scratch_kitten(scratch: Path) -> str:
+    """The Leader chord kitten's path in `scratch`, as a map writes it: the kitten whose Chord spec
+    (kitten_arguments.chord_spec) is chord_spec_file(scratch, …)'s."""
+    return str(scratch / "scripts" / "leader_chord_kitten.py")
+
+
 def edit_chord_spec(spec: Path, line: str) -> None:
     """Edit the Chord spec in file `spec` as a user would, ending it in `line`: its size changes, so its stamp does
     whatever the file system's timestamp resolution."""
@@ -599,13 +597,16 @@ class CountingSource:
         return chords
 
 
+def fast_data_types(timers: FakeTimers) -> ModuleType:
+    """kitty.fast_data_types for a kitty whose main-loop timers are `timers`."""
+    module = ModuleType("kitty.fast_data_types")
+    vars(module).update(add_timer=timers.add_timer, remove_timer=timers.remove_timer)
+    return module
+
+
 def kitty_options_utils(**changed: object) -> dict[str, ModuleType]:
     """sys.modules entries for a kitty whose kitty.options.utils is 0.51.1's as the mode uses it, with `changed`
     attributes replaced (None removes one), and whose main-loop timers (kitty.fast_data_types) never run."""
-    timers = FakeTimers()
-    fast_data_types = ModuleType("kitty.fast_data_types")
-    for name, timer_function in (("add_timer", timers.add_timer), ("remove_timer", timers.remove_timer)):
-        setattr(fast_data_types, name, timer_function)
     utils = ModuleType("kitty.options.utils")
     attributes: dict[str, object] = {
         "KeyboardMode": FakeMode,
@@ -620,7 +621,7 @@ def kitty_options_utils(**changed: object) -> dict[str, ModuleType]:
             setattr(utils, name, value)
     return {
         "kitty": ModuleType("kitty"),
-        "kitty.fast_data_types": fast_data_types,
+        "kitty.fast_data_types": fast_data_types(FakeTimers()),
         "kitty.options": ModuleType("kitty.options"),
         "kitty.options.utils": utils,
     }

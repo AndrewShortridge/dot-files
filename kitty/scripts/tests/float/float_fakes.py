@@ -15,10 +15,12 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import count
 from typing import NamedTuple
 
 from kitty_float.geometry import BorderRect, CellSize, Rect
 from kitty_float.host import (
+    FLOAT_MARK,
     MARGIN_CELLS,
     Kind,
     KittyInternals,
@@ -168,7 +170,7 @@ class FakeWindow:
         self.is_focused = False
         self.tab = tab
         self.tabref: Callable[[], FakeTab | None] = lambda: self.tab
-        self.visible = True
+        self.visible: bool = True
         """kitty's layout flag (Window.is_visible_in_layout)."""
         self.rendered = True
         """kitty's C-side flag: whether the window is drawn."""
@@ -234,6 +236,13 @@ class FakeTab:
             window.set_geometry(SLOT)
         self.borders(all_windows=self.windows, draw_window_borders=True)
 
+    def active_window_changed(self) -> None:
+        """As kitty's (tabs.py:644-654): the borders again, then each window's visibility, the group's top window
+        alone visible."""
+        self.borders(all_windows=self.windows, draw_window_borders=True)
+        for window in self.group:
+            window.set_visible_in_layout(self.group_visible and window is self.group[-1])
+
 
 @dataclass
 class FakeBoss:
@@ -243,6 +252,16 @@ class FakeBoss:
     """Windows marked for close, in order."""
     handling: list[BaseException | None] = field(default_factory=list[BaseException | None])
     """The exception being handled as each error showed: kitty adds a traceback prompt while one is."""
+    active_window_id: int | None = None
+    """kitty's active window (Boss.active_window): the one it sends the keys no mode takes to, and runs an action given
+    no window against (Boss.dispatch_action); None for none."""
+    reorders: list[tuple[int, bool, bool]] = field(default_factory=list[tuple[int, bool, bool]])
+    """Each set_active_window, in order: (the window's id, whether its tab floated anything then, whether the Float
+    host's patch was still on its set_visible_in_layout)."""
+
+    @property
+    def active_window(self) -> FakeWindow | None:
+        return None if self.active_window_id is None else self.window_id_map.get(self.active_window_id)
 
     def show_error(self, title: str, msg: str) -> None:
         self.errors.append((title, msg))
@@ -250,6 +269,33 @@ class FakeBoss:
 
     def mark_window_for_close(self, q: KittyWindow) -> None:
         self.closing.append(q)
+
+    def set_active_window(
+        self,
+        window: KittyWindow,
+        switch_os_window_if_needed: bool = False,
+        for_keep_focus: bool = False,
+        activation_token: str = "",
+    ) -> None:
+        """As kitty's for a window of its active tab (boss.py:735-760, tabs.py:1284-1287): `window` moves to the top of
+        its window group, then, when that changed kitty's active window, focus moves to it (activate) and the tab
+        follows (FakeTab.active_window_changed). Recorded in `reorders`."""
+        assert isinstance(window, FakeWindow)
+        tab = window.tab
+        self.reorders.append((window.id, FLOAT_MARK in vars(tab), "set_visible_in_layout" in vars(window)))
+        tab.group.remove(window)
+        tab.group.append(window)
+        if self.active_window is not window:
+            self.activate(window)
+            tab.active_window_changed()
+
+    def activate(self, window: FakeWindow) -> None:
+        """`window` becomes kitty's active window, as kitty makes it one (WindowList.notify_on_active_window_change,
+        window_list.py:367-374): the window active till now loses focus, then `window` gains it."""
+        previous, self.active_window_id = self.active_window, window.id
+        if previous is not None:
+            previous.focus_changed(False)
+        window.focus_changed(True)
 
 
 @dataclass
@@ -266,9 +312,6 @@ class ActionRunningBoss(FakeBoss):
         default_factory=dict[str, Callable[[KittyWindow], object]]
     )
     """No-UI kittens by the action that runs them: kitty runs one inside `combine`, against its window."""
-    active_window_id: int | None = None
-    """The window kitty runs an action given no window against (Boss.dispatch_action): the active window; None for
-    none."""
 
     def combine(self, action_definition: str, window_for_dispatch: KittyWindow | None = None) -> bool:
         self.ran.append((action_definition, window_for_dispatch))
@@ -305,15 +348,19 @@ class Ticks:
 
 
 class Kitty:
-    """A kitty with one tab holding the pane, and internals that launch the overlay into the pane's group."""
+    """A kitty with one tab holding the pane, kitty's active window, and internals that launch an overlay into the
+    pane's group, making it kitty's active window."""
 
     def __init__(self) -> None:
         self.borders_module = FakeBordersModule()
         self.tab = FakeTab(self.borders_module)
         self.pane = FakeWindow(PANE_ID, self.tab)
+        self.pane.is_focused = True
         self.tab.group.append(self.pane)
         self.tab.relayout()
-        self.boss = FakeBoss({PANE_ID: self.pane, OTHER_PANE_ID: FakeWindow(OTHER_PANE_ID, self.tab)})
+        self.boss = FakeBoss(
+            {PANE_ID: self.pane, OTHER_PANE_ID: FakeWindow(OTHER_PANE_ID, self.tab)}, active_window_id=PANE_ID
+        )
         self.launched: list[Sequence[str]] = []
         self.ticks = Ticks()
         """kitty's main loop, where the float leaves callbacks for a later tick."""
@@ -328,10 +375,15 @@ class Kitty:
         )
 
     def _launch(self, boss: object, args: Sequence[str], tab: object) -> FakeWindow:
+        """As kitty's launch of an overlay: the first id from OVERLAY_ID that no open window holds (kitty never reuses
+        one, but a test keeps OVERLAY_ID for each overlay opened once the one before is gone), on top of the pane's
+        group, kitty's active window (window_list.py:738-746), the tab laid out."""
         self.launched.append(args)
-        overlay = FakeWindow(OVERLAY_ID, self.tab)
-        self.boss.window_id_map[OVERLAY_ID] = overlay
+        overlay_id = next(i for i in count(OVERLAY_ID) if i not in self.boss.window_id_map)
+        overlay = FakeWindow(overlay_id, self.tab)
+        self.boss.window_id_map[overlay_id] = overlay
         self.tab.group.append(overlay)
+        self.boss.activate(overlay)
         self.tab.relayout()
         return overlay
 
@@ -366,13 +418,53 @@ class Kitty:
         return self.boss.window_id_map[OVERLAY_ID]
 
     def close(self, overlay: FakeWindow) -> None:
-        """Close the overlay as kitty does: its close actions, then the tab laid out without it."""
+        """Close the overlay as kitty does (Boss.on_child_death): out of kitty's window map, its close actions, out of
+        its group, then, when it was kitty's active window, focus moves to the group's new top window; the tab laid out
+        without it."""
+        del self.boss.window_id_map[overlay.id]
         overlay.close()
         self.tab.group.remove(overlay)
+        if self.boss.active_window_id == overlay.id:
+            self.boss.activate(self.tab.group[-1])
         self.tab.relayout()
 
     def last_borders(self) -> list[BorderRect]:
         return self.borders_module.sent[-1]
+
+
+class AsItRan(NamedTuple):
+    """What kitty looks like as an action runs against the Target window (the pane) after a float over it closes."""
+
+    active: int | None
+    """kitty's active window."""
+    on_top: bool
+    """Whether the Target window is the top of its group, which a key typed next reaches."""
+    floating: bool
+    """Whether the tab floats anything."""
+    overlay_open: bool
+    """Whether the float's overlay is still in kitty's window map: kitty has not removed it yet."""
+    drawn: bool
+    """Whether the Target window is visible in the layout and rendered."""
+
+
+def as_it_runs(kitty: Kitty, boss: ActionRunningBoss, action: str) -> list[AsItRan]:
+    """What kitty looks like each time `action` runs over `kitty` with `boss` as its Boss, once it runs."""
+    seen: list[AsItRan] = []
+
+    def look(_window: KittyWindow) -> None:
+        pane = kitty.pane
+        seen.append(
+            AsItRan(
+                boss.active_window_id,
+                kitty.tab.group[-1] is pane,
+                FLOAT_MARK in vars(kitty.tab),
+                OVERLAY_ID in boss.window_id_map,
+                pane.visible and pane.rendered,
+            )
+        )
+
+    boss.kittens[action] = look
+    return seen
 
 
 def _window_geometry(rect: Rect, size: BoxSize) -> Geometry:

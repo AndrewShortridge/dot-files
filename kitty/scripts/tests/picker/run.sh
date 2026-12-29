@@ -6,7 +6,12 @@
 # reuse the Workspace suite's live support (scripts/tests/workspaces). Stdlib unittest.
 #
 # Run: `bash scripts/tests/picker/run.sh`. The Rust half of the contract runs with `cargo test`.
+# Live: `PICKER_LIVE=1 bash scripts/tests/picker/run.sh`; the Workspace picker's Leader chord tests run this
+# checkout's release build of kitty-which-key, which this runner builds first when live (a failed build fails the run).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ "${PICKER_LIVE:-}" == 1 ]]; then
+  cargo build --release --locked -p kitty_picker --bin kitty-which-key --manifest-path "$here/../../../Cargo.toml"
+fi
 export PYTHONPATH="$here/../..:$here/../float:$here/../drawer:$here/../workspaces${PYTHONPATH:+:$PYTHONPATH}"
 python3 -m unittest discover -s "$here" -p 'test_*.py' -v

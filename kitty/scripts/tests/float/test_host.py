@@ -5,7 +5,8 @@ from __future__ import annotations
 import sys
 import unittest
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from types import ModuleType
 from typing import NamedTuple
 from unittest import mock
@@ -38,6 +39,7 @@ from kitty_float.host import (
     KittyInternalsMissing,
     KittyWindow,
     claim_unfloated,
+    hand_back,
     load_internals,
 )
 from kitty_float.protocol import AREA_ENV, BOX_VAR, BoxSize
@@ -191,7 +193,7 @@ class CloseTest(unittest.TestCase):
         overlay_before = {name for name in vars(overlay) if name not in {"set_geometry", "set_visible_in_layout"}}
         overlay.set_user_var(BOX_VAR, "30x10")
 
-        overlay.close()
+        kitty.close(overlay)
 
         # The pane was refreshed once, as it rendered again under the hidden overlay.
         self.assertEqual(vars(kitty.pane), pane_before | {"screen": SLOT, "geometry": SLOT, "refreshes": 1})
@@ -208,6 +210,88 @@ class CloseTest(unittest.TestCase):
         self.assertTrue(kitty.pane.visible)
         self.assertTrue(kitty.pane.rendered)
         self.assertEqual(kitty.last_borders(), BORDERS)
+
+
+class HandBackTest(unittest.TestCase):
+    """A float closed to run something after it (hand_back): its window handed back in the same call, then the overlay
+    marked for close."""
+
+    def setUp(self) -> None:
+        self.kitty = Kitty()
+        self.overlay = self.kitty.open_overlay()
+        self.overlay.set_user_var(BOX_VAR, "30x10")
+        self.focus: list[tuple[int, bool]] = []
+        for window in (self.kitty.pane, self.overlay):
+            window.actions_on_focus_change.append(partial(self.heard, window.id))
+
+    def heard(self, window_id: int, _window: object, focused: bool) -> None:
+        """A focus change reaching window `window_id`."""
+        self.focus.append((window_id, focused))
+
+    def test_it_undoes_the_patches_then_moves_the_window_to_the_top_of_its_group_then_marks_the_overlay(self) -> None:
+        kitty = Kitty()
+        boss = _OrderedBoss(kitty.boss.window_id_map, active_window_id=PANE_ID)
+        kitty.boss = boss
+        overlay = kitty.open_overlay()
+
+        hand_back(boss, overlay)
+
+        self.assertEqual(boss.reorders, [(PANE_ID, False, False)], "moved with the float's patches still on")
+        self.assertEqual(boss.closing_after, [1], "marked for close before the window was moved back")
+        self.assertEqual(boss.closing, [overlay])
+
+    def test_in_that_call_the_window_is_kittys_active_window_drawn_whole_and_the_box_gone(self) -> None:
+        hand_back(self.kitty.boss, self.overlay)
+
+        self.assertEqual(self.kitty.boss.active_window_id, PANE_ID)
+        self.assertEqual(self.kitty.tab.group, [self.overlay, self.kitty.pane])
+        self.assertEqual(self.focus, [(OVERLAY_ID, False), (PANE_ID, True)])
+        self.assertTrue(self.kitty.pane.visible and self.kitty.pane.rendered)
+        self.assertFalse(self.overlay.visible or self.overlay.rendered)
+        self.assertEqual(self.kitty.last_borders(), BORDERS)
+        self.assertNotIn(FLOAT_MARK, vars(self.kitty.tab))
+        self.assertEqual(self.overlay.watchers.on_set_user_var, [])
+
+    def test_kitty_removing_the_overlay_later_moves_no_focus_and_undoes_nothing_more(self) -> None:
+        hand_back(self.kitty.boss, self.overlay)
+        focus, borders = list(self.focus), self.kitty.last_borders()
+
+        self.kitty.close(self.overlay)
+
+        self.assertEqual(self.focus, focus)
+        self.assertEqual(self.kitty.boss.active_window_id, PANE_ID)
+        self.assertEqual(self.kitty.last_borders(), borders)
+        self.assertEqual(self.kitty.boss.errors, [])
+
+    def test_an_overlay_that_is_not_kittys_active_window_is_released_and_closed_moving_nothing(self) -> None:
+        self.kitty.boss.active_window_id = OTHER_PANE_ID  # its tab in the background, or another pane focused
+
+        hand_back(self.kitty.boss, self.overlay)
+
+        self.assertEqual((self.kitty.boss.reorders, self.focus), ([], []))
+        self.assertEqual(self.kitty.boss.closing, [self.overlay])
+        self.assertNotIn(FLOAT_MARK, vars(self.kitty.tab))
+
+    def test_a_window_gone_from_kittys_window_map_is_not_moved(self) -> None:
+        del self.kitty.boss.window_id_map[PANE_ID]
+
+        hand_back(self.kitty.boss, self.overlay)
+
+        self.assertEqual(self.kitty.boss.reorders, [])
+        self.assertEqual(self.kitty.boss.closing, [self.overlay])
+        self.assertNotIn(FLOAT_MARK, vars(self.kitty.tab))
+
+    def test_an_overlay_its_tab_no_longer_floats_is_only_marked_leaving_the_float_that_took_its_place(self) -> None:
+        hand_back(self.kitty.boss, self.overlay)
+        after = self.kitty.open(("another", "float"))
+        assert after is not None
+        floating = vars(self.kitty.tab)[FLOAT_MARK]
+
+        hand_back(self.kitty.boss, self.overlay)
+
+        self.assertIs(vars(self.kitty.tab)[FLOAT_MARK], floating)
+        self.assertEqual(self.kitty.boss.closing, [self.overlay, self.overlay])
+        self.assertEqual(self.kitty.boss.active_window_id, after.id)
 
 
 class OneFloatPerTabTest(unittest.TestCase):
@@ -353,6 +437,8 @@ class MissingInternalsTest(unittest.TestCase):
     def test_a_missing_boss_window_or_tab_internal_is_named_and_nothing_is_launched(self) -> None:
         cases: Mapping[str, Callable[[Kitty], None]] = {
             "boss.mark_window_for_close": lambda kitty: setattr(kitty, "boss", _BossWithoutClose(kitty.boss)),
+            "boss.active_window": lambda kitty: setattr(kitty, "boss", _BossWithoutActiveWindow(kitty.boss)),
+            "boss.set_active_window": lambda kitty: setattr(kitty, "boss", _BossWithoutSetActiveWindow(kitty.boss)),
             "tab.borders": lambda kitty: delattr(kitty.tab, "borders"),
             "tab.current_layout.tab_content_area": lambda kitty: setattr(kitty.tab, "current_layout", object()),
             "window.watchers.on_set_user_var": lambda kitty: setattr(kitty.pane, "watchers", object()),
@@ -426,6 +512,30 @@ class _BossWithoutClose:
 
     def show_error(self, title: str, msg: str) -> None:
         self.boss.show_error(title, msg)
+
+
+@dataclass
+class _BossWithoutActiveWindow(_BossWithoutClose):
+    def mark_window_for_close(self, q: KittyWindow) -> None:
+        self.boss.mark_window_for_close(q)
+
+
+@dataclass
+class _BossWithoutSetActiveWindow(_BossWithoutActiveWindow):
+    @property
+    def active_window(self) -> FakeWindow | None:
+        return self.boss.active_window
+
+
+@dataclass
+class _OrderedBoss(FakeBoss):
+    """A FakeBoss recording, as each window is marked for close, how many set_active_window calls came before."""
+
+    closing_after: list[int] = field(default_factory=list[int])
+
+    def mark_window_for_close(self, q: KittyWindow) -> None:
+        self.closing_after.append(len(self.reorders))
+        super().mark_window_for_close(q)
 
 
 def _fail() -> None:

@@ -25,7 +25,7 @@ tab_workspace is a copy of the Workspaces' own rule for a tab's Workspace over k
 (kitty_workspaces.kitty_snapshot), by scripts/tests/which_key/test_live_counts.py, which fails when they drift.
 It is a copy because the launcher cannot reach the Workspaces' copy safely: kitty_workspaces stays in kitty's process
 as the copy the watcher imported at kitty's start or the copy the Workspace kitten last reloaded, so calling it would
-count by stale code after a Workspaces edit, and loading it afresh at the pause would evict the Workspace kitten's
+count by stale code after a Workspaces edit, and loading it afresh as the popup opens would evict the Workspace kitten's
 modules (kitten_loading drops every module of a package it reloads) and cost a cold import of about 41 ms each time
 the two alternate. Removing the copy means moving the rule to a module of its own that both the launcher's and the
 Workspace kitten's code lists name: one more file stat on every press and chord key. Delete it when that move is made.
